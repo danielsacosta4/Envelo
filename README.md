@@ -258,6 +258,20 @@ npm test
 Runs the budget-logic tests and the server tests (accounts, isolation, input
 validation, rate limiting, static file access) with Node's built-in test runner.
 
+### Developing the CRM connection
+
+The CRM feed can be faked locally, with demo data for a made-up Portuguese
+motorcycle-parts company (fictional names and NIFs only):
+
+```sh
+node scripts/fake-crm.js --port 8099 --token devtoken --page 15
+```
+
+Then start Envelo (`npm start`), open Settings, "Connect the CRM", and enter
+`http://127.0.0.1:8099` with the token `devtoken`. The small page size makes
+pagination easy to see. In tests, `startFakeCrm({ port, token, docs, pageSize })`
+from `scripts/fake-crm.js` returns `{ url, close, setDocs, failNext(status) }`.
+
 ## Layout
 
 - `index.html`: the page (sign-in screen and the app)
@@ -274,6 +288,7 @@ validation, rate limiting, static file access) with Node's built-in test runner.
 - `src/styles.css`: styles
 - `scripts/install-proxmox.sh`: one-line Proxmox LXC installer
 - `scripts/install.sh`: installer for any Debian or Ubuntu machine
+- `scripts/fake-crm.js`, `scripts/demo-finance.js`: fake CRM feed and fictional demo documents
 - `test/`: logic and server tests
 - `design/`: design mockups (not served)
 

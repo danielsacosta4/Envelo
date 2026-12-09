@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node server/server.js",
     "ui": "node scripts/ui-check.js",
-    "test": "node --test test/budget.test.js test/server.test.js test/actual-import.test.js test/loans.test.js test/bank-csv.test.js test/cli.test.js test/install.test.js"
+    "test": "node --test test/budget.test.js test/server.test.js test/actual-import.test.js test/loans.test.js test/bank-csv.test.js test/cli.test.js test/install.test.js test/fake-crm.test.js"
   },
   "license": "UNLICENSED"
 }
