@@ -160,13 +160,16 @@ check('rta-contrast', async (page, ctx) => {
 });
 
 check('rta-classic-yellow', async (page, ctx) => {
+  // Task 9: Classic's Ready to Assign is a black sticker with a yellow edge (the yellow moved from the fill to the border).
   if (ctx.view !== 'budget' || ctx.style !== 'classic') return;
   const r = await page.evaluate(() => {
     const p = document.createElement('i'); p.style.color = 'var(--yellow)'; document.body.appendChild(p);
     const y = getComputedStyle(p).color; p.remove();
-    return { bg: getComputedStyle(document.querySelector('#kpis .kpi.rta')).backgroundColor, y };
+    const cs = getComputedStyle(document.querySelector('#kpis .kpi.rta'));
+    return { bg: cs.backgroundColor, edge: cs.borderTopColor, y };
   });
-  if (r.bg !== r.y) throw new Error(`Classic RTA background ${r.bg}, expected yellow ${r.y}`);
+  if (r.bg !== 'rgb(22, 22, 22)') throw new Error(`Classic RTA background ${r.bg}, expected black`);
+  if (r.edge !== r.y) throw new Error(`Classic RTA edge ${r.edge}, expected yellow ${r.y}`);
 });
 
 check('rta-live-region', async (page, ctx) => {
@@ -795,6 +798,59 @@ check('plans-stamps-quiet', async (page, ctx) => {
   });
   if (r.transform !== 'none') throw new Error(`stamp is transformed: ${r.transform}`);
   if (r.radius < 8) throw new Error(`stamp is not a pill (radius ${r.radius})`);
+});
+
+// ---- Task 9: classic ----
+check('classic-has-character', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.style !== 'classic') return;
+  const r = await page.evaluate(() => {
+    const tok = (v) => { const p = document.createElement('i'); p.style.color = `var(${v})`; document.body.appendChild(p); const c = getComputedStyle(p).color; p.remove(); return c; };
+    const rta = document.querySelector('#kpis .kpi.rta');
+    const side = document.getElementById('sidebar');
+    return { shadow: getComputedStyle(rta).boxShadow, sideBg: getComputedStyle(side).backgroundColor, coral: tok('--coral') };
+  });
+  const m = r.shadow.match(/rgba?\([^)]*\)\s+(-?[\d.]+)px\s+(-?[\d.]+)px/);
+  if (!m || Number(m[1]) === 0) throw new Error(`Ready to Assign box-shadow has no x-offset: ${r.shadow}`);
+  if (ctx.width >= 900 && r.sideBg !== r.coral) throw new Error(`#sidebar background ${r.sideBg}, expected coral ${r.coral}`);
+});
+
+check('classic-dark-contrast', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.style !== 'classic' || ctx.theme !== 'dark') return;
+  const bad = await page.evaluate(() => {
+    const parse = (c) => { const m = c.match(/[\d.]+/g).map(Number); return { rgb: m.slice(0, 3), a: m.length > 3 ? m[3] : 1 }; };
+    const lum = ([r, g, b]) => [r, g, b].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+    const over = (top, under) => top.rgb.map((v, i) => v * top.a + under[i] * (1 - top.a));
+    const bgOf = (el) => {
+      const stack = [];
+      for (let e = el; e; e = e.parentElement) { const c = parse(getComputedStyle(e).backgroundColor); if (c.a > 0) { stack.push(c); if (c.a >= 1) break; } }
+      let base = [18, 18, 18];
+      for (let i = stack.length - 1; i >= 0; i--) base = over(stack[i], base);
+      return base;
+    };
+    const out = [];
+    const seen = new Set();
+    for (const root of document.querySelectorAll('#sidebar, #kpis, #inspector, .env-row')) {
+      const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let n; (n = w.nextNode());) {
+        if (!n.textContent.trim()) continue;
+        const el = n.parentElement;
+        if (seen.has(el) || !el.getClientRects().length) continue;
+        seen.add(el);
+        const cs = getComputedStyle(el);
+        if (cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue;
+        if (el.closest('[hidden], [aria-hidden="true"], .sr-only')) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 1 || rect.height < 1) continue;
+        const bg = bgOf(el);
+        const r = ratio(over(parse(cs.color), bg), bg);
+        const need = parseFloat(cs.fontSize) >= 18 ? 3 : 4.5;
+        if (r < need) out.push(`${el.tagName.toLowerCase()}.${String(el.className).split(' ')[0]} "${n.textContent.trim().slice(0, 20)}" ${r.toFixed(2)}<${need}`);
+      }
+    }
+    return out;
+  });
+  if (bad.length) throw new Error(`${bad.length} low-contrast: ${bad.slice(0, 8).join('; ')}`);
 });
 
 // ---- runner ----

@@ -254,3 +254,57 @@
 
 /* Phones: Assigned, Spent and Available share a text baseline. */
 @media (max-width: 899px) { #envelope-rows .env-row { align-items: end; align-items: last baseline; } }
+
+/* ---- Classic on the layout: the poster look (thick ink edges, offset shadows, coral, yellow, cream). ----
+   Text on coral is ink, not white: white on #ff5a3c is only 3.1:1. The brand name is 22px, so white clears 3:1 there. */
+:root[data-style="classic"] #sidebar { background: var(--coral); color: #161616; border-right: var(--bw) solid var(--edge); }
+:root[data-style="classic"] .side-brand { color: #fff; text-shadow: 2px 2px 0 #161616; }
+:root[data-style="classic"] .side-brand img { border: var(--bw-thin) solid #161616; background: var(--yellow); }
+:root[data-style="classic"] #sidebar .side-nav button, :root[data-style="classic"] #sidebar .side-foot button, :root[data-style="classic"] #sidebar .side-acct { color: #161616; font-weight: 800; }
+:root[data-style="classic"] #sidebar .side-acct { font-weight: 700; }
+:root[data-style="classic"] #sidebar .side-nav button:hover, :root[data-style="classic"] #sidebar .side-foot button:hover, :root[data-style="classic"] #sidebar .side-acct:hover { background: rgba(255, 255, 255, .35); }
+:root[data-style="classic"] #sidebar .side-nav button[aria-current="page"], :root[data-style="classic"] #sidebar .side-foot button[aria-current="page"], :root[data-style="classic"] #sidebar .side-acct[aria-current="page"] {
+  background: #161616; color: #fff; box-shadow: 3px 3px 0 var(--yellow);
+}
+:root[data-style="classic"] #sidebar .side-h, :root[data-style="classic"] #sidebar .side-sub, :root[data-style="classic"] #sidebar .side-email, :root[data-style="classic"] #sidebar .side-empty,
+:root[data-style="classic"] #sidebar .side-acct-bal, :root[data-style="classic"] #sidebar .side-acct-bal.neg { color: #161616; }
+:root[data-style="classic"] #sidebar .side-acct-bal.neg { font-weight: 900; text-decoration: underline; }
+:root[data-style="classic"] #sidebar .side-acct[aria-current="page"] .side-acct-bal { color: inherit; }
+:root[data-style="classic"] #sidebar .side-h, :root[data-style="classic"] #sidebar .side-sub { font-weight: 900; letter-spacing: .14em; }
+:root[data-style="classic"] #sidebar .side-foot { border-top: var(--bw-thin) solid #161616; }
+:root[data-style="classic"] #sidebar button:focus-visible { outline: 3px solid #161616; outline-offset: 1px; }
+
+/* KPI cards: thick borders and a hard shadow; Ready to Assign is the black sticker with a yellow edge. */
+:root[data-style="classic"] #kpis .kpi { border: var(--bw) solid var(--edge); box-shadow: var(--shadow-x) var(--shadow-y) 0 var(--shadow); }
+:root[data-style="classic"] #kpis .kpi.rta { background: #161616; color: #fff; border-color: var(--yellow); box-shadow: calc(var(--shadow-x) * 1.5) calc(var(--shadow-y) * 1.5) 0 var(--yellow); transform: rotate(-1deg); }
+:root[data-style="classic"] #kpis .kpi.rta .amount { color: var(--yellow); }
+:root[data-style="classic"] #kpis .kpi.rta small, :root[data-style="classic"] #kpis .kpi.rta .under-line { color: #fff; }
+:root[data-style="classic"] #kpis .kpi.rta .zero-stamp { background: var(--yellow); color: #161616; border: var(--bw-thin) solid #161616; border-radius: 0; }
+:root[data-style="classic"] #kpis .kpi.rta.neg { background: var(--card); border-color: var(--bad); box-shadow: calc(var(--shadow-x) * 1.5) calc(var(--shadow-y) * 1.5) 0 var(--bad); }
+:root[data-style="classic"] #kpis .kpi.rta.neg .amount { color: var(--bad); }
+:root[data-style="classic"] #kpis .kpi.rta.neg small, :root[data-style="classic"] #kpis .kpi.rta.neg .under-line { color: var(--muted); }
+:root[data-style="classic"] #kpis .kpi.rta.zero-done { background: var(--good); color: #fff; border-color: #161616; box-shadow: calc(var(--shadow-x) * 1.5) calc(var(--shadow-y) * 1.5) 0 #161616; }
+:root[data-style="classic"] #kpis .kpi.rta.zero-done .amount, :root[data-style="classic"] #kpis .kpi.rta.zero-done small, :root[data-style="classic"] #kpis .kpi.rta.zero-done .under-line { color: inherit; }
+:root[data-theme="dark"][data-style="classic"] #kpis .kpi.rta.zero-done { color: #161616; }
+@media (prefers-color-scheme: dark) { :root[data-style="classic"]:not([data-theme="light"]) #kpis .kpi.rta.zero-done { color: #161616; } }
+:root[data-style="classic"] #kpis .over-line { border-width: var(--bw-thin); }
+
+/* Inspector: a cream card with a thick border and a hard shadow (the overview cards already are .card). */
+:root[data-style="classic"] #inspector-detail { background: var(--card); border: var(--bw) solid var(--edge); }
+@media (min-width: 1200px) { :root[data-style="classic"] #inspector-detail { box-shadow: calc(var(--shadow-x) * 1.75) calc(var(--shadow-y) * 1.75) 0 var(--shadow); } }
+:root[data-style="classic"] #inspector-detail .insp-h { font-weight: 900; letter-spacing: .14em; }
+:root[data-style="classic"] #inspector-detail .insp-target { border: var(--bw-thin) solid var(--edge); }
+:root[data-style="classic"] #inspector-detail .insp-close { box-shadow: 2px 2px 0 var(--shadow); }
+:root[data-style="classic"] #envelope-rows .env-row.selected { box-shadow: inset 6px 0 0 var(--coral); }
+:root[data-style="classic"] .side-streak .hint { color: inherit; }
+
+/* Chips keep AA contrast: white only on fills dark enough for it, ink text on the lighter dark-theme fills. */
+:root[data-style="classic"] .chip.ok { background: #176f49; color: #fff; }
+:root[data-theme="dark"][data-style="classic"] .chip.ok { background: var(--chip-ok-bg); color: #161616; }
+:root[data-theme="dark"][data-style="classic"] .chip.neg { color: #161616; }
+@media (prefers-color-scheme: dark) {
+  :root[data-style="classic"]:not([data-theme="light"]) .chip.ok { background: var(--chip-ok-bg); color: #161616; }
+  :root[data-style="classic"]:not([data-theme="light"]) .chip.neg { color: #161616; }
+}
+@media print { :root[data-style="classic"] #kpis .kpi.rta { transform: none; } }
+@media (min-width: 900px) and (max-width: 1199px) { :root[data-style="classic"] #kpis .kpi.rta .amount { font-size: 28px; } }
