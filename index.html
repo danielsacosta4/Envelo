@@ -105,8 +105,10 @@
       </div>
     </section>
 
-    <aside class="side" id="budget-side">
-      <section class="card">
+    <aside id="inspector" class="inspector" aria-label="Details">
+      <div id="inspector-detail" class="insp-detail" tabindex="-1" hidden></div>
+      <div class="side insp-overview" id="budget-side">
+      <section class="card" id="side-latest">
         <div class="card-head"><h2>Latest</h2><span class="hint" id="tx-count"></span></div>
         <ul id="tx-list" class="tx-list"></ul>
         <button type="button" class="link" data-view="search">All transactions →</button>
@@ -115,7 +117,9 @@
       <div id="side-goal"></div>
       <div id="side-loan"></div>
       <div id="side-streak"></div>
+      </div>
     </aside>
+    <div id="inspector-backdrop" class="insp-backdrop" data-action="close-inspector" hidden></div>
   </main>
 
   <section id="view-accounts" class="layout" hidden>

@@ -98,3 +98,14 @@
   :root[data-style="studio"] #envelope-rows .fund-cell:not(:has(.btn, .mover)) { display: none; }
   :root[data-style="studio"] #envelope-rows input.amt { width: 100%; text-align: left; font-size: 16px; }
 }
+
+/* Studio inspector: hairline card, flat buttons. Selected row: a coral left edge. */
+:root[data-style="studio"] #inspector-detail { border-color: var(--rule); border-radius: var(--radius-lg); box-shadow: none; }
+:root[data-style="studio"] #inspector.sheet.open #inspector-detail { border-radius: 0; }
+@media (max-width: 899px) { :root[data-style="studio"] #inspector.sheet.open #inspector-detail { border-radius: var(--radius-lg) var(--radius-lg) 0 0; } }
+:root[data-style="studio"] #inspector-detail .insp-close { border-color: var(--rule); }
+:root[data-style="studio"] #inspector-detail .insp-target { border-color: var(--rule); }
+:root[data-style="studio"] #inspector-detail .btn { box-shadow: none; border-width: 1px; border-radius: var(--radius); }
+:root[data-style="studio"] #inspector-detail .btn:not(.primary) { border-color: var(--rule); }
+:root[data-style="studio"] #inspector-detail .tbar { height: 4px; border: none; border-radius: 999px; background: var(--rule); overflow: hidden; }
+:root[data-style="studio"] #inspector-detail .tbar > i { border-radius: 999px; }

@@ -2,6 +2,7 @@
 // Add a check with one call: check('name', async (page, ctx) => { ... }),
 // where ctx is { style, theme, width, view }. Throw (or assert) to fail.
 // Screenshots go to $SHOTS (default /tmp/envelo-shots) at scale $DSF (default 1).
+// ONLY=name1,name2 runs just those checks (handy while working on one).
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -359,9 +360,217 @@ check('print-and-css-balance', async (page, ctx) => {
   }
   await page.emulateMedia({ media: 'print' });
   try {
-    const r = await page.evaluate(() => ['#sidebar', '.bottom-nav', '#page-head'].map((s) => { const el = document.querySelector(s); return [s, el ? getComputedStyle(el).display : 'missing']; }));
+    const r = await page.evaluate(() => ['#sidebar', '.bottom-nav', '#page-head', '#inspector', '#inspector-backdrop'].map((s) => { const el = document.querySelector(s); return [s, el ? getComputedStyle(el).display : 'missing']; }));
     for (const [s, d] of r) if (d !== 'none') throw new Error(`${s} is display:${d} in print`);
   } finally { await page.emulateMedia({ media: 'screen' }); }
+});
+
+// Inspector (Task 7): a fixed column from 1200px, a sheet below.
+const nameBtn = (page, name) => page.locator('#envelope-rows button.env-link[data-action="select-envelope"]', { hasText: new RegExp(`^${name}$`) }).first();
+async function selectEnv(page, name) {
+  await nameBtn(page, name).click();
+  await page.waitForSelector('#inspector #inspector-detail:not([hidden])', { timeout: 3000 });
+}
+async function closeInspector(page) {
+  await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+  const btn = page.locator('#inspector [data-action="close-inspector"]');
+  if (await btn.count() && await btn.isVisible()) await btn.click();
+  await page.waitForFunction(() => { const d = document.getElementById('inspector-detail'); return !d || d.hidden; }, null, { timeout: 3000 });
+}
+const tokenColour = (page, v) => page.evaluate((name) => { const p = document.createElement('i'); p.style.color = `var(${name})`; document.body.appendChild(p); const c = getComputedStyle(p).color; p.remove(); return c; }, v);
+
+check('inspector-detail', async (page, ctx) => {
+  if (ctx.view !== 'budget') return;
+  await selectEnv(page, 'Groceries');
+  const r = await page.evaluate(() => {
+    const ins = document.getElementById('inspector');
+    const d = document.getElementById('inspector-detail');
+    const row = [...document.querySelectorAll('#envelope-rows .env-row')].find((x) => x.querySelector('.env-link').textContent === 'Groceries');
+    const box = d.getBoundingClientRect();
+    const cur = d.querySelector('.insp-bar.current .insp-fill');
+    return {
+      name: (d.querySelector('.insp-name') || {}).textContent,
+      bars: d.querySelectorAll('.insp-bars .insp-bar').length,
+      recent: d.querySelectorAll('.insp-recent [data-action="edit-tx"]').length,
+      avail: (d.querySelector('.insp-avail') || {}).textContent,
+      rowAvail: row.querySelector('.avail').textContent,
+      selected: row.classList.contains('selected'),
+      others: document.querySelectorAll('#envelope-rows .env-row.selected').length,
+      sheet: ins.classList.contains('sheet') && ins.classList.contains('open'),
+      onScreen: box.width > 0 && box.left >= -1 && box.right <= window.innerWidth + 1,
+      over: d.scrollWidth - d.clientWidth,
+      doc: document.documentElement.scrollWidth - window.innerWidth,
+      actions: ['edit-target', 'new-tx', 'move-money', 'close-inspector'].filter((a) => !d.querySelector(`[data-action="${a}"]`)),
+      overview: getComputedStyle(document.getElementById('budget-side')).display,
+      cur: cur ? getComputedStyle(cur).backgroundColor : null,
+      tbar: !!d.querySelector('.tbar'),
+    };
+  });
+  if (r.name !== 'Groceries') throw new Error(`inspector name "${r.name}"`);
+  if (r.bars !== 6) throw new Error(`${r.bars} bars, expected 6`);
+  if (r.recent < 1 || r.recent > 5) throw new Error(`${r.recent} recent rows`);
+  if (!r.avail || r.avail.trim() !== r.rowAvail.trim()) throw new Error(`Available "${r.avail}" vs row "${r.rowAvail}"`);
+  if (!r.selected || r.others !== 1) throw new Error(`selected row: ${r.selected}, ${r.others} selected rows`);
+  if (r.sheet !== (ctx.width < 1200)) throw new Error(`sheet ${r.sheet} at ${ctx.width}`);
+  if (!r.onScreen) throw new Error('detail is off screen');
+  if (r.over > 1 || r.doc > 0) throw new Error(`overflow: detail ${r.over}px, page ${r.doc}px`);
+  if (r.actions.length) throw new Error(`missing actions ${r.actions.join(', ')}`);
+  if (ctx.width >= 1200 && r.overview !== 'none') throw new Error('overview still shows beside the detail');
+  if (ctx.width < 1200 && r.overview === 'none') throw new Error('overview cards vanished from under the table');
+  if (!r.tbar) throw new Error('no target bar');
+  if (r.cur !== await tokenColour(page, '--coral')) throw new Error(`current month bar ${r.cur}, expected coral`);
+  // Add transaction and Move money come preselected.
+  const id = await page.evaluate(() => [...document.querySelectorAll('#envelope-rows .env-link')].find((b) => b.textContent === 'Groceries').dataset.id);
+  await page.click('#inspector-detail [data-action="new-tx"]');
+  await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+  const txEnv = await page.evaluate(() => document.querySelector('#tx-form').envelopeId.value);
+  await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+  if (txEnv !== id) throw new Error(`Add transaction envelope ${txEnv}, expected ${id}`);
+  await page.click('#inspector-detail [data-action="move-money"]');
+  await page.waitForSelector('#move-dialog[open]', { timeout: 3000 });
+  const from = await page.evaluate(() => document.querySelector('#move-form').from.value);
+  await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+  if (from !== id) throw new Error(`Move money from ${from}, expected ${id}`);
+  // Overspent: Available in red.
+  await closeInspector(page);
+  await selectEnv(page, 'Fun money');
+  const neg = await page.evaluate(() => { const a = document.querySelector('#inspector-detail .insp-avail'); return { cls: a.className, color: getComputedStyle(a).color }; });
+  if (!/\bneg\b/.test(neg.cls) || neg.color !== await tokenColour(page, '--bad')) throw new Error(`overspent Available ${neg.cls} ${neg.color}`);
+  await closeInspector(page);
+  const left = await page.evaluate(() => ({ sel: document.querySelectorAll('#envelope-rows .env-row.selected').length, open: document.getElementById('inspector').classList.contains('open') }));
+  if (left.sel || left.open) throw new Error(`after Close: ${JSON.stringify(left)}`);
+});
+
+check('inspector-survives-delete', async (page, ctx) => {
+  if (ctx.view !== 'budget') return;
+  const errs = [];
+  const onErr = (e) => errs.push(e.message);
+  page.on('pageerror', onErr);
+  try {
+    await selectEnv(page, 'Emergency fund');
+    await page.click('#inspector-detail [data-action="edit-target"]');
+    await page.waitForSelector('#target-dialog[open]', { timeout: 3000 });
+    await page.evaluate(() => { document.querySelector('#target-form .danger-zone').open = true; });
+    await page.click('#target-dialog [data-action="delete-envelope"]');
+    await page.waitForFunction(() => !document.querySelector('#target-dialog[open]'), null, { timeout: 3000 });
+    await page.waitForTimeout(100);
+    const r = await page.evaluate(() => {
+      const ins = document.getElementById('inspector');
+      const bd = document.getElementById('inspector-backdrop');
+      const side = document.getElementById('budget-side');
+      return {
+        gone: ![...document.querySelectorAll('#envelope-rows .env-link')].some((b) => b.textContent === 'Emergency fund'),
+        detail: !document.getElementById('inspector-detail').hidden,
+        open: ins.classList.contains('open'),
+        backdrop: !!bd && bd.getClientRects().length > 0,
+        overview: side.getClientRects().length > 0 && !!document.getElementById('side-latest'),
+      };
+    });
+    if (!r.gone) throw new Error('the envelope was not deleted');
+    if (r.detail || r.open || r.backdrop) throw new Error(`inspector still open after delete: ${JSON.stringify(r)}`);
+    if (!r.overview) throw new Error('overview not shown after delete');
+    if (errs.length) throw new Error(`page errors: ${errs.join(' | ')}`);
+  } finally {
+    page.off('pageerror', onErr);
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    if (!await nameBtn(page, 'Emergency fund').count()) {
+      await page.keyboard.press('Control+z');
+      await page.waitForFunction(() => [...document.querySelectorAll('#envelope-rows .env-link')].some((b) => b.textContent === 'Emergency fund'), null, { timeout: 3000 });
+    }
+  }
+});
+
+check('inspector-sheet-escape', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width >= 1200) return;
+  const state = () => page.evaluate(() => {
+    const ins = document.getElementById('inspector');
+    const bd = document.getElementById('inspector-backdrop');
+    const a = document.activeElement;
+    return {
+      open: ins.classList.contains('sheet') && ins.classList.contains('open'),
+      backdrop: !!bd && bd.getClientRects().length > 0,
+      inside: !!a && ins.contains(a),
+      focus: a && a.matches('#envelope-rows button.env-link[data-action="select-envelope"]') ? a.textContent : null,
+      pos: getComputedStyle(document.getElementById('inspector-detail')).position,
+    };
+  });
+  for (const how of ['Escape', 'backdrop']) {
+    await selectEnv(page, 'Groceries');
+    await page.waitForTimeout(50);
+    const s = await state();
+    if (!s.open || !s.backdrop) throw new Error(`sheet not open with a backdrop: ${JSON.stringify(s)}`);
+    if (s.pos !== 'fixed') throw new Error(`sheet position ${s.pos}`);
+    if (!s.inside) throw new Error('focus did not move into the sheet');
+    if (how === 'Escape') await page.keyboard.press('Escape');
+    else await page.mouse.click(4, 4);
+    await page.waitForFunction(() => !document.getElementById('inspector').classList.contains('open'), null, { timeout: 3000 });
+    const t = await state();
+    if (t.backdrop) throw new Error(`backdrop still shown after ${how}`);
+    if (t.focus !== 'Groceries') throw new Error(`after ${how} focus is on ${t.focus}`);
+  }
+});
+
+check('tab-with-inspector', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width !== 1440) return;
+  await selectEnv(page, 'Groceries');
+  const ids = await page.evaluate(() => [...document.querySelectorAll('#envelope-rows input[data-env]')].map((i) => i.dataset.env));
+  const first = page.locator('#envelope-rows input[data-env]').first();
+  const old = await first.inputValue();
+  const old2 = await page.locator('#envelope-rows input[data-env]').nth(1).inputValue();
+  await first.focus();
+  await page.keyboard.type('12');
+  await page.keyboard.press('Tab');
+  await page.waitForFunction((id) => document.activeElement && document.activeElement.dataset && document.activeElement.dataset.env === id, ids[1], { timeout: 3000 })
+    .catch(() => { throw new Error('first Tab did not reach the second Assigned input'); });
+  await page.keyboard.type('5');
+  await page.keyboard.press('Tab');
+  await page.waitForFunction((id) => document.activeElement && document.activeElement.dataset && document.activeElement.dataset.env === id, ids[2], { timeout: 3000 })
+    .catch(() => { throw new Error('second Tab did not reach the third Assigned input'); });
+  const r = await page.evaluate(() => ({ inTable: !!document.activeElement.closest('#envelope-rows'), name: (document.querySelector('#inspector-detail .insp-name') || {}).textContent, hidden: document.getElementById('inspector-detail').hidden }));
+  if (!r.inTable) throw new Error('focus left the table');
+  if (r.hidden || r.name !== 'Groceries') throw new Error(`inspector lost its envelope: ${r.name}`);
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press('Control+z');
+  await page.waitForFunction((v) => document.querySelectorAll('#envelope-rows input[data-env]')[1].value === v, old2, { timeout: 3000 })
+    .catch(() => { throw new Error('first undo did not restore the second input'); });
+  await page.keyboard.press('Control+z');
+  await page.waitForFunction((v) => document.querySelector('#envelope-rows input[data-env]').value === v, old, { timeout: 3000 })
+    .catch(() => { throw new Error('second undo did not restore the first input'); });
+  await closeInspector(page);
+});
+
+// With an envelope open, the column still leaves the name its 140px at every width from 1200.
+check('inspector-width-sweep', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width !== 1440) return;
+  await selectEnv(page, 'Groceries');
+  const bad = [];
+  for (const w of [1200, 1201, 1250, 1300, 1350, 1399, 1400, 1450, 1499, 1500, 1600]) {
+    await page.setViewportSize({ width: w, height: 900 });
+    await page.waitForTimeout(60);
+    const r = await page.evaluate(() => {
+      const link = [...document.querySelectorAll('#envelope-rows .env-link')].find((b) => b.textContent.length >= 70);
+      const d = document.getElementById('inspector-detail');
+      const ins = document.getElementById('inspector');
+      return {
+        text: link.closest('.env-text').getBoundingClientRect().width,
+        doc: document.documentElement.scrollWidth - window.innerWidth,
+        rows: [...document.querySelectorAll('#envelope-rows .env-row')].filter((x) => x.scrollWidth > x.clientWidth + 1).length,
+        detail: d.hidden ? -1 : d.scrollWidth - d.clientWidth,
+        sheet: ins.classList.contains('sheet'),
+        width: ins.getBoundingClientRect().width,
+      };
+    });
+    if (r.text < 140) bad.push(`${w}: .env-text ${Math.round(r.text)}px`);
+    if (r.doc > 0) bad.push(`${w}: page scrolls ${r.doc}px`);
+    if (r.rows) bad.push(`${w}: ${r.rows} rows overflow`);
+    if (r.detail < 0 || r.detail > 1) bad.push(`${w}: detail ${r.detail}`);
+    if (r.sheet) bad.push(`${w}: inspector is a sheet`);
+    if (r.width < 280 || r.width > 340) bad.push(`${w}: inspector ${Math.round(r.width)}px wide`);
+  }
+  await page.setViewportSize({ width: ctx.width, height: 900 });
+  await closeInspector(page);
+  if (bad.length) throw new Error(bad.join('; '));
 });
 
 // no-page-errors is handled per page (errors are collected as they happen).
@@ -430,7 +639,7 @@ async function main() {
             if (!shown) throw new Error(`view "${view}" did not become visible (${tag})`);
             await page.waitForTimeout(250);
             await page.screenshot({ path: path.join(SHOTS, `${style}-${theme}-${width}-${view}.png`) });
-            for (const c of checks) {
+            for (const c of checks.filter((k) => !process.env.ONLY || process.env.ONLY.split(",").includes(k.name))) {
               try { await c.fn(page, ctx); report(true, `${c.name} ${tag}`); } catch (err) { report(false, `${c.name} ${tag}`, err); }
             }
           }

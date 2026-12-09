@@ -621,7 +621,7 @@
     const inboxNote = e.inbox && e.activity < 0
       ? `<div class="goal short">${esc(money(-e.activity))} spent without an envelope, already taken from Ready to Assign. <button type="button" class="link" data-action="categorise" data-id="${esc(e.id)}">Give them envelopes →</button></div>`
       : '';
-    return `<div class="env env-row${e.isSub ? ' sub' : ''}${kids.length ? ' parent' : ''}" data-env-row="${esc(e.id)}" data-id="${esc(e.id)}">
+    return `<div class="env env-row${e.isSub ? ' sub' : ''}${kids.length ? ' parent' : ''}${e.id === selectedEnv ? ' selected' : ''}" data-env-row="${esc(e.id)}" data-id="${esc(e.id)}">
       <div class="env-cell">${tile(e.name)}<div class="env-text">
         <div class="env-name"><button type="button" class="env-link" data-action="select-envelope" data-id="${esc(e.id)}" title="${esc(text)}">${esc(text)}</button>${e.overspent ? '<span class="stamp pill over">Overspent</span>' : ''}${shared ? '<span class="stamp pill shared" title="Shared with someone">Shared</span>' : ''}</div>
         ${goal}${family}${inboxNote}</div></div>
@@ -772,6 +772,7 @@
     // (tabbing from one amount to the next redraws in between).
     const act = document.activeElement;
     const focusEnv = tabTarget || (act && act.matches && act.matches('#envelope-rows input[data-env]') ? act.dataset.env : null);
+    tabTarget = null; // used once: a later redraw (an undo right after Tab) must not pull focus back
     $('#envelope-rows').innerHTML = parts.join('');
     if (focusEnv) {
       const again = $('#envelope-rows').querySelector(`input[data-env="${CSS.escape(focusEnv)}"]`);
@@ -821,6 +822,142 @@
       ${best.slice(1).map(([n, t]) => `<p class="hint">${n} ${esc(t)}</p>`).join('')}</section>` : '';
   }
 
+  // Inspector: the selected envelope's details. A fixed column from 1200px;
+  // below that the overview cards sit under the table and the details open as a sheet.
+  let selectedEnv = null;
+  let inspectorHtmlCache = '';
+  const sheetMQ = window.matchMedia('(max-width: 1199px)');
+  const envNameButton = (id) => document.querySelector(`#envelope-rows button.env-link[data-action="select-envelope"][data-id="${CSS.escape(id)}"]`);
+
+  function selectEnvelope(id) {
+    const prev = selectedEnv;
+    selectedEnv = id && budget.envelopes.some((e) => e.id === id) ? id : null;
+    renderInspector();
+    if (selectedEnv && sheetMQ.matches) {
+      const close = $('#inspector-detail [data-action="close-inspector"]');
+      if (close) close.focus();
+    } else if (!selectedEnv && prev) {
+      const b = envNameButton(prev);
+      if (b) b.focus();
+    }
+  }
+
+  function shortMoney(c) {
+    try {
+      return new Intl.NumberFormat(undefined, { style: 'currency', currency: budget.currency, minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(Math.round(c / 100));
+    } catch { return money(c); }
+  }
+
+  function inspectorHtml({ status: e, history, average, pace, recent }) {
+    const id = esc(e.id);
+    const { text } = splitEmoji(e.name);
+    const pct = Math.round((e.progress || 0) * 100);
+    const target = e.target
+      ? `<div class="insp-target">
+        <div class="insp-label">Target</div>
+        <div class="insp-target-text">${esc(describeTarget(e))}</div>
+        <div class="tbar ${fundState(e)}" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="${esc(e.name)} target ${pct}%"><i style="width:${pct}%"></i></div>
+        <p class="insp-target-status ${e.underfunded ? 'short' : 'done'}">${e.underfunded ? `Needs ${esc(money(e.needed))} more this month` : 'Funded ✓ nothing more needed this month'}</p></div>`
+      : '<div class="insp-target none"><div class="insp-label">Target</div><p class="insp-target-status">No target yet. Edit the envelope to set one.</p></div>';
+    const max = Math.max(1, ...history.map((h) => h.spent));
+    const bars = history.map((h, i) => {
+      const height = Math.round((Math.max(0, h.spent) / max) * 100);
+      return `<li class="insp-bar${i === history.length - 1 ? ' current' : ''}${h.spent < 0 ? ' neg' : ''}">
+        <span class="sr-only">${esc(fmtMonth(h.month))}: </span><span class="insp-val">${esc(shortMoney(h.spent))}</span>
+        <span class="insp-track" aria-hidden="true"><i class="insp-fill" style="height:${height}%"></i></span>
+        <span class="insp-mon" aria-hidden="true">${esc(new Date(Number(h.month.slice(0, 4)), Number(h.month.slice(5, 7)) - 1, 1).toLocaleString(undefined, { month: 'short' }))}</span></li>`;
+    }).join('');
+    const paceParts = [average != null ? `Average ${money(average)}` : '', pace != null ? `on pace for ${money(pace)}` : ''].filter(Boolean).join(' · ');
+    const paceLine = paceParts ? `<p class="insp-pace">${esc(paceParts.charAt(0).toUpperCase() + paceParts.slice(1))}</p>` : '';
+    const recentHtml = recent.length
+      ? `<ul class="insp-recent">${recent.map((t) => `<li><button type="button" class="insp-tx" data-action="edit-tx" data-id="${esc(t.id)}">
+          <span class="insp-tx-main"><span class="insp-tx-payee">${esc(t.payee || (t.amount > 0 ? 'Income' : 'Spending'))}</span><span class="insp-tx-date">${esc(fmtDay(t.date))}</span></span>
+          <span class="insp-tx-amt${t.amount > 0 ? ' in' : ''}">${t.amount > 0 ? '+' : ''}${esc(money(t.amount))}</span></button></li>`).join('')}</ul>`
+      : '<p class="insp-empty">No transactions yet.</p>';
+    const availCls = e.available < 0 ? 'neg' : e.available === 0 ? 'zero' : 'pos';
+    return `<div class="insp-head">
+        <div class="insp-title"><h2 class="insp-name" id="insp-name">${esc(text)}</h2><div class="insp-group">${esc(e.group)}</div></div>
+        <button type="button" class="insp-close" data-action="close-inspector" aria-label="Close details" title="Close">✕</button>
+      </div>
+      <div class="insp-label">Available</div>
+      <div class="insp-avail ${availCls}">${esc(money(e.available))}</div>
+      ${target}
+      <dl class="insp-rows">
+        <div><dt>Carried over</dt><dd>${esc(money(e.carryover))}</dd></div>
+        <div><dt>Assigned</dt><dd>${esc(money(e.assigned))}</dd></div>
+        <div><dt>Spent</dt><dd>${esc(money(e.activity))}</dd></div>
+      </dl>
+      <h3 class="insp-h">Spent per month</h3>
+      <ol class="insp-bars">${bars}</ol>
+      ${paceLine}
+      <h3 class="insp-h">Recent</h3>
+      ${recentHtml}
+      <div class="insp-actions">
+        <button type="button" class="btn primary" data-action="new-tx" data-envelope="${id}">Add transaction</button>
+        <button type="button" class="btn" data-action="move-money" data-from="${id}">Move money</button>
+        <button type="button" class="btn" data-action="edit-target" data-id="${id}">Edit envelope</button>
+      </div>`;
+  }
+
+  function renderInspector() {
+    const ins = $('#inspector');
+    const detail = $('#inspector-detail');
+    if (!ins || !detail) return;
+    // The envelope may be gone (deleted, or a new budget loaded): fall back to the overview.
+    if (selectedEnv && !budget.envelopes.some((e) => e.id === selectedEnv)) selectedEnv = null;
+    document.querySelectorAll('#envelope-rows .env-row.selected').forEach((r) => { if (r.dataset.id !== selectedEnv) r.classList.remove('selected'); });
+    if (selectedEnv) {
+      const row = document.querySelector(`#envelope-rows .env-row[data-id="${CSS.escape(selectedEnv)}"]`);
+      if (row) row.classList.add('selected');
+    }
+    const open = !!selectedEnv;
+    const sheet = sheetMQ.matches;
+    ins.classList.toggle('open', open);
+    ins.classList.toggle('sheet', sheet);
+    $('#inspector-backdrop').hidden = !(open && sheet);
+    detail.hidden = !open;
+    if (!open) {
+      detail.innerHTML = '';
+      inspectorHtmlCache = '';
+      detail.removeAttribute('role');
+      detail.removeAttribute('aria-modal');
+      return;
+    }
+    detail.setAttribute('role', sheet ? 'dialog' : 'region');
+    if (sheet) detail.setAttribute('aria-modal', 'true'); else detail.removeAttribute('aria-modal');
+    detail.setAttribute('aria-labelledby', 'insp-name');
+    const html = inspectorHtml(B.envelopeInsight(budget, selectedEnv, month, todayISO()));
+    if (html === inspectorHtmlCache) return;
+    const act = document.activeElement;
+    const keep = act && detail.contains(act) && act.dataset ? act.dataset.action : null;
+    detail.innerHTML = html;
+    inspectorHtmlCache = html;
+    if (keep) { const again = detail.querySelector(`[data-action="${CSS.escape(keep)}"]`); if (again) again.focus(); }
+  }
+  sheetMQ.addEventListener('change', () => { if (budget) renderInspector(); });
+
+  // Escape closes the details; in a sheet, Tab stays inside it.
+  document.addEventListener('keydown', (ev) => {
+    if (!selectedEnv || document.querySelector('dialog[open]') || $('#view-budget').hidden) return;
+    const sheet = sheetMQ.matches;
+    if (ev.key === 'Escape') {
+      if (!sheet && ev.target.closest && ev.target.closest('input, textarea, select')) return;
+      ev.preventDefault();
+      selectEnvelope(null);
+    } else if (ev.key === 'Tab' && sheet) {
+      const detail = $('#inspector-detail');
+      const items = [...detail.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+        .filter((el) => !el.disabled && el.getClientRects().length);
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const a = document.activeElement;
+      if (!detail.contains(a)) { ev.preventDefault(); first.focus(); }
+      else if (ev.shiftKey && a === first) { ev.preventDefault(); last.focus(); }
+      else if (!ev.shiftKey && a === last) { ev.preventDefault(); first.focus(); }
+    }
+  });
+
   function render() {
     const view = B.monthView(budget, month);
     const [y] = month.split('-');
@@ -851,7 +988,9 @@
 
     $('#kpis').hidden = currentView !== 'budget';
     renderKpis(view);
+    if (currentView !== 'budget') selectedEnv = null;
     renderBudget(view);
+    renderInspector();
     renderEnvelopeOptions();
     syncKind();
     renderAccounts();
@@ -1726,11 +1865,12 @@
         }
         break;
       }
-      case 'move-money': openMove({}); break;
-      case 'select-envelope': // the inspector (Task 7) takes this over; until then it opens the editor
+      case 'move-money': openMove({ from: btn.dataset.from || '' }); break;
+      case 'select-envelope': selectEnvelope(btn.dataset.id); break;
+      case 'close-inspector': selectEnvelope(null); break;
       case 'edit-target': openTarget(btn.dataset.id); break;
       case 'edit-tx': editTransaction(btn.dataset.id); break;
-      case 'new-tx': openTx(); break;
+      case 'new-tx': openTx({ envelopeId: btn.dataset.envelope || null }); break;
       case 'edit-rule': editRule(btn.dataset.id); break;
       case 'delete-editing-tx': {
         if (editingRule) {
@@ -2583,7 +2723,7 @@
     f.reset();
     $('#move-error').hidden = true;
     const view = B.monthView(budget, month);
-    const envs = view.groups.flatMap((g) => g.envelopes).filter((e) => !e.hidden || e.id === to);
+    const envs = view.groups.flatMap((g) => g.envelopes).filter((e) => !e.hidden || e.id === to || e.id === from);
     const opt = (e) => `<option value="${esc(e.id)}">${esc(e.name)} (${esc(money(e.available))})</option>`;
     const rta = `<option value="">Ready to Assign (${esc(money(view.readyToAssign))})</option>`;
     f.from.innerHTML = rta + envs.map(opt).join('');
