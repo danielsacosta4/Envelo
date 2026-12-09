@@ -79,7 +79,7 @@ test('demo data is internally consistent', () => {
   for (const r of [23, 13, 6]) assert.ok(rates.has(r));
   assert.ok(docs.some((d) => d.vat.some((v) => v.exemption_code === 'M07')));
   for (const s of ['open', 'partial', 'paid', 'void']) assert.ok(docs.some((d) => d.status === s), s);
-  for (const k of ['sale_invoice', 'purchase_invoice', 'credit_note', 'payout', 'fee', 'refund']) assert.ok(docs.some((d) => d.kind === k), k);
+  for (const k of ['sale_invoice', 'purchase_invoice', 'sale_credit_note', 'purchase_credit_note', 'payout', 'fee', 'refund']) assert.ok(docs.some((d) => d.kind === k), k);
   const unpaid = docs.filter((d) => ['open', 'partial'].includes(d.status) && d.due_date);
   assert.ok(unpaid.some((d) => d.due_date < TODAY), 'overdue');
   assert.ok(unpaid.some((d) => d.due_date >= TODAY && d.due_date <= '2026-12-16'), 'due soon');

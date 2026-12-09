@@ -101,7 +101,9 @@ function demoFinanceDocs({ today } = {}) {
   sale(2, 'c2', [[23, 58000]], 'open', { due: 8 });      // due soon
 
   // Credit note against an earlier invoice (positive amounts; the kind says it reduces revenue).
-  add({ source: 'moloni', kind: 'credit_note', prefix: 'NC', ago: 40, party: 'c1', lines: [[23, 15000]], status: 'paid', due: 0, paidAfter: 0 });
+  add({ source: 'moloni', kind: 'sale_credit_note', prefix: 'NC', ago: 40, party: 'c1', lines: [[23, 15000]], status: 'paid', due: 0, paidAfter: 0 });
+  // Supplier credit note (reduces costs and deductible IVA).
+  add({ source: 'moloni', kind: 'purchase_credit_note', prefix: 'NCF', ago: 60, party: 's1', lines: [[23, 12000]], status: 'paid', due: 0, paidAfter: 0 });
 
   // Purchase invoices (Moloni)
   buy(170, 's1', [[23, 210000]], 'paid');
