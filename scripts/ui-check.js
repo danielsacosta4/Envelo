@@ -31,32 +31,7 @@ check('no-horizontal-scroll', async (page) => {
   if (sw > iw) throw new Error(`scrollWidth ${sw} > innerWidth ${iw}`);
 });
 
-// Classic must look exactly as it did before the redesign. Run once with BASELINE=1 on the
-// untouched styles to record $SHOTS/baseline/classic-light-1440-budget.png; later runs compare to it.
-const BASELINE_FILE = path.join(SHOTS, 'baseline', 'classic-light-1440-budget.png');
-check('classic-unchanged', async (page, ctx) => {
-  if (ctx.style !== 'classic' || ctx.theme !== 'light' || ctx.width !== 1440 || ctx.view !== 'budget') return;
-  const current = path.join(SHOTS, 'classic-light-1440-budget.png');
-  if (process.env.BASELINE) {
-    fs.mkdirSync(path.dirname(BASELINE_FILE), { recursive: true });
-    fs.copyFileSync(current, BASELINE_FILE);
-    console.log(`note baseline saved to ${BASELINE_FILE}`);
-    return;
-  }
-  if (!fs.existsSync(BASELINE_FILE)) { console.log('note classic-unchanged skipped: no baseline (run once with BASELINE=1)'); return; }
-  const uri = (f) => `data:image/png;base64,${fs.readFileSync(f).toString('base64')}`;
-  const { diff, total } = await page.evaluate(async ([a, b]) => {
-    const load = (src) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
-    const px = (img) => { const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; const g = c.getContext('2d'); g.drawImage(img, 0, 0); return g.getImageData(0, 0, c.width, c.height); };
-    const [ia, ib] = await Promise.all([load(a), load(b)]);
-    if (ia.width !== ib.width || ia.height !== ib.height) return { diff: 1, total: 1 };
-    const da = px(ia).data, db = px(ib).data;
-    let n = 0;
-    for (let i = 0; i < da.length; i += 4) if (da[i] !== db[i] || da[i + 1] !== db[i + 1] || da[i + 2] !== db[i + 2]) n++;
-    return { diff: n, total: da.length / 4 };
-  }, [uri(BASELINE_FILE), uri(current)]);
-  if (diff / total >= 0.005) throw new Error(`${(100 * diff / total).toFixed(2)}% of pixels differ from baseline`);
-});
+// classic-unchanged (Task 2) is retired: the sidebar shell (Task 4) changes Classic's layout too.
 
 check('studio-fonts', async (page, ctx) => {
   if (ctx.view !== 'budget') return;
@@ -67,6 +42,50 @@ check('studio-fonts', async (page, ctx) => {
   if (style !== ctx.style) throw new Error(`data-style is ${style}, expected ${ctx.style}`);
   if (ctx.style === 'studio' && !/^"?Inter/.test(family)) throw new Error(`body font-family is ${family}`);
   if (ctx.style === 'classic' && /Inter/.test(family)) throw new Error(`classic body font-family is ${family}`);
+});
+
+const visible = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+
+// Desktop and tablet: the sidebar lists every page and every account (the demo has 4).
+check('sidebar-visible-desktop', async (page, ctx) => {
+  if (ctx.width < 900) return;
+  const r = await page.evaluate((vis) => {
+    const isVis = new Function(`return ${vis}`)();
+    const side = document.getElementById('sidebar');
+    const items = side ? [...side.querySelectorAll('.side-nav button[data-view], .side-foot button[data-view]')].filter(isVis).length : 0;
+    const accts = document.querySelectorAll('#side-accounts [data-action="open-account"]').length;
+    return { shown: isVis(side), items, accts };
+  }, visible.toString());
+  if (!r.shown) throw new Error('#sidebar is not visible');
+  if (r.items < 8 || r.items > 9) throw new Error(`sidebar has ${r.items} page items, expected 8 or 9`);
+  if (r.accts !== 4) throw new Error(`#side-accounts lists ${r.accts} accounts, expected 4`);
+});
+
+// Review focus: the 80-character account name must not push the sidebar sideways.
+check('sidebar-no-overflow', async (page, ctx) => {
+  if (ctx.width < 900) return;
+  const bad = await page.evaluate(() => {
+    if (!document.getElementById('side-accounts')) return ['#side-accounts is missing'];
+    const out = [];
+    for (const el of [document.getElementById('sidebar'), document.getElementById('side-accounts'), ...document.querySelectorAll('#side-accounts [data-action="open-account"]')]) {
+      if (el && el.scrollWidth > el.clientWidth + 1) out.push(`${el.id || el.className}: ${el.scrollWidth} > ${el.clientWidth}`);
+    }
+    return out;
+  });
+  if (bad.length) throw new Error(`horizontal overflow: ${bad.join('; ')}`);
+});
+
+// Phones: no sidebar, the bottom tabs instead.
+check('bottom-tabs-phone', async (page, ctx) => {
+  if (ctx.width >= 900) return;
+  const r = await page.evaluate((vis) => {
+    const isVis = new Function(`return ${vis}`)();
+    const sb = document.getElementById('sidebar');
+    return { exists: !!sb, side: isVis(sb), tabs: isVis(document.querySelector('.bottom-nav')) };
+  }, visible.toString());
+  if (!r.exists) throw new Error('#sidebar is missing');
+  if (r.side) throw new Error('#sidebar is visible on a phone');
+  if (!r.tabs) throw new Error('.bottom-nav is not visible on a phone');
 });
 
 // no-page-errors is handled per page (errors are collected as they happen).

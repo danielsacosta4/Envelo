@@ -1,1 +1,94 @@
-/* Envelo layout: page structure for Studio (sidebar, topbar, grids). Filled in by a later task. */
+/* Envelo layout: the page structure shared by both styles (sidebar, page header, bottom tabs).
+   Only tokens here; the Studio and Classic skins dress it later. */
+
+/* Shell: a 220px sidebar beside the page from 900px up. */
+.app-shell:not([hidden]) { display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: 100vh; }
+.shell-main { min-width: 0; }
+
+/* Sidebar */
+#sidebar {
+  position: sticky; top: 0; height: 100vh; overflow-x: hidden; overflow-y: auto; min-width: 0;
+  display: flex; flex-direction: column; gap: 18px; padding: 18px 12px;
+  background: var(--card); color: var(--ink); border-right: var(--bw-thin) solid var(--edge);
+}
+.side-brand {
+  display: inline-flex; align-items: center; gap: 10px; align-self: flex-start;
+  border: none; background: none; padding: 2px 8px; color: var(--ink);
+}
+.side-brand img { display: block; }
+.side-brand span { font: var(--display-style) var(--display-weight) 22px/1 var(--font-num); letter-spacing: var(--display-track); }
+.side-nav { display: flex; flex-direction: column; gap: 2px; }
+.side-nav button, .side-foot button, .side-acct {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; text-align: left;
+  border: none; background: none; color: var(--ink); padding: 8px 10px; border-radius: var(--radius);
+  font: 600 14px/1.2 var(--font-ui);
+}
+.side-nav button:hover, .side-foot button:hover, .side-acct:hover { background: var(--card-2); }
+.side-nav button[aria-current="page"], .side-foot button[aria-current="page"], .side-acct[aria-current="page"] { background: var(--ink); color: var(--card); }
+.side-nav button:focus-visible, .side-foot button:focus-visible, .side-acct:focus-visible, .side-brand:focus-visible { outline: 2px solid var(--coral); outline-offset: 1px; }
+
+.side-accts { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.side-h, .side-sub {
+  margin: 0; padding: 0 10px 4px; font: 700 11px/1.2 var(--font-ui); letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+}
+.side-sub { padding-top: 10px; }
+#side-accounts { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow: hidden; }
+.side-acct { justify-content: space-between; font-weight: 500; font-size: 13.5px; }
+.side-acct-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-acct-bal { flex: none; font-variant-numeric: tabular-nums; color: var(--muted); }
+.side-acct-bal.neg { color: var(--bad); }
+.side-acct[aria-current="page"] .side-acct-bal { color: inherit; }
+.side-empty { margin: 0; padding: 4px 10px; color: var(--muted); font-size: 13px; }
+
+.side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 4px; padding-top: 12px; border-top: var(--bw-thin) solid var(--rule); }
+.side-email { padding: 2px 10px; font: 500 12px/1.3 var(--font-ui); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Page header: the month switcher and this page's actions on one row. */
+#page-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  max-width: 1320px; margin: 0 auto; padding: 24px 32px 0;
+}
+#page-head .month-nav { display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; min-width: 0; }
+#page-head .month-nav[hidden] { display: none; }
+#page-head .month-nav h1 {
+  margin: 0; min-width: 0; color: var(--ink); text-shadow: none;
+  font: var(--display-style) var(--display-weight) 30px/1.1 var(--font-num); letter-spacing: var(--display-track);
+}
+#page-head .month-nav h1 .yr { color: var(--muted); }
+#page-head .arr, #page-head .today {
+  background: var(--card); color: var(--ink); border: var(--bw-thin) solid var(--edge); border-radius: var(--radius);
+  box-shadow: calc(var(--shadow-x) * 0.75) calc(var(--shadow-y) * 0.75) 0 var(--shadow);
+}
+#page-head .arr { width: 34px; height: 34px; font: 700 20px/1 var(--font-ui); padding: 0; }
+#page-head .today { display: inline-block; padding: 8px 12px; font: 700 12px/1 var(--font-ui); letter-spacing: .04em; }
+#page-actions { margin-left: auto; }
+.page-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+
+/* 900–1199px: the sidebar stays, so the page gets the tighter columns it used to get below 900px. */
+@media (min-width: 900px) and (max-width: 1199px) {
+  #page-head { padding: 20px 24px 0; }
+  .layout { padding-left: 24px; padding-right: 24px; }
+  .gh, .env { grid-template-columns: minmax(0, 1fr) 112px 96px 120px 120px; gap: 8px; }
+}
+
+/* Below 900px: no sidebar; the bottom tabs and their More sheet take over. */
+@media (max-width: 899px) {
+  .app-shell:not([hidden]) { display: block; }
+  #sidebar { display: none; }
+  .bottom-nav:not([hidden]) { display: grid; }
+  #page-head { padding: calc(16px + env(safe-area-inset-top)) 14px 0; }
+  #page-actions .btn.primary[data-action="new-tx"] { display: none; } /* the + tab adds a transaction */
+}
+@media (max-width: 700px) {
+  #page-head { gap: 10px; }
+  #page-head .month-nav { flex: 1 1 100%; }
+  #page-head .month-nav h1 { flex: 1; text-align: center; font-size: 24px; }
+  #page-head .today { display: none; }
+  #page-actions { margin-left: 0; flex: 1 1 100%; }
+  .page-actions { justify-content: flex-start; }
+}
+
+@media print {
+  .app-shell:not([hidden]) { display: block; }
+  #sidebar, .bottom-nav, #page-head { display: none !important; }
+}

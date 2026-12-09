@@ -812,19 +812,26 @@
     $('#currency').value = budget.currency;
     $('#print-month').textContent = `${fmtMonthLong(month)} ${y} · Ready to assign ${money(view.readyToAssign)}`;
     $('#account').textContent = account ? account.email : '';
+    $('#account-email').textContent = account ? account.email : '';
 
     if (currentView === 'account' && !budget.accounts.some((a) => a.id === openAccountId)) currentView = 'accounts';
     if (currentView === 'shared' && !shares.incoming.length) currentView = 'budget';
     const VIEWS = ['budget', 'accounts', 'account', 'reports', 'recap', 'loans', 'goals', 'shared', 'search', 'payees', 'settings'];
     for (const v of VIEWS) $(`#view-${v}`).hidden = v !== currentView;
     const tab = currentView === 'account' ? 'accounts' : currentView === 'recap' ? 'reports' : currentView;
-    document.querySelectorAll('.views [data-view], .bottom-nav [data-view], .top-tools [data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === tab));
-    // The month header and totals belong to the budget; other pages keep the month switcher.
-    $('#ready').hidden = currentView !== 'budget';
-    $('#stats').hidden = currentView !== 'budget';
-    $('#hero').hidden = ['settings', 'search', 'shared', 'accounts', 'loans', 'recap'].includes(currentView);
-    $('.fab').hidden = !['budget', 'accounts', 'account', 'search'].includes(currentView);
+    document.querySelectorAll('.bottom-nav [data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === tab));
+    // The page header: the month switcher where the month matters, and this page's actions.
+    const monthless = ['settings', 'search', 'shared', 'accounts', 'loans', 'recap'].includes(currentView);
+    $('#page-head .month-nav').hidden = monthless;
+    let anyActions = false;
+    document.querySelectorAll('#page-actions [data-for]').forEach((g) => {
+      g.hidden = !g.dataset.for.split(' ').includes(currentView);
+      if (!g.hidden) anyActions = true;
+    });
+    $('#page-head').hidden = monthless && !anyActions;
     $('.bottom-nav').hidden = false;
+
+    renderSidebar(tab);
 
     renderReady(view);
     renderStats(view);
@@ -843,6 +850,27 @@
     if (currentView === 'search') renderSearch();
     if (currentView === 'payees') renderPayees();
     if (currentView === 'recap') renderRecap();
+  }
+
+  // The sidebar: the current page, and every account with its balance (on budget first).
+  function renderSidebar(tab) {
+    document.querySelectorAll('#sidebar [data-view]').forEach((b) => {
+      if (b.classList.contains('side-brand')) return;
+      if (b.dataset.view === tab && currentView !== 'account') b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    });
+    const list = [...budget.accounts].sort((a, c) => Number(!!a.offBudget) - Number(!!c.offBudget));
+    const item = (a) => {
+      const bal = B.accountBalance(budget, a.id);
+      const current = currentView === 'account' && a.id === openAccountId;
+      return `<button type="button" class="side-acct" data-action="open-account" data-id="${esc(a.id)}" title="${esc(a.name)}"${current ? ' aria-current="page"' : ''}>
+        <span class="side-acct-name">${esc(a.name)}</span><span class="side-acct-bal${bal < 0 ? ' neg' : ''}">${esc(money(bal))}</span></button>`;
+    };
+    const on = list.filter((a) => !a.offBudget);
+    const off = list.filter((a) => a.offBudget);
+    $('#side-accounts').innerHTML = list.length
+      ? `${on.map(item).join('')}${off.length ? `<div class="side-sub">Off budget</div>${off.map(item).join('')}` : ''}`
+      : '<p class="side-empty">No accounts yet</p>';
   }
 
   const accountName = (id) => (budget.accounts.find((a) => a.id === id) || {}).name || 'Unknown account';
@@ -1459,7 +1487,6 @@
     document.querySelectorAll('.nav-shared').forEach((el) => { el.hidden = true; });
     budget = B.create();
     $('#app').hidden = true;
-    $('.fab').hidden = true;
     $('.bottom-nav').hidden = true;
     $('#auth').hidden = false;
     $('#auth-message').textContent = message;

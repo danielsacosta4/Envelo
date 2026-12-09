@@ -40,41 +40,54 @@
     </form>
   </section>
 
-  <div id="app" hidden>
-  <header class="topbar">
-    <div class="top-row">
-      <button type="button" class="brand" data-view="budget" aria-label="Envelo, go to the budget">
-        <img src="src/brand/logo.svg" alt="" width="40" height="40"><span>Envelo</span>
-      </button>
-      <nav class="views" aria-label="Sections">
-        <button type="button" class="active" data-view="budget">Budget</button>
-        <button type="button" data-view="accounts">Accounts</button>
-        <button type="button" data-view="reports">Reports</button>
-        <button type="button" data-view="goals">Goals</button>
-        <button type="button" data-view="loans">Loans</button>
-        <button type="button" data-view="payees">Payees</button>
-        <button type="button" data-view="shared" class="nav-shared" hidden>Shared</button>
-      </nav>
-      <div class="top-tools">
-        <button type="button" class="tool" data-view="search" title="Search transactions (/)" aria-label="Search transactions">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
-        </button>
-        <button type="button" class="tool" data-view="settings" title="Settings" aria-label="Settings">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2.3" fill="#fff"/><circle cx="15" cy="12" r="2.3" fill="#fff"/><circle cx="7" cy="18" r="2.3" fill="#fff"/></svg>
-        </button>
+  <div id="app" class="app-shell" hidden>
+  <aside id="sidebar" aria-label="Envelo">
+    <button type="button" class="side-brand" data-view="budget" aria-label="Envelo, go to the budget">
+      <img src="src/brand/logo.svg" alt="" width="28" height="28"><span>Envelo</span>
+    </button>
+    <nav class="side-nav" aria-label="Sections">
+      <button type="button" data-view="budget">Budget</button>
+      <button type="button" data-view="accounts">Accounts</button>
+      <button type="button" data-view="search" title="Search transactions (/)">Transactions</button>
+      <button type="button" data-view="reports">Reports</button>
+      <button type="button" data-view="goals">Goals</button>
+      <button type="button" data-view="loans">Loans</button>
+      <button type="button" data-view="payees">Payees</button>
+      <button type="button" data-view="shared" class="nav-shared" hidden>Shared</button>
+    </nav>
+    <section class="side-accts" aria-labelledby="side-accounts-h">
+      <h2 class="side-h" id="side-accounts-h">Accounts</h2>
+      <div id="side-accounts"></div>
+    </section>
+    <div class="side-foot">
+      <button type="button" data-view="settings">Settings</button>
+      <span id="account" class="side-email"></span>
+    </div>
+  </aside>
+
+  <div class="shell-main">
+  <header id="page-head">
+    <nav class="month-nav" aria-label="Month">
+      <button type="button" class="arr" data-action="prev-month" aria-label="Previous month">&lsaquo;</button>
+      <h1 id="month-label"></h1>
+      <button type="button" class="arr" data-action="next-month" aria-label="Next month">&rsaquo;</button>
+      <button type="button" class="today" data-action="this-month">Today</button>
+    </nav>
+    <div id="page-actions" class="row">
+      <div class="page-actions" data-for="budget">
+        <button type="button" class="btn sm" data-action="move-money">Move money</button>
+        <button type="button" class="btn sm" data-action="new-envelope">+ Envelope</button>
+        <button type="button" class="btn sm" id="reorder-btn" data-action="reorder" aria-pressed="false">Reorder</button>
+        <button type="button" class="btn sm primary" data-action="new-tx">+ Transaction</button>
+      </div>
+      <div class="page-actions" data-for="accounts account search">
+        <button type="button" class="btn sm primary" data-action="new-tx">+ Transaction</button>
       </div>
     </div>
-    <div class="hero" id="hero">
-      <nav class="month-nav" aria-label="Month">
-        <button type="button" class="arr" data-action="prev-month" aria-label="Previous month">&lsaquo;</button>
-        <h1 id="month-label"></h1>
-        <button type="button" class="arr" data-action="next-month" aria-label="Next month">&rsaquo;</button>
-        <button type="button" class="today" data-action="this-month">Today</button>
-      </nav>
-      <div id="ready" class="ready" aria-live="polite"></div>
-    </div>
   </header>
-  <div id="stats" class="stats"></div>
+  <!-- Placeholders until the KPI row replaces them (Task 5). -->
+  <div id="ready" class="ready" aria-live="polite" hidden></div>
+  <div id="stats" class="stats" hidden></div>
 
   <div id="error" class="error" role="alert" hidden></div>
 
@@ -85,11 +98,6 @@
       <div id="recap-banner"></div>
       <div class="toolbar">
         <h2 class="page-h">Envelopes</h2>
-        <div class="row">
-          <button type="button" class="btn sm" id="reorder-btn" data-action="reorder" aria-pressed="false">Reorder</button>
-          <button type="button" class="btn sm" data-action="move-money">Move money</button>
-          <button type="button" class="btn sm" data-action="new-envelope">+ Envelope</button>
-        </div>
       </div>
       <div id="envelope-rows" class="groups"></div>
       <div id="empty" class="empty-card" hidden>
@@ -408,7 +416,7 @@
       </section>
       <section class="card account">
         <h2>Your account</h2>
-        <p class="acct-email"><span id="account"></span></p>
+        <p class="acct-email"><span id="account-email"></span></p>
         <form id="password-form" class="stack" autocomplete="off">
           <h3 class="sub-h">Change password</h3>
           <label>Current password <input type="password" name="current" required autocomplete="current-password"></label>
@@ -449,8 +457,8 @@
     </div>
   </section>
   </div>
+  </div>
 
-  <button type="button" class="fab" data-action="new-tx" hidden>+ Transaction</button>
   <nav class="bottom-nav" aria-label="Sections" hidden>
     <button type="button" data-view="budget"><b>Budget</b></button>
     <button type="button" data-view="accounts"><b>Accounts</b></button>
@@ -465,7 +473,7 @@
       <button type="button" class="btn" data-view="loans">Loans</button>
       <button type="button" class="btn" data-view="payees">Payees</button>
       <button type="button" class="btn nav-shared" data-view="shared" hidden>Shared</button>
-      <button type="button" class="btn" data-view="search">Search</button>
+      <button type="button" class="btn" data-view="search">Transactions</button>
       <button type="button" class="btn" data-view="settings">Settings</button>
       <button type="button" class="btn" data-action="close-dialog">Close</button>
     </div>
