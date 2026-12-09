@@ -75,4 +75,14 @@ function decrypt(key, buf, { context = null, allowPlain = true } = {}) {
   return Buffer.concat([decipher.update(buf.subarray(32)), decipher.final()]);
 }
 
-module.exports = { loadKey, encrypt, decrypt, isEncrypted };
+// A short secret (an API token) kept inside the data file under its own
+// context, as base64 text: it stays encrypted even in a decrypted copy of the
+// data, and cannot be moved to another record or user.
+function sealText(key, text, context) {
+  return encrypt(key, Buffer.from(String(text), 'utf8'), context).toString('base64');
+}
+function openText(key, sealed, context) {
+  return decrypt(key, Buffer.from(String(sealed), 'base64'), { context, allowPlain: false }).toString('utf8');
+}
+
+module.exports = { loadKey, encrypt, decrypt, isEncrypted, sealText, openText };

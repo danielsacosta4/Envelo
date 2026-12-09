@@ -215,6 +215,35 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
   assignments and transactions, and the names of the owner's on-budget
   accounts. Members can delete only spending they added.
 
+## CRM connection (business documents)
+
+A company login can pull its business documents (Moloni invoices, credit
+notes, Shopify payouts and fees) from the owner's CRM. The CRM must offer
+`GET /api/finance/feed?since=<cursor>&limit=500` and `GET /api/finance/health`,
+read with a token of scope `finance:read`.
+
+- `GET /api/crm`: `{ configured, url, lastSyncAt, lastError, documentCount,
+  health }`. The token is never sent back.
+- `PUT /api/crm` with `{ url, token }`: the URL is `http(s)://host[:port]`
+  (no path, no user name or password, e.g. `http://192.168.1.65:8080`); the
+  token is 1 to 512 characters. A different URL starts reading from the
+  beginning.
+- `DELETE /api/crm`: disconnects and keeps the documents; `?purge=1` also
+  deletes them.
+- `POST /api/crm/sync`: syncs now and returns the status above.
+- `GET /api/finance`: `{ documents }`, sorted by date.
+
+The server also syncs every connected user every 15 minutes (the first a
+minute after it starts), one sync per user at a time. Each request has 15
+seconds and at most 10 MB. Documents are checked strictly (ids, sources,
+kinds, statuses, real dates, whole cents within the budget's limits, EUR
+only); one bad document refuses its whole page, keeps what was stored and
+names the document in `lastError`. Voided documents stay, with status `void`.
+Documents are kept per user in `db.json` (encrypted with the rest), never in
+the budget. The token is sealed again with its own key context
+(`envelo:crm:<email>`), so it stays encrypted even in a decrypted copy of the
+data, and it never appears in answers or logs.
+
 ## Security notes
 
 - Serve Envelo over **HTTPS** before using it outside your home network. The

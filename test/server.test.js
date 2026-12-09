@@ -1189,3 +1189,311 @@ test('failure counts that are still in use are not the first to be forgotten', a
     await s.close();
   }
 });
+
+// ---- CRM connection: business documents pulled from the owner's CRM ----
+
+// A fake CRM: `pages` maps a `since` value to the page it answers; `handler`
+// replaces the whole behaviour when set. Every request is recorded.
+async function fakeCrm() {
+  const http = require('node:http');
+  const crm = { requests: [], pages: {}, health: { moloni: '2026-12-09T10:00:00Z', shopify: '2026-12-09T09:00:00Z' }, handler: null, delayMs: 0 };
+  const server = http.createServer(async (req, res) => {
+    const u = new URL(req.url, 'http://x');
+    crm.requests.push({ path: u.pathname, since: u.searchParams.get('since'), limit: u.searchParams.get('limit'), auth: req.headers.authorization });
+    if (crm.handler) return crm.handler(req, res, u);
+    if (crm.delayMs) await new Promise((r) => setTimeout(r, crm.delayMs));
+    const json = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if (req.headers.authorization !== `Bearer ${crm.token}`) return json(401, { error: 'bad token' });
+    if (u.pathname === '/api/finance/health') return json(200, crm.health);
+    if (u.pathname === '/api/finance/feed') {
+      const page = crm.pages[u.searchParams.get('since') || ''];
+      return page ? json(200, page) : json(200, { cursor: u.searchParams.get('since'), has_more: false, documents: [] });
+    }
+    return json(404, {});
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  crm.url = `http://127.0.0.1:${server.address().port}`;
+  crm.close = () => new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); });
+  return crm;
+}
+
+const crmDoc = (over = {}) => ({
+  id: 'moloni:FT 26/284', source: 'moloni', kind: 'sale_invoice', number: 'FT 26/284',
+  date: '2026-11-03', due_date: '2026-12-03', party: { name: 'Cliente Lda', nif: '509999999', country: 'PT' },
+  currency: 'EUR', net: 10000, vat: [{ rate: 23, base: 10000, amount: 2300 }], total: 12300,
+  status: 'open', paid_amount: 0, paid_at: null, updated_at: '2026-11-03T10:00:00Z', url: 'https://moloni.example/doc/284',
+  ...over,
+});
+
+const CRM_TOKEN = 'crm-secret-token-0123456789abcdef';
+
+// A signed-in Envelo user connected to the fake CRM, with two pages of documents.
+async function crmSetup(options = {}) {
+  const s = await start(options);
+  const crm = await fakeCrm();
+  crm.token = CRM_TOKEN;
+  crm.pages[''] = { cursor: 'c1', has_more: true, documents: [crmDoc()] };
+  crm.pages.c1 = {
+    cursor: 'c2', has_more: false, documents: [crmDoc({
+      id: 'shopify:payout/7781', source: 'shopify', kind: 'payout', number: '7781', date: '2026-10-28', due_date: null,
+      party: null, net: 50000, vat: [], total: 50000, status: 'paid', paid_amount: 50000, paid_at: '2026-10-29', url: null,
+    })],
+  };
+  const call = client(s.base);
+  await call('POST', '/api/register', { email: 'owner@example.com', password: 'longenough1' });
+  return { s, crm, call, close: async () => { await crm.close(); await s.close(); } };
+}
+
+test('CRM sync pulls every page with the cursor and keeps documents server-side', async () => {
+  const t = await crmSetup();
+  try {
+    assert.deepEqual((await t.call('GET', '/api/crm')).body, { configured: false, url: null, lastSyncAt: null, lastError: null, documentCount: 0, health: null });
+    const put = await t.call('PUT', '/api/crm', { url: `${t.crm.url}/`, token: CRM_TOKEN });
+    assert.equal(put.status, 200);
+    assert.equal(put.body.configured, true);
+    assert.equal(put.body.url, t.crm.url);
+
+    const sync = await t.call('POST', '/api/crm/sync');
+    assert.equal(sync.status, 200);
+    assert.equal(sync.body.lastError, null);
+    assert.equal(sync.body.documentCount, 2);
+    assert.ok(sync.body.lastSyncAt);
+    assert.deepEqual(sync.body.health, t.crm.health);
+
+    const feed = t.crm.requests.filter((r) => r.path === '/api/finance/feed');
+    assert.deepEqual(feed.map((r) => r.since), ['', 'c1']);
+    assert.ok(feed.every((r) => r.limit === '500' && r.auth === `Bearer ${CRM_TOKEN}`));
+    assert.ok(t.crm.requests.some((r) => r.path === '/api/finance/health'));
+
+    const docs = (await t.call('GET', '/api/finance')).body.documents;
+    assert.deepEqual(docs.map((d) => d.id), ['shopify:payout/7781', 'moloni:FT 26/284']); // by date
+    assert.deepEqual(docs[1], crmDoc());
+
+    // Never part of the budget the app saves and loads.
+    await t.call('PUT', '/api/budget', sampleBudget());
+    assert.ok(!JSON.stringify((await t.call('GET', '/api/budget')).body).includes('7781'));
+
+    // The next sync starts from the stored cursor.
+    await t.call('POST', '/api/crm/sync');
+    assert.equal(t.crm.requests.filter((r) => r.path === '/api/finance/feed').at(-1).since, 'c2');
+  } finally {
+    await t.close();
+  }
+});
+
+test('CRM sync updates a document by id and keeps a voided one as void', async () => {
+  const t = await crmSetup();
+  try {
+    await t.call('PUT', '/api/crm', { url: t.crm.url, token: CRM_TOKEN });
+    await t.call('POST', '/api/crm/sync');
+    t.crm.pages.c2 = {
+      cursor: 'c3', has_more: false, documents: [
+        crmDoc({ status: 'paid', paid_amount: 12300, paid_at: '2026-12-01', updated_at: '2026-12-01T09:00:00Z' }),
+        crmDoc({ id: 'shopify:payout/7781', source: 'shopify', kind: 'payout', date: '2026-10-28', party: null, vat: [], net: 50000, total: 50000, status: 'void' }),
+      ],
+    };
+    const sync = await t.call('POST', '/api/crm/sync');
+    assert.equal(sync.body.lastError, null);
+    assert.equal(sync.body.documentCount, 2);
+    const docs = (await t.call('GET', '/api/finance')).body.documents;
+    const inv = docs.find((d) => d.id === 'moloni:FT 26/284');
+    assert.equal(inv.status, 'paid');
+    assert.equal(inv.paid_amount, 12300);
+    assert.equal(docs.find((d) => d.id === 'shopify:payout/7781').status, 'void');
+  } finally {
+    await t.close();
+  }
+});
+
+test('CRM sync refuses a page with a bad document and keeps the old data', async () => {
+  const t = await crmSetup();
+  try {
+    await t.call('PUT', '/api/crm', { url: t.crm.url, token: CRM_TOKEN });
+    await t.call('POST', '/api/crm/sync');
+    const before = (await t.call('GET', '/api/finance')).body.documents;
+    const bads = [
+      crmDoc({ id: 'moloni:FT 26/999', date: '2026-02-30' }),
+      crmDoc({ id: 'moloni:FT 26/999', due_date: '2026-13-01' }),
+      crmDoc({ id: 'moloni:FT 26/999', total: 12.5 }),
+      crmDoc({ id: 'moloni:FT 26/999', total: 1e14 }),
+      crmDoc({ id: 'moloni:FT 26/999', currency: 'USD' }),
+      crmDoc({ id: 'moloni:FT 26/999', kind: 'gift' }),
+      crmDoc({ id: 'moloni:FT 26/999', source: 'stripe' }),
+      crmDoc({ id: 'moloni:FT 26/999', status: 'lost' }),
+      crmDoc({ id: 'moloni:FT 26/999', vat: [{ rate: 23, base: 'x', amount: 1 }] }),
+      crmDoc({ id: 'moloni:FT 26/999', vat: null }),
+      crmDoc({ id: 'moloni:FT 26/999', party: { name: 'x'.repeat(1000) } }),
+      crmDoc({ id: 'moloni:FT 26/999', url: 'javascript:alert(1)' }),
+      crmDoc({ id: 'x'.repeat(121) }),
+      crmDoc({ id: '<script>' }),
+      crmDoc({ id: '__proto__' }),
+    ];
+    for (const bad of bads) {
+      t.crm.pages.c2 = { cursor: 'c3', has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/300', total: 1 }), bad] };
+      const sync = await t.call('POST', '/api/crm/sync');
+      assert.match(sync.body.lastError, /not valid/, JSON.stringify(bad).slice(0, 80));
+      if (bad.id.length <= 120 && /^[\w :/.-]+$/.test(bad.id) && bad.id !== '__proto__') assert.ok(sync.body.lastError.includes(bad.id), sync.body.lastError);
+      assert.deepEqual((await t.call('GET', '/api/finance')).body.documents, before);
+    }
+    // The cursor did not move past the refused page.
+    assert.equal(t.crm.requests.filter((r) => r.path === '/api/finance/feed').at(-1).since, 'c2');
+    // Once the CRM sends good data the error clears.
+    t.crm.pages.c2 = { cursor: 'c3', has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/300', total: 1 })] };
+    const ok = await t.call('POST', '/api/crm/sync');
+    assert.equal(ok.body.lastError, null);
+    assert.equal(ok.body.documentCount, 3);
+  } finally {
+    await t.close();
+  }
+});
+
+test('CRM sync gives up on a CRM that does not answer, or answers too much', async () => {
+  const t = await crmSetup({ crmTimeoutMs: 300 });
+  try {
+    await t.call('PUT', '/api/crm', { url: t.crm.url, token: CRM_TOKEN });
+    await t.call('POST', '/api/crm/sync');
+    t.crm.handler = () => { /* never answers */ };
+    const started = Date.now();
+    const sync = await t.call('POST', '/api/crm/sync');
+    assert.ok(Date.now() - started < 5000);
+    assert.match(sync.body.lastError, /did not answer/);
+    assert.equal(sync.body.documentCount, 2);
+    t.crm.handler = (req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(`{"cursor":"c9","has_more":false,"documents":[],"pad":"${'x'.repeat(11 * 1024 * 1024)}"}`);
+    };
+    const big = await t.call('POST', '/api/crm/sync');
+    assert.match(big.body.lastError, /too large/);
+    assert.equal((await t.call('GET', '/api/finance')).body.documents.length, 2);
+  } finally {
+    await t.close();
+  }
+});
+
+test('a CRM that refuses the token sets lastError, and the token never leaks', async () => {
+  const t = await crmSetup();
+  const logged = [];
+  const orig = { log: console.log, warn: console.warn, error: console.error };
+  for (const k of Object.keys(orig)) console[k] = (...args) => { logged.push(args.map(String).join(' ')); };
+  const seen = [];
+  const call = async (...args) => {
+    const r = await t.call(...args);
+    seen.push(JSON.stringify(r.body), JSON.stringify([...r.headers]));
+    return r;
+  };
+  try {
+    await call('PUT', '/api/crm', { url: t.crm.url, token: CRM_TOKEN });
+    await call('POST', '/api/crm/sync');
+    t.crm.token = 'rotated';
+    const sync = await call('POST', '/api/crm/sync');
+    assert.match(sync.body.lastError, /401/);
+    assert.equal(sync.body.documentCount, 2);
+    await call('GET', '/api/crm');
+    await call('GET', '/api/finance');
+    await call('GET', '/api/budget');
+    for (const text of seen) assert.ok(!text.includes(CRM_TOKEN), text);
+    for (const text of logged) assert.ok(!text.includes(CRM_TOKEN), text);
+    // Not in the data file, nor in the data once decrypted: the token has its
+    // own encryption, bound to the user.
+    const raw = fs.readFileSync(path.join(t.s.dataDir, 'db.json'));
+    assert.ok(!raw.includes(CRM_TOKEN));
+    const store = require('../server/secure-store.js');
+    const key = Buffer.from(fs.readFileSync(path.join(t.s.dataDir, 'secret.key'), 'utf8').trim(), 'base64');
+    const plain = store.decrypt(key, raw, { context: 'envelo:db' }).toString('utf8');
+    assert.ok(plain.includes('moloni:FT 26/284'));
+    assert.ok(!plain.includes(CRM_TOKEN));
+  } finally {
+    Object.assign(console, orig);
+    await t.close();
+  }
+});
+
+test('documents and CRM settings belong to one user only', async () => {
+  const t = await crmSetup();
+  try {
+    await t.call('PUT', '/api/crm', { url: t.crm.url, token: CRM_TOKEN });
+    await t.call('POST', '/api/crm/sync');
+    const other = client(t.s.base);
+    assert.equal((await other('GET', '/api/finance')).status, 401);
+    assert.equal((await other('GET', '/api/crm')).status, 401);
+    await other('POST', '/api/register', { email: 'other@example.com', password: 'longenough1' });
+    assert.deepEqual((await other('GET', '/api/finance')).body.documents, []);
+    assert.equal((await other('GET', '/api/crm')).body.configured, false);
+    assert.equal((await other('POST', '/api/crm/sync')).status, 400);
+    // The other user's DELETE with purge touches only their own (empty) data.
+    await other('DELETE', '/api/crm?purge=1');
+    assert.equal((await t.call('GET', '/api/finance')).body.documents.length, 2);
+  } finally {
+    await t.close();
+  }
+});
+
+test('CRM settings are validated; disconnecting keeps documents unless purged', async () => {
+  const t = await crmSetup();
+  try {
+    const bad = [
+      { url: 'ftp://192.168.1.65', token: 'x' },
+      { url: 'http://user:pw@192.168.1.65:8080', token: 'x' },
+      { url: 'http://192.168.1.65:8080/crm', token: 'x' },
+      { url: 'http://192.168.1.65:8080/?a=1', token: 'x' },
+      { url: 'not a url', token: 'x' },
+      { url: t.crm.url, token: '' },
+      { url: t.crm.url, token: 'x'.repeat(513) },
+      { url: t.crm.url },
+    ];
+    for (const body of bad) assert.equal((await t.call('PUT', '/api/crm', body)).status, 400, JSON.stringify(body).slice(0, 80));
+    assert.equal((await t.call('PUT', '/api/crm', { url: 'http://192.168.1.65:8080', token: 'x'.repeat(512) })).status, 200);
+    await t.call('PUT', '/api/crm', { url: t.crm.url, token: CRM_TOKEN });
+    await t.call('POST', '/api/crm/sync');
+
+    const del = await t.call('DELETE', '/api/crm');
+    assert.equal(del.status, 200);
+    assert.equal(del.body.configured, false);
+    assert.equal(del.body.documentCount, 2);
+    assert.equal((await t.call('GET', '/api/finance')).body.documents.length, 2);
+    assert.equal((await t.call('POST', '/api/crm/sync')).status, 400);
+
+    const purge = await t.call('DELETE', '/api/crm?purge=1');
+    assert.equal(purge.body.documentCount, 0);
+    assert.deepEqual((await t.call('GET', '/api/finance')).body.documents, []);
+  } finally {
+    await t.close();
+  }
+});
+
+test('CRM routes that change something refuse other sites', async () => {
+  const t = await crmSetup();
+  try {
+    await t.call('PUT', '/api/crm', { url: t.crm.url, token: CRM_TOKEN });
+    await t.call('POST', '/api/crm/sync');
+    const evil = (method, url, body) => fetch(t.s.base + url, {
+      method,
+      headers: { Cookie: t.call.cookie(), 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    assert.equal((await evil('PUT', '/api/crm', { url: 'http://10.0.0.1', token: 'stolen' })).status, 403);
+    assert.equal((await evil('DELETE', '/api/crm?purge=1')).status, 403);
+    const before = t.crm.requests.length;
+    assert.equal((await evil('POST', '/api/crm/sync')).status, 403);
+    assert.equal(t.crm.requests.length, before);
+    const crm = (await t.call('GET', '/api/crm')).body;
+    assert.equal(crm.url, t.crm.url);
+    assert.equal(crm.documentCount, 2);
+  } finally {
+    await t.close();
+  }
+});
+
+test('only one CRM sync runs per user at a time', async () => {
+  const t = await crmSetup();
+  try {
+    await t.call('PUT', '/api/crm', { url: t.crm.url, token: CRM_TOKEN });
+    t.crm.delayMs = 150;
+    const [a, b] = await Promise.all([t.call('POST', '/api/crm/sync'), t.call('POST', '/api/crm/sync')]);
+    assert.equal(a.body.documentCount, 2);
+    assert.equal(b.body.documentCount, 2);
+    assert.deepEqual(t.crm.requests.filter((r) => r.path === '/api/finance/feed').map((r) => r.since), ['', 'c1']);
+  } finally {
+    await t.close();
+  }
+});
