@@ -24,14 +24,20 @@ https://claude.ai/artifact/SXqy5vpD9N2sowaX4L1XDN.
   Replaces the hero and the black stats strip.
 - **Envelope table**: one white panel, thin rules, groups as quiet header rows
   with a small colour square (the group colour kept), envelope name with a thin
-  target bar under it, Assigned (still editable inline), Spent, Available as a
-  soft pill (green funded, amber under or overspent, grey zero). Status stamps
-  become pills; emoji envelope icons stay but are shown small inline before the
-  name, not as tiles.
+  target bar under it and the target line small under that, Assigned (still
+  editable inline), Spent, Available as a soft pill (green positive, grey
+  zero, **red when overspent, and clicking it still covers the overspending**),
+  and a narrow fifth column with the status pill (Funded / amber Underfunded)
+  and the existing "Assign €X" / Unhide buttons. Overspent and Shared become
+  small pills after the name; emoji envelope icons stay but small and inline,
+  not as tiles. Group header buttons (+ envelope, Hide, colour, collapse) show
+  on hover or focus, always on touch. Reorder mode works as today. Red stays
+  the danger colour (overspent, negative Ready to Assign, delete buttons).
 - **Inspector panel** (the new depth), right column:
   - Nothing selected: today's side cards (Latest, Coming up, goal, loan),
     restyled.
-  - Envelope selected (clicking its name): name, group and account; available
+  - Envelope selected (clicking its name): name and group (envelopes have no
+    account, so none is shown); available
     in large type; target and its progress with the plain-language status;
     carried over / assigned / spent this month; spending per month for the last
     6 months as small bars with average and "on pace for"; its 5 most recent
@@ -40,7 +46,8 @@ https://claude.ai/artifact/SXqy5vpD9N2sowaX4L1XDN.
     re-renders and month changes; it clears if the envelope is deleted.
 - **Phone (< 900px)**: no sidebar; today's bottom tabs stay (restyled). KPI
   row becomes two-by-two. Tapping an envelope opens the inspector as a bottom
-  sheet. Between 900 and 1200px the sidebar stays and the inspector appears as
+  sheet. Below 1200px the overview cards (Latest, Coming up, goal, loan) stay
+  under the table as today. Between 900 and 1200px the sidebar stays and the inspector appears as
   a sheet from the right instead of a fixed column.
 - **Look**: Inter for text and numbers (tabular figures), DM Serif italic only
   for the logo. Warm off-white ground #fbfaf7, white panels, ink #16171a,
@@ -60,11 +67,12 @@ Studio on first load after updating; the choice is per device like the theme.
 
 ## Release plan
 
-- **0.4.0**: style switch and tokens, sidebar shell, header + KPI row, budget
-  table, inspector (desktop column, tablet sheet, phone sheet), bottom tabs,
-  dialogs and toasts restyled, auth screen restyled.
-- **0.4.1**: Accounts and account page, Transactions/search, Reports and
-  recap, Goals, Loans, Payees, Shared, Settings brought into Studio.
+- **One release, 0.4.0** (decided: no half-styled pages in between): style
+  switch and tokens, sidebar shell, header + KPI row, budget table, inspector
+  (desktop column, tablet sheet, phone sheet), bottom tabs, dialogs, toasts,
+  auth screen, and every other page (Accounts and account page,
+  Transactions/search, Reports and recap, Goals, Loans, Payees, Shared,
+  Settings) in Studio.
 - Then Phase 2 (operations safety), then the Company page built straight into
   this layout.
 
