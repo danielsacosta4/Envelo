@@ -5,7 +5,11 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { chromium } = require('/opt/node22/lib/node_modules/playwright');
+// Playwright and its browser: env overrides, then the sandbox's install, then the defaults.
+const PW_SANDBOX = '/opt/node22/lib/node_modules/playwright';
+const { chromium } = require(process.env.PLAYWRIGHT_PATH || (fs.existsSync(PW_SANDBOX) ? PW_SANDBOX : 'playwright'));
+const CHROMIUM_SANDBOX = '/opt/pw-browsers/chromium';
+const chromiumPath = process.env.CHROMIUM_PATH || (fs.existsSync(CHROMIUM_SANDBOX) ? CHROMIUM_SANDBOX : undefined);
 const { createApp } = require('../server/server.js');
 const { demoBudget } = require('./demo-budget.js');
 
@@ -53,7 +57,7 @@ async function main() {
   });
   if (put.status !== 200) throw new Error(`PUT budget failed: ${put.status} ${await put.text()}`);
 
-  const browser = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium' });
+  const browser = await chromium.launch(chromiumPath ? { executablePath: chromiumPath } : {});
   let failures = 0;
   let passes = 0;
   const report = (ok, label, err) => {
@@ -80,18 +84,22 @@ async function main() {
             const ctx = { style, theme, width, view };
             const tag = `${style}/${theme}/${width}/${view}`;
             await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
-            await page.evaluate((v) => {
+            const clicked = await page.evaluate((v) => {
               const els = [...document.querySelectorAll(`[data-view="${v}"]`)];
               const el = els.find((e) => e.offsetParent !== null) || els[0];
               if (el) el.click();
+              return !!el;
             }, view);
+            if (!clicked) throw new Error(`no [data-view="${view}"] element to open ${tag}`);
+            const shown = await page.waitForFunction(
+              (v) => { const el = document.getElementById(`view-${v}`); return !!el && !el.hidden; }, view, { timeout: 3000 },
+            ).then(() => true, () => false);
+            if (!shown) throw new Error(`view "${view}" did not become visible (${tag})`);
             await page.waitForTimeout(250);
             await page.screenshot({ path: path.join(SHOTS, `${style}-${theme}-${width}-${view}.png`) });
-            const errsBefore = errors.length;
             for (const c of checks) {
               try { await c.fn(page, ctx); report(true, `${c.name} ${tag}`); } catch (err) { report(false, `${c.name} ${tag}`, err); }
             }
-            void errsBefore;
           }
           report(errors.length === 0, `no-page-errors ${style}/${theme}/${width}`, new Error(errors.join(' | ')));
           await context.close();

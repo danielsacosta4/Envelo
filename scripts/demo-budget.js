@@ -17,8 +17,7 @@ function demoBudget({ month = '2026-10' } = {}) {
   const savings = B.addAccount(b, { name: 'Savings', balance: 800000, date: day(months[0], 1) });
   const car = B.addAccount(b, { name: 'Car loan', balance: -1450000, date: day(months[0], 1), offBudget: true });
   car.loan = L.normalizeLoan({ rate: 4.2, payment: 28500, original: 1800000, startDate: day(months[0], 1) });
-  const long = B.addAccount(b, { name: LONG_ACCOUNT, balance: 120000, date: day(months[0], 1) });
-  void long;
+  B.addAccount(b, { name: LONG_ACCOUNT, balance: 120000, date: day(months[0], 1) });
 
   const env = (name, group, target, extra = {}) => B.addEnvelope(b, { name, group, target, ...extra });
   const rent = env('Rent', 'Bills', { type: 'monthly', amount: 75000 });
