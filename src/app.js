@@ -434,7 +434,7 @@
     changed.slice(0, 6).forEach((_, i) => setTimeout(() => Sounds.play('coin', 0), 950 + i * 90));
     if (funded) setTimeout(() => Sounds.play('stamp'), 1150);
 
-    const readyAmount = $('#ready .amount');
+    const readyAmount = $('#kpis .rta .amount');
     const FLIGHT = 950;
     tweenMoney(readyAmount, prev.readyToAssign, after.readyToAssign, FLIGHT + changed.length * 90);
     if (readyAmount) {
@@ -442,7 +442,7 @@
         { transform: 'scale(1)' }, { transform: 'scale(.94) rotate(-1deg)', offset: 0.25 }, { transform: 'scale(1)' },
       ], { duration: 420, easing: 'ease-out' });
     }
-    const src = (readyAmount || $('#ready')).getBoundingClientRect();
+    const src = (readyAmount || $('#kpis .rta')).getBoundingClientRect();
     // When Ready to Assign is scrolled away, the notes enter from the top edge.
     const sx = src.left + src.width / 2;
     const sy = Math.max(-20, Math.min(window.innerHeight, src.top + src.height / 2));
@@ -658,26 +658,50 @@
     return new Date(y, mo - 1, 1).toLocaleString(undefined, { month: 'long' });
   }
 
-  // Ready to Assign. At exactly zero, with money assigned this month, the
-  // sticker turns green and gets a stamp; the first time each month it cheers.
-  function renderReady(view) {
-    const ready = $('#ready');
+  // The KPI row: Ready to Assign, Assigned, Spent and the month's pace.
+  // At exactly zero, with money assigned this month, the Ready card turns green
+  // and gets a stamp; the first time each month it cheers.
+  function renderKpis(view) {
+    const envs = view.groups.flatMap((g) => g.envelopes);
+    const sum = (k) => envs.reduce((t, e) => t + e[k], 0);
+    const assigned = sum('assigned');
+    const spent = -sum('activity') || 0;
     const assignedThisMonth = Object.values(budget.assignments[month] || {}).some((v) => v !== 0);
     const allAssigned = view.readyToAssign === 0 && assignedThisMonth && budget.envelopes.length > 0;
-    ready.classList.toggle('warn', view.readyToAssign < 0);
-    ready.classList.toggle('zero-done', allAssigned);
     const hasTargets = budget.envelopes.some((e) => e.target && !B.isHidden(budget, e));
     // Overspending this month only comes off Ready to Assign next month; say so.
-    const over = view.groups.flatMap((g) => g.envelopes).filter((e) => e.available < 0 && !e.inbox).reduce((t, e) => t - e.available, 0);
+    const over = envs.filter((e) => e.available < 0 && !e.inbox).reduce((t, e) => t - e.available, 0);
     const overLine = over > 0 && month === thisMonth()
       ? `<div class="over-line">${esc(money(over))} overspent: it comes off next month. <button type="button" class="link" data-action="cover-all">Cover it now</button></div>`
       : '';
-    ready.innerHTML = `${allAssigned ? `<div class="zero-stamp">Every ${esc(currencyWord())} has a job</div>` : ''}
+    const rtaHtml = `<div class="kpi rta${view.readyToAssign < 0 ? ' neg warn' : ''}${allAssigned ? ' zero-done' : ''}">
+      ${allAssigned ? `<div class="zero-stamp">Every ${esc(currencyWord())} has a job</div>` : ''}
       <div class="label">${view.readyToAssign < 0 ? 'Assigned too much' : 'Ready to assign'}</div>
       <div class="amount">${esc(money(view.readyToAssign))}</div>
       ${view.underfunded > 0
         ? `<div class="under-line">Targets need ${esc(money(view.underfunded))} <button type="button" class="btn sm yellow" data-action="fund-all">Fund all</button></div>`
-        : hasTargets ? '<div class="under-line">✓ All targets funded</div>' : '<div class="under-line"></div>'}${overLine}`;
+        : hasTargets ? '<div class="under-line">✓ All targets funded</div>' : '<div class="under-line"></div>'}${overLine}</div>`;
+
+    let paceHtml;
+    const [y, m] = month.split('-').map(Number);
+    const days = new Date(y, m, 0).getDate();
+    if (month === thisMonth()) {
+      const day = Number(todayISO().slice(8, 10));
+      const usedPct = assigned > 0 ? Math.round((spent / assigned) * 100) : 0;
+      paceHtml = `<div class="kpi pace"><div class="label">Day ${day} of ${days}</div>
+        <div class="amount">${usedPct}% spent</div>
+        <div class="pbar" title="Spent ${usedPct}% of what is assigned"><i style="width:${Math.min(100, Math.max(0, usedPct))}%"></i><b style="left:${Math.round((day / days) * 100)}%"></b></div>
+        <small>of assigned · the line is today</small></div>`;
+    } else {
+      const overAll = envs.filter((e) => e.available < 0).reduce((t, e) => t - e.available, 0);
+      paceHtml = `<div class="kpi pace"><div class="label">Overspent</div><div class="amount${overAll ? ' neg' : ''}">${esc(money(overAll))}</div></div>`;
+    }
+    $('#kpis').innerHTML = `${rtaHtml}
+      <div class="kpi"><div class="label">Assigned</div><div class="amount">${esc(money(assigned))}</div></div>
+      <div class="kpi"><div class="label">Spent</div><div class="amount">${esc(money(spent))}</div></div>
+      ${paceHtml}`;
+
+    const ready = $('#kpis .kpi.rta');
     const key = `envelo.cheered.${account ? account.email : ''}`;
     let cheered = '';
     try { cheered = localStorage.getItem(key) || ''; } catch { /* ignore */ }
@@ -703,31 +727,6 @@
   function currencyWord() {
     const names = { EUR: 'euro', USD: 'dollar', CAD: 'dollar', AUD: 'dollar', MXN: 'peso', GBP: 'pound', BRL: 'real', CHF: 'franc', JPY: 'yen', SEK: 'krona', NOK: 'krone', DKK: 'krone', PLN: 'złoty', CZK: 'koruna' };
     return names[budget.currency] || 'coin';
-  }
-
-  function renderStats(view) {
-    const envs = view.groups.flatMap((g) => g.envelopes);
-    const sum = (k) => envs.reduce((t, e) => t + e[k], 0);
-    const assigned = sum('assigned');
-    const spent = -sum('activity') || 0;
-    let paceHtml = '';
-    const [y, m] = month.split('-').map(Number);
-    const days = new Date(y, m, 0).getDate();
-    const today = todayISO();
-    if (month === thisMonth()) {
-      const day = Number(today.slice(8, 10));
-      const usedPct = assigned > 0 ? Math.round((spent / assigned) * 100) : 0;
-      paceHtml = `<div class="pace"><span>Day ${day} of ${days}</span>
-        <div class="pbar" title="Spent ${usedPct}% of what is assigned"><i style="width:${Math.min(100, Math.max(0, usedPct))}%"></i><b style="left:${Math.round((day / days) * 100)}%"></b></div>
-        <small>spent ${usedPct}% of assigned · the line is today</small></div>`;
-    } else {
-      const over = envs.filter((e) => e.available < 0).reduce((t, e) => t - e.available, 0);
-      paceHtml = `<div><span>Overspent</span><b class="${over ? 'neg' : ''}">${esc(money(over))}</b></div>`;
-    }
-    $('#stats').innerHTML = `<div><span>Assigned</span><b>${esc(money(assigned))}</b></div>
-      <div><span>Spent</span><b>${esc(money(spent))}</b></div>
-      <div><span>Available</span><b class="${sum('available') < 0 ? 'neg' : ''}">${esc(money(sum('available')))}</b></div>
-      ${paceHtml}`;
   }
 
   function renderBudget(view) {
@@ -833,8 +832,8 @@
 
     renderSidebar(tab);
 
-    renderReady(view);
-    renderStats(view);
+    $('#kpis').hidden = currentView !== 'budget';
+    renderKpis(view);
     renderBudget(view);
     renderEnvelopeOptions();
     syncKind();

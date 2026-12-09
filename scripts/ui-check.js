@@ -88,6 +88,40 @@ check('bottom-tabs-phone', async (page, ctx) => {
   if (!r.tabs) throw new Error('.bottom-nav is not visible on a phone');
 });
 
+// KPI row (Task 5): four cards; Ready to Assign shows the demo budget's real figure.
+const EUR = (cents) => new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'EUR' }).format(cents / 100);
+const demoReady = () => {
+  const B = require('../src/budget.js');
+  const month = new Date().toISOString().slice(0, 7);
+  return B.monthView(demoBudget({ month }), month).readyToAssign;
+};
+
+check('kpi-row', async (page, ctx) => {
+  if (ctx.view !== 'budget') return;
+  const r = await page.evaluate(() => {
+    const k = document.getElementById('kpis');
+    const rta = document.querySelector('#kpis .kpi.rta');
+    return { cards: k ? k.querySelectorAll('.kpi').length : 0, rta: rta ? rta.textContent : '', old: !!document.getElementById('ready') || !!document.getElementById('stats') };
+  });
+  if (r.cards !== 4) throw new Error(`#kpis has ${r.cards} .kpi cards, expected 4`);
+  const want = EUR(demoReady()).replace(/\u00a0/g, ' ');
+  if (!r.rta.replace(/\u00a0/g, ' ').includes(want)) throw new Error(`.kpi.rta "${r.rta}" lacks ${want}`);
+  if (r.old) throw new Error('old #ready/#stats placeholders still exist');
+});
+
+check('rta-negative-red', async (page, ctx) => {
+  if (ctx.view !== 'budget') return;
+  const input = page.locator('#envelope-rows input[data-env]').first();
+  await input.fill('1000000');
+  await input.press('Enter');
+  await page.waitForSelector('#kpis .kpi.rta.neg', { timeout: 3000 });
+  const text = await page.locator('#kpis .kpi.rta').textContent();
+  if (!/Assigned too much/.test(text)) throw new Error(`negative card text: ${text}`);
+  await page.evaluate(() => document.activeElement && document.activeElement.blur()); // Ctrl+Z is ignored while typing
+  await page.keyboard.press('Control+z');
+  await page.waitForFunction(() => !document.querySelector('#kpis .kpi.rta.neg'), null, { timeout: 3000 });
+});
+
 // no-page-errors is handled per page (errors are collected as they happen).
 
 // ---- runner ----
