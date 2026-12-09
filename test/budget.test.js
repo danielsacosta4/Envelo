@@ -966,3 +966,27 @@ test('goal pace counts months spent in the negative', () => {
   const st = B.goalStatus(b, { amount: 500000, source: 'accounts', ids: [acct.id] }, '2026-04', 4);
   assert.equal(st.rate, 133333);
 });
+
+test('envelope insight: six months of spending, average, pace and recent rows', () => {
+  const { b, food } = sample();
+  // 100, 0, 200, 300, 400 in May..Sep; 50 so far on 2026-10-10
+  for (const [d, a] of [['2026-05-03', 10000], ['2026-07-03', 20000], ['2026-08-03', 30000], ['2026-09-03', 40000], ['2026-10-02', 5000]]) {
+    B.addTransaction(b, { kind: 'spend', date: d, amount: a, envelopeId: food.id, payee: 'Shop' });
+  }
+  const i = B.envelopeInsight(b, food.id, '2026-10', '2026-10-10');
+  assert.deepEqual(i.history.map((h) => h.spent), [10000, 0, 20000, 30000, 40000, 5000]); // May..Oct
+  assert.equal(i.average, 25000); // (100+200+300+400)/4: June had no activity
+  assert.equal(i.pace, 15500);    // 50 / 10 days * 31
+  assert.equal(i.recent.length, 5);
+  assert.equal(i.recent[0].date, '2026-10-02');
+  assert.equal(B.envelopeInsight(b, food.id, '2026-09', '2026-10-10').pace, null);
+  assert.throws(() => B.envelopeInsight(b, 'nope', '2026-10', '2026-10-10'), /Unknown envelope/);
+});
+
+test('envelope insight counts refunds against spending', () => {
+  const { b, food } = sample();
+  B.addTransaction(b, { kind: 'spend', date: '2026-10-02', amount: 5000, envelopeId: food.id });
+  const refund = B.addTransaction(b, { kind: 'spend', date: '2026-10-03', amount: 1000, envelopeId: food.id });
+  refund.amount = 1000; // money back into the envelope
+  assert.equal(B.envelopeInsight(b, food.id, '2026-10', '2026-10-31').history[5].spent, 4000);
+});

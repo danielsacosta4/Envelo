@@ -1502,6 +1502,37 @@
     return { day, days, spent, projected: Math.round(spent * pace), atRisk };
   }
 
+  // What an envelope has done lately: six months of spending ending at `month`,
+  // the average of earlier active months, a month-end pace and the latest rows.
+  function envelopeInsight(b, envId, month, today) {
+    const status = envelopeStatus(b, envId, month);
+    const months = [];
+    for (let i = 5; i >= 0; i--) months.push(shiftMonth(month, -i));
+    const history = months.map((m) => ({ month: m, spent: 0 }));
+    const active = new Set();
+    const end = monthEnd(month);
+    const rows = [];
+    for (const t of b.transactions) {
+      if (t.envelopeId !== envId || t.date > end) continue;
+      rows.push(t);
+      const h = history.find((x) => x.month === monthOf(t.date));
+      if (h) { h.spent -= t.amount; active.add(h.month); }
+    }
+    const earlier = history.slice(0, 5).filter((h) => active.has(h.month));
+    const average = earlier.length ? Math.round(earlier.reduce((a, h) => a + h.spent, 0) / earlier.length) : null;
+    let pace = null;
+    if (today && monthOf(today) === month) {
+      const day = Number(today.slice(8, 10));
+      const days = Number(end.slice(8, 10));
+      pace = Math.round(history[5].spent / Math.max(1, day) * days);
+    }
+    const recent = rows
+      .sort((x, y) => (y.date < x.date ? -1 : y.date > x.date ? 1 : 0))
+      .slice(0, 5)
+      .map((t) => ({ id: t.id, date: t.date, payee: t.payee, amount: t.amount }));
+    return { status, history, average, pace, recent };
+  }
+
   // When will each savings target be reached at the recent saving rate?
   // Uses the average assigned over the last 3 months.
   function targetForecasts(b, month) {
@@ -1768,7 +1799,7 @@
 
   const api = {
     create, addEnvelope, removeEnvelope, addTransaction, removeTransaction,
-    setAssigned, assignedIn, readyToAssign, envelopeStatus, monthView,
+    setAssigned, assignedIn, readyToAssign, envelopeStatus, envelopeInsight, monthView,
     shiftMonth, parseMoney, formatMoney, toInput, fromJSON,
     setTarget, normalizeTarget, fundAllTargets, weekdaysInMonth,
     updateEnvelope, deleteEnvelope, updateTransaction, transactionKind,
