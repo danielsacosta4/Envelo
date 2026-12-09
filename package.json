@@ -5,7 +5,7 @@
   "description": "Self-hosted envelope budgeting with accounts, targets and reports",
   "scripts": {
     "start": "node server/server.js",
-    "test": "node --test test/budget.test.js test/server.test.js test/actual-import.test.js test/loans.test.js test/bank-csv.test.js"
+    "test": "node --test test/budget.test.js test/server.test.js test/actual-import.test.js test/loans.test.js test/bank-csv.test.js test/cli.test.js test/install.test.js"
   },
   "license": "UNLICENSED"
 }
