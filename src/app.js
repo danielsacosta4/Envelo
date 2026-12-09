@@ -1684,6 +1684,7 @@
   let authMode = 'login';
   function showAuth(message = '') {
     account = null;
+    invalidateFinance();
     stopLive();
     shares = { outgoing: [], incoming: [] };
     document.querySelectorAll('.nav-shared').forEach((el) => { el.hidden = true; });
@@ -2399,7 +2400,7 @@
     if (!$('#tx-dialog').open) { $('#tx-dialog').showModal(); Sounds.play('whoosh'); }
     setTimeout(() => f.amount.focus(), 30);
     syncTxInvoice();
-    loadFinanceDocs().then((docs) => { if (docs) syncTxInvoice(); });
+    refreshFinanceIfStale().then((docs) => { if (docs) syncTxInvoice(); });
   }
 
   // "Looks like FT 26/284 from ...": an open invoice or bill that fits what is typed.
@@ -2408,17 +2409,23 @@
     const f = $('#tx-form');
     txSuggestion = null;
     let html = '';
-    if (editingDocId) {
+    // Splits, repeats, scheduled (future) dates and transfers carry no link.
+    const eligible = f.kind.value !== 'transfer' && !splitOn && !editingRule && !f.repeat.value && f.date.value <= todayISO();
+    if (!eligible) editingDocId = null;
+    if (!eligible) {
+      html = '';
+    } else if (editingDocId) {
       const d = ((financeCache && financeCache.docs) || []).find((x) => x.id === editingDocId);
       html = invoiceHint(d || { number: editingDocId, party: '' }, true);
-    } else if (f.kind.value !== 'transfer' && !splitOn && !editingRule) {
+    } else {
       const c = B.parseMoney(f.amount.value);
       if (!Number.isNaN(c) && c > 0 && f.date.value) {
         txSuggestion = invoiceSuggestion({ date: f.date.value, amount: f.kind.value === 'spend' ? -c : c, payee: f.payee.value, memo: f.note.value });
         if (txSuggestion) html = invoiceHint(txSuggestion, false);
       }
     }
-    box.innerHTML = html;
+    // Same hint: leave the buttons alone, or a click that blurs a field would lose its target.
+    if (box.dataset.shown !== html) { box.dataset.shown = html; box.innerHTML = html; }
   }
   $('#tx-invoice').addEventListener('click', (ev) => {
     const f = $('#tx-form');
@@ -2494,11 +2501,13 @@
     }
     syncKind();
     updateSplitLeft();
+    syncTxInvoice();
   }
   function stopSplit() {
     splitOn = false;
     $('#split-rows').innerHTML = '';
     syncKind();
+    syncTxInvoice();
   }
   function splitLines() {
     return [...document.querySelectorAll('#split-rows .split-row')].map((r) => ({
@@ -3130,39 +3139,61 @@
   // Invoice matching. Finance documents come from the company server, only
   // when the CRM connection is set up; they are kept for the session. "Not
   // configured" is remembered for a minute, so setting it up shows soon.
+  const FINANCE_TTL = 5 * 60 * 1000; // loaded documents are refetched after this
   let financeCache = null; // { at, docs: array | null }
   let financeLoading = null;
-  function loadFinanceDocs() {
+  let financeGen = 0; // bumped on sign-out and invalidation: a late answer must not fill the cache
+  // Forget what was loaded (the Company page calls this after the CRM settings change or a sync).
+  function invalidateFinance() {
+    financeGen++;
+    financeCache = null;
+    financeLoading = null;
+  }
+  // Documents whose id could not be saved on a transaction are never offered.
+  const usableDoc = (d) => d && typeof d.id === 'string' && B.DOC_ID_RE.test(d.id);
+  function loadFinanceDocs({ force = false } = {}) {
     if (!F) return Promise.resolve(null);
-    if (financeCache && (financeCache.docs || Date.now() - financeCache.at < 60000)) return Promise.resolve(financeCache.docs);
+    if (force) invalidateFinance();
+    if (financeCache) {
+      const age = Date.now() - financeCache.at;
+      if (age < (financeCache.docs ? FINANCE_TTL : 60000)) return Promise.resolve(financeCache.docs);
+    }
     if (!financeLoading) {
-      financeLoading = (async () => {
+      const gen = financeGen;
+      const job = (async () => {
         let docs = null;
         try {
           const st = await api('GET', '/api/crm');
           if (st && st.configured) {
             const r = await api('GET', '/api/finance');
-            docs = Array.isArray(r.documents) ? r.documents : [];
+            docs = Array.isArray(r.documents) ? r.documents.filter(usableDoc) : [];
           }
         } catch { docs = null; }
-        financeCache = { at: Date.now(), docs };
-        financeLoading = null;
-        return docs;
+        if (gen === financeGen) { financeCache = { at: Date.now(), docs }; financeLoading = null; }
+        return gen === financeGen ? docs : null;
       })();
+      financeLoading = job;
     }
     return financeLoading;
+  }
+  // Opening a dialog refreshes documents that have gone stale; it never refetches fresh ones.
+  function refreshFinanceIfStale() {
+    if (financeCache && Date.now() - financeCache.at >= (financeCache.docs ? FINANCE_TTL : 60000)) invalidateFinance();
+    return loadFinanceDocs();
   }
   // Transactions linked to a finance document (for later use: "paid by ...").
   function linkedTransactions(b, docId) {
     return b.transactions.filter((t) => t.docId === docId);
   }
-  const partyName = (m) => (typeof m.party === 'string' ? m.party : (m.party && m.party.name) || '');
+  const partyName = (m) => String((m && (typeof m.party === 'string' ? m.party : m.party && m.party.name)) || '').trim().slice(0, 80);
   // The best open document for a bank row or a hand-made transaction, or null.
   // `taken` holds documents already picked in this import.
   function invoiceSuggestion(tx, taken = new Set()) {
     if (!F || !financeCache || !financeCache.docs) return null;
-    const docs = financeCache.docs.filter((d) => !taken.has(d.id) && !linkedTransactions(budget, d.id).length);
-    return F.matchInvoice(tx, docs)[0] || null;
+    const docs = financeCache.docs.filter((d) => usableDoc(d) && !taken.has(d.id) && !linkedTransactions(budget, d.id).length);
+    const found = F.matchInvoice(tx, docs);
+    const best = Array.isArray(found) ? found[0] : found;
+    return best && usableDoc(best) ? best : null;
   }
   function invoiceHint(m, linked) {
     const what = `${esc(m.number || 'an invoice')}${partyName(m) ? ` from ${esc(partyName(m))}` : ''}`;
@@ -3178,6 +3209,7 @@
   const ROLES = [['date', 'Date'], ['payee', 'Payee / description'], ['amount', 'Amount'], ['debit', 'Money out'], ['credit', 'Money in'], ['note', 'Note']];
 
   function openBankImport(accountId) {
+    refreshFinanceIfStale();
     csv = { accountId: accountId || (budget.accounts[0] || {}).id || '', layout: null, text: '' };
     renderCsv();
     if (!$('#csv-dialog').open) $('#csv-dialog').showModal();
@@ -3241,6 +3273,7 @@
       t.bankPayee = t.bankPayee || t.payee;
       const r = B.applyPayeeRule(budget, t.bankPayee);
       t.payee = r.payee;
+      t.rulePayee = r.payee;
       const linkedDoc = csv.docPicks.get(t.pickId);
       if (linkedDoc) { if (linkedDoc.payee) t.payee = linkedDoc.payee; t.docId = linkedDoc.id; }
       if (onBudget && r.envelopeId && t.amount < 0 && t.envelopeId === undefined) t.envelopeId = r.envelopeId;
@@ -3310,31 +3343,45 @@
   }
 
   // Suggestions under the payee of rows that look like an open invoice or bill.
-  function fillInvoiceSlots() {
+  // Accepting or unlinking changes the row and its slot in place: the table
+  // keeps its scroll position and the focus stays on the button.
+  function fillInvoiceSlots(focusKey = null) {
     const slots = document.querySelectorAll('#csv-body .inv-slot');
     if (!slots.length || !csv) return;
     if (!financeCache || !financeCache.docs) {
-      loadFinanceDocs().then((docs) => { if (docs && csv && csv.layout && $('#csv-dialog').open) fillInvoiceSlots(); });
+      refreshFinanceIfStale().then((docs) => { if (docs && csv && csv.layout && $('#csv-dialog').open) fillInvoiceSlots(); });
       return;
     }
     const taken = new Set([...csv.docPicks.values()].map((p) => p.id));
+    const setPayee = (slot, text) => { const td = slot.closest('td'); if (!td) return; if (td.firstChild && td.firstChild.nodeType === 3) td.firstChild.nodeValue = text; else td.insertBefore(document.createTextNode(text), td.firstChild); };
     slots.forEach((slot) => {
       const row = csv.rows[Number(slot.dataset.inv)];
+      slot.innerHTML = '';
       if (!row || row.duplicate) return;
       const key = row.pickId;
       const picked = csv.docPicks.get(key);
       if (picked) {
         slot.innerHTML = invoiceHint(picked, true);
-        slot.querySelector('button').addEventListener('click', () => { csv.docPicks.delete(key); renderCsv(); });
-        return;
+        slot.querySelector('button').addEventListener('click', () => {
+          csv.docPicks.delete(key);
+          delete row.docId;
+          row.payee = row.rulePayee !== undefined ? row.rulePayee : row.bankPayee || row.payee;
+          setPayee(slot, row.payee);
+          fillInvoiceSlots(key);
+        });
+      } else {
+        if (row.envelopeId === '__transfer' || row.matchId) return; // a transfer between own accounts
+        const m = invoiceSuggestion({ date: row.date, amount: row.amount, payee: row.bankPayee || row.payee, memo: row.note }, taken);
+        if (!m) return;
+        slot.innerHTML = invoiceHint(m, false);
+        slot.querySelector('button').addEventListener('click', () => {
+          csv.docPicks.set(key, { id: m.id, number: m.number, party: m.party, payee: partyName(m) });
+          row.docId = m.id;
+          if (partyName(m)) { row.payee = partyName(m); setPayee(slot, row.payee); }
+          fillInvoiceSlots(key);
+        });
       }
-      const m = invoiceSuggestion({ date: row.date, amount: row.amount, payee: row.bankPayee || row.payee, memo: row.note }, taken);
-      if (!m) return;
-      slot.innerHTML = invoiceHint(m, false);
-      slot.querySelector('button').addEventListener('click', () => {
-        csv.docPicks.set(key, { id: m.id, number: m.number, party: m.party, payee: partyName(m) });
-        renderCsv();
-      });
+      if (focusKey === key) { const b = slot.querySelector('button'); if (b) b.focus(); }
     });
   }
 
@@ -4479,7 +4526,8 @@
     const type = f.type.value;
     let target = null;
     if (type === 'percent') {
-      target = { type, percent: Number(String(f.percent.value).trim().replace(',', '.')) };
+      const raw = String(f.percent.value).trim();
+      target = { type, percent: /^\d+([.,]\d{1,2})?$/.test(raw) ? Number(raw.replace(',', '.')) : NaN };
     } else if (type) {
       const amount = B.parseMoney(f.amount.value);
       target = { type, amount: Number.isNaN(amount) ? 0 : amount };

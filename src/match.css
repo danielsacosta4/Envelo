@@ -4,3 +4,5 @@
 .inv-suggest button { font: inherit; font-weight: 600; padding: 3px 10px; border-radius: 999px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
 .inv-suggest.linked { opacity: .85; }
 #tx-invoice:empty { display: none; }
+.inv-suggest button:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
+.inv-suggest button:focus-visible { outline: 2px solid var(--coral, #ff6b5a); outline-offset: 2px; }

@@ -1124,3 +1124,8 @@ test('docId links a transaction to a finance document and is validated', () => {
   assert.equal(e.docId, 'moloni:FT 26/284');
   assert.deepEqual(B.validateBudget(JSON.parse(JSON.stringify(b))), []);
 });
+
+test('DOC_ID_RE is exported for the client to check ids before linking', () => {
+  assert.ok(B.DOC_ID_RE.test('moloni:FT 26/284'));
+  for (const bad of ['', 'x'.repeat(121), 'a<b>', 'a"b']) assert.equal(B.DOC_ID_RE.test(bad), false, bad);
+});

@@ -1860,7 +1860,7 @@
     create, addEnvelope, removeEnvelope, addTransaction, removeTransaction,
     setAssigned, assignedIn, readyToAssign, envelopeStatus, envelopeInsight, monthView,
     shiftMonth, parseMoney, formatMoney, toInput, fromJSON,
-    setTarget, normalizeTarget, targetText, monthIncome, fundAllTargets, weekdaysInMonth,
+    DOC_ID_RE, setTarget, normalizeTarget, targetText, monthIncome, fundAllTargets, weekdaysInMonth,
     updateEnvelope, deleteEnvelope, updateTransaction, transactionKind,
     moveGroup, moveEnvelope, childrenOf, updateRecurring, upcoming,
     accountTransactionsToDelete, deleteAccountTransactions, isInbox,
