@@ -114,6 +114,7 @@ Environment variables:
 | `DATA_DIR`       | `./data`       | Where accounts and budgets are stored                |
 | `SECURE_COOKIES` | unset          | Set to `1` to always add `Secure` to the session cookie |
 | `TRUST_PROXY`    | unset (`1` in the installers) | Behind a reverse proxy: take client addresses and HTTPS from `X-Forwarded-For` / `X-Forwarded-Proto` (secure cookies and HSTS then follow automatically). Leave unset when browsers reach Envelo directly |
+| `PUBLIC_ORIGIN`  | unset          | The address people open Envelo at, like `https://budget.example.com` (no path), for when a proxy rewrites `Host`. The installers take it from the environment like `TRUST_PROXY` and keep it in `/etc/envelo/envelo.env` |
 | `REGISTRATION`   | `invite`       | Who may create an account after the first one: `open`, `invite` or `closed` |
 | `RECEIPT_QUOTA_MB` | `200`        | Space for photos and PDFs per person                 |
 | `KEY_FILE`       | `DATA_DIR/secret.key` | Encryption key for the data (the installers use `/etc/envelo/secret.key`) |

@@ -28,7 +28,7 @@ load_env() {
     key="${BASH_REMATCH[1]}"; value="${BASH_REMATCH[2]}"
     value="${value#\"}"; value="${value%\"}"
     case "$key" in
-      REPO|REF|PORT|GITHUB_TOKEN|AUTOLOGIN|TRUST_PROXY|REGISTRATION|SECURE_COOKIES|RECEIPT_QUOTA_MB) export "$key=$value" ;;
+      REPO|REF|PORT|GITHUB_TOKEN|AUTOLOGIN|TRUST_PROXY|PUBLIC_ORIGIN|REGISTRATION|SECURE_COOKIES|RECEIPT_QUOTA_MB) export "$key=$value" ;;
     esac
   done < "$file"
 }
@@ -75,8 +75,52 @@ merge_env() {
   mv -f "$tmp" "$file"
 }
 
+# Settings whose value in envelo.env is not valid during --refresh: they are
+# reported and their lines left as they are (write_config skips them).
+KEEP_AS_IS=()
+
+# A bad value stops a new install. During `update` (--refresh) the settings
+# that only the web server reads are reported and left alone instead, so one
+# typo does not stop the rest of the setup.
+bad_setting() {
+  local mode="$1" key="$2" value="$3" rule="$4"
+  if [[ "$mode" == "--refresh" ]]; then
+    echo "Error: $key=$value in $ETC/envelo.env is not valid: $rule. It was left unchanged; fix it, then run update again." >&2
+    KEEP_AS_IS+=("$key")
+  else
+    echo "$key=$value is not valid: $rule." >&2
+    exit 1
+  fi
+}
+
+# A comma-separated list of literal IP addresses, checked the way the server
+# checks TRUST_PROXY (Node's net.isIP), so `update` never writes a value the
+# server refuses to start with. Without Node (early in a fresh install) a
+# strict pattern stands in.
+is_ip_list() {
+  local list="$1" part
+  local -a parts
+  [[ -n "$list" && "$list" != ,* && "$list" != *, && "$list" != *,,* ]] || return 1
+  IFS=',' read -r -a parts <<<"$list"
+  if command -v node >/dev/null 2>&1; then
+    node -e 'const net = require("node:net"); process.exit(process.argv.slice(1).every((a) => net.isIP(a) !== 0) ? 0 : 1)' -- "${parts[@]}"
+    return
+  fi
+  for part in "${parts[@]}"; do
+    if [[ "$part" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+      (( BASH_REMATCH[1] <= 255 && BASH_REMATCH[2] <= 255 && BASH_REMATCH[3] <= 255 && BASH_REMATCH[4] <= 255 )) || return 1
+    elif [[ "$part" =~ ^[0-9A-Fa-f:]+$ && "$part" == *:*:* ]]; then
+      :
+    else
+      return 1
+    fi
+  done
+}
+
 # Values end up in config files and URLs: only plain ones are accepted.
+#   check_settings [--refresh]
 check_settings() {
+  local mode="${1:-install}"
   : "${REPO:?REPO is not set}"
   : "${REF:?REF is not set}"
   : "${PORT:?PORT is not set}"
@@ -85,16 +129,34 @@ check_settings() {
   AUTOLOGIN="${AUTOLOGIN:-0}"
   # Behind a reverse proxy (the usual setup): client addresses and HTTPS come
   # from its X-Forwarded-* headers. Set TRUST_PROXY=0 when browsers reach
-  # Envelo directly, or to the proxy's addresses (comma separated).
-  TRUST_PROXY="${TRUST_PROXY:-1}"
+  # Envelo directly, or to the proxy's addresses (comma separated). An empty
+  # value set on purpose stays empty.
+  TRUST_PROXY="${TRUST_PROXY-1}"
+  # The address people open Envelo at, when a proxy rewrites Host.
+  PUBLIC_ORIGIN="${PUBLIC_ORIGIN:-}"
   REGISTRATION="${REGISTRATION:-invite}"
+  KEEP_AS_IS=()
   [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "REPO must look like owner/name." >&2; exit 1; }
   [[ "$REF" =~ ^[A-Za-z0-9._/-]{1,100}$ && "$REF" != *..* ]] || { echo "REF must be a branch or tag name." >&2; exit 1; }
   { [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && (( PORT >= 1 && PORT <= 65535 )); } || { echo "PORT must be a number from 1 to 65535." >&2; exit 1; }
   [[ "$GITHUB_TOKEN" =~ ^[A-Za-z0-9_]*$ ]] || { echo "GITHUB_TOKEN has unexpected characters." >&2; exit 1; }
   [[ "$AUTOLOGIN" =~ ^[01]$ ]] || { echo "AUTOLOGIN must be 0 or 1." >&2; exit 1; }
-  [[ "$TRUST_PROXY" =~ ^[01]$ || "$TRUST_PROXY" =~ ^[0-9A-Fa-f.:,/]+$ ]] || { echo "TRUST_PROXY must be 0, 1 or a comma-separated list of proxy addresses." >&2; exit 1; }
+  local proxies="${TRUST_PROXY//[[:space:]]/}"
+  if [[ -z "$proxies" || "$proxies" =~ ^[01]$ ]] || is_ip_list "$proxies"; then
+    TRUST_PROXY="$proxies"
+  else
+    bad_setting "$mode" TRUST_PROXY "$TRUST_PROXY" "use 0, 1, or a comma-separated list of proxy IP addresses (no ranges, no 1 mixed with addresses)"
+  fi
+  if [[ -n "$PUBLIC_ORIGIN" && ! "$PUBLIC_ORIGIN" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]]; then
+    bad_setting "$mode" PUBLIC_ORIGIN "$PUBLIC_ORIGIN" "use the address only, like https://budget.example.com (no path)"
+  fi
   [[ "$REGISTRATION" =~ ^(open|invite|closed)$ ]] || { echo "REGISTRATION must be open, invite or closed." >&2; exit 1; }
+}
+
+keep_as_is() {
+  local k
+  for k in "${KEEP_AS_IS[@]}"; do [[ "$k" == "$1" ]] && return 0; done
+  return 1
 }
 
 # The service reads envelo.env; only root reads update.env (the GitHub token
@@ -102,11 +164,24 @@ check_settings() {
 # this script manages are changed; other lines in the files are kept.
 write_config() {
   mkdir -p "$ETC"
-  local settings=("REPO=$REPO" "REF=$REF" "PORT=$PORT" "AUTOLOGIN=$AUTOLOGIN" "TRUST_PROXY=$TRUST_PROXY" "REGISTRATION=$REGISTRATION")
+  local settings=("REPO=$REPO" "REF=$REF" "PORT=$PORT" "AUTOLOGIN=$AUTOLOGIN")
+  if ! keep_as_is TRUST_PROXY; then settings+=("TRUST_PROXY=$TRUST_PROXY"); fi
+  settings+=("REGISTRATION=$REGISTRATION")
+  if [[ -n "${PUBLIC_ORIGIN:-}" ]] && ! keep_as_is PUBLIC_ORIGIN; then settings+=("PUBLIC_ORIGIN=$PUBLIC_ORIGIN"); fi
   if [[ -n "${SECURE_COOKIES:-}" ]]; then settings+=("SECURE_COOKIES=$SECURE_COOKIES"); fi
   if [[ -n "${RECEIPT_QUOTA_MB:-}" ]]; then settings+=("RECEIPT_QUOTA_MB=$RECEIPT_QUOTA_MB"); fi
   merge_env "$ETC/envelo.env" "${settings[@]}" -GITHUB_TOKEN
   merge_env "$ETC/update.env" "GITHUB_TOKEN=$GITHUB_TOKEN"
+}
+
+# The data folder is fixed; a DATA_DIR line left from an older setup would
+# still reach the service through envelo.env, so it is taken out.
+drop_data_dir() {
+  local line
+  line="$(grep -m1 '^DATA_DIR=' "$ETC/envelo.env" 2>/dev/null || true)"
+  [[ -n "$line" ]] || return 0
+  merge_env "$ETC/envelo.env" -DATA_DIR
+  echo "Removed $line from $ETC/envelo.env: the data folder is always $DATA."
 }
 
 msg_info() { printf '  \033[1;33m…\033[0m %s\n' "$*"; }
@@ -136,9 +211,18 @@ install_update_command() {
   cat > /usr/local/bin/update.new <<'UPDATER'
 #!/usr/bin/env bash
 # Update Envelo to the latest code on the configured branch. Your data is kept.
-# The code from before the update is kept in /opt/envelo.prev and put back if
-# the new version does not come up healthy.
+# The code from before the update is kept in /opt/envelo.prev, and it, the
+# service file and the sandbox drop-in are put back if the new version does
+# not come up healthy.
 set -Eeuo pipefail
+# Folders (the ENVELO_* variables only move them for the installer's tests).
+ETC="${ENVELO_ETC:-/etc/envelo}"
+DATA_DIR="${ENVELO_DATA_DIR:-/var/lib/envelo}"
+OPT="${ENVELO_OPT:-/opt}"
+SYSTEMD_DIR="${ENVELO_SYSTEMD_DIR:-/etc/systemd/system}"
+HEALTH_WAIT="${ENVELO_HEALTH_WAIT:-30}"
+UNIT="$SYSTEMD_DIR/envelo.service"
+DROPIN="$SYSTEMD_DIR/envelo.service.d/hardening.conf"
 # Settings are read as KEY=VALUE lines, never run as shell code, and only
 # known keys are taken.
 load_env() {
@@ -149,20 +233,19 @@ load_env() {
     key="${BASH_REMATCH[1]}"; value="${BASH_REMATCH[2]}"
     value="${value#\"}"; value="${value%\"}"
     case "$key" in
-      REPO|REF|PORT|GITHUB_TOKEN|AUTOLOGIN|TRUST_PROXY|REGISTRATION|SECURE_COOKIES|RECEIPT_QUOTA_MB) export "$key=$value" ;;
+      REPO|REF|PORT|GITHUB_TOKEN|AUTOLOGIN|TRUST_PROXY|PUBLIC_ORIGIN|REGISTRATION|SECURE_COOKIES|RECEIPT_QUOTA_MB) export "$key=$value" ;;
     esac
   done < "$file"
 }
-load_env /etc/envelo/envelo.env
-load_env /etc/envelo/update.env
+load_env "$ETC/envelo.env"
+load_env "$ETC/update.env"
 PORT="${PORT:-3000}"
 { [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$REF" =~ ^[A-Za-z0-9._/-]{1,100}$ && "$REF" != *..* ]]; } \
-  || { echo "REPO or REF in /etc/envelo/envelo.env is not valid." >&2; exit 1; }
+  || { echo "REPO or REF in $ETC/envelo.env is not valid." >&2; exit 1; }
 # The data folder is fixed: the service may only write there.
-DATA_DIR=/var/lib/envelo
-if [[ ! -f /etc/envelo/secret.key && ! -f "$DATA_DIR/secret.key" ]] \
+if [[ ! -f "$ETC/secret.key" && ! -f "$DATA_DIR/secret.key" ]] \
   && [[ -e "$DATA_DIR/db.json" || -e "$DATA_DIR/.encrypted" ]]; then
-  echo "The encryption key /etc/envelo/secret.key is missing, but there is data in $DATA_DIR." >&2
+  echo "The encryption key $ETC/secret.key is missing, but there is data in $DATA_DIR." >&2
   echo "Put the key back from your backup first (envelo restore <file>, or copy secret.key from the backup)." >&2
   exit 1
 fi
@@ -175,7 +258,7 @@ healthy() {
 }
 wait_healthy() {
   local _
-  for _ in $(seq 1 30); do
+  for _ in $(seq 1 "$HEALTH_WAIT"); do
     healthy && return 0
     sleep 1
   done
@@ -196,7 +279,7 @@ TMP_CODE="$TMP/code"
 mkdir -p "$TMP_CODE"
 curl -fsSL "${AUTH[@]}" "https://codeload.github.com/$REPO/tar.gz/refs/heads/$REF" \
   | tar xz -C "$TMP_CODE" --strip-components=1
-OLD_VERSION="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' /opt/envelo/package.json 2>/dev/null || true)"
+OLD_VERSION="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$OPT/envelo/package.json" 2>/dev/null || true)"
 # Keep a copy of the data from just before this update (the last 5 are kept).
 if [[ -f "$DATA_DIR/db.json" ]]; then
   install -d -m 0700 -o envelo -g envelo "$DATA_DIR/backups"
@@ -204,24 +287,28 @@ if [[ -f "$DATA_DIR/db.json" ]]; then
   chown -R envelo:envelo "$DATA_DIR/backups" 2>/dev/null || true
   ls -1t "$DATA_DIR"/backups/pre-update-*.json 2>/dev/null | tail -n +6 | xargs -r rm -f
 fi
-rm -rf /opt/envelo.new && mkdir -p /opt/envelo.new
-cp -r "$TMP_CODE/server" "$TMP_CODE/src" "$TMP_CODE/index.html" /opt/envelo.new/
-[[ -f "$TMP_CODE/package.json" ]] && cp "$TMP_CODE/package.json" /opt/envelo.new/
-# The running version is kept, to go back to if the new one fails.
+rm -rf "$OPT/envelo.new" && mkdir -p "$OPT/envelo.new"
+cp -r "$TMP_CODE/server" "$TMP_CODE/src" "$TMP_CODE/index.html" "$OPT/envelo.new/"
+[[ -f "$TMP_CODE/package.json" ]] && cp "$TMP_CODE/package.json" "$OPT/envelo.new/"
+# The running version, its service file and sandbox drop-in are kept, to go
+# back to if the new one fails.
 HAVE_PREV=0
-if [[ -d /opt/envelo ]]; then
-  rm -rf /opt/envelo.prev
-  cp -a /opt/envelo /opt/envelo.prev
+if [[ -d "$OPT/envelo" ]]; then
+  rm -rf "$OPT/envelo.prev"
+  cp -a "$OPT/envelo" "$OPT/envelo.prev"
   HAVE_PREV=1
 fi
-rm -rf /opt/envelo && mv /opt/envelo.new /opt/envelo
+mkdir -p "$TMP/setup"
+[[ -f "$UNIT" ]] && cp -a "$UNIT" "$TMP/setup/envelo.service"
+[[ -f "$DROPIN" ]] && cp -a "$DROPIN" "$TMP/setup/hardening.conf"
+rm -rf "$OPT/envelo" && mv "$OPT/envelo.new" "$OPT/envelo"
 # Re-apply the container setup from the new version (autologin, banner, this
 # command). A problem here must never stop the restart below.
 if [[ -f "$TMP_CODE/scripts/install/envelo-container.sh" ]]; then
   bash "$TMP_CODE/scripts/install/envelo-container.sh" --refresh \
     || echo "Warning: refreshing the container setup failed; Envelo itself is still updated."
 fi
-VERSION="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' /opt/envelo/package.json 2>/dev/null || true)"
+VERSION="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$OPT/envelo/package.json" 2>/dev/null || true)"
 # On first install the service does not exist yet; the installer starts it.
 if systemctl cat envelo >/dev/null 2>&1; then
   systemctl daemon-reload
@@ -232,17 +319,38 @@ if systemctl cat envelo >/dev/null 2>&1; then
     exit 0
   fi
   if [[ "$HAVE_PREV" == "1" ]]; then
-    echo "Envelo${VERSION:+ $VERSION} did not become healthy within 30 seconds. Rolling back..." >&2
-    rm -rf /opt/envelo.failed
-    mv /opt/envelo /opt/envelo.failed
-    cp -a /opt/envelo.prev /opt/envelo
+    echo "Envelo${VERSION:+ $VERSION} did not become healthy within $HEALTH_WAIT seconds. Rolling back..." >&2
+    rm -rf "$OPT/envelo.failed"
+    mv "$OPT/envelo" "$OPT/envelo.failed"
+    cp -a "$OPT/envelo.prev" "$OPT/envelo"
+    # The service file and drop-in as they were before the update.
+    if [[ -f "$TMP/setup/envelo.service" ]]; then cp -a "$TMP/setup/envelo.service" "$UNIT"; fi
+    if [[ -f "$TMP/setup/hardening.conf" ]]; then
+      mkdir -p "$(dirname "$DROPIN")"
+      cp -a "$TMP/setup/hardening.conf" "$DROPIN"
+    else
+      rm -f "$DROPIN"
+    fi
+    systemctl daemon-reload
     systemctl restart envelo || true
+    ok=0
     if wait_healthy; then
+      ok=1
+    elif [[ -f "$DROPIN" ]]; then
+      # As before this release: the old version may only run without the
+      # extra sandboxing on this container.
+      echo "Envelo${OLD_VERSION:+ $OLD_VERSION} did not come up with the extra sandboxing; trying once without the extra sandboxing." >&2
+      rm -f "$DROPIN"
+      systemctl daemon-reload
+      systemctl restart envelo || true
+      if wait_healthy; then ok=1; fi
+    fi
+    if [[ "$ok" == "1" ]]; then
       echo "The update was rolled back: Envelo${OLD_VERSION:+ $OLD_VERSION} is running again." >&2
     else
       echo "The update was rolled back, but Envelo${OLD_VERSION:+ $OLD_VERSION} did not come up either." >&2
     fi
-    echo "The failed version is in /opt/envelo.failed. See: journalctl -u envelo -n 50" >&2
+    echo "The failed version is in $OPT/envelo.failed. See: journalctl -u envelo -n 50" >&2
     exit 1
   fi
   echo "Envelo was updated but did not start. See: journalctl -u envelo -n 50" >&2
@@ -392,7 +500,7 @@ install_key() {
   if [[ ! -f "$key" ]]; then
     if [[ -f "$old" ]]; then
       mv "$old" "$key"
-    elif [[ -e "$DATA/db.json" || -e "$DATA/.encrypted" ]]; then
+    elif has_data; then
       echo "There is encrypted data in $DATA, but its key $key is missing." >&2
       echo "A new key could not read that data, so none was made. Restore the key from your backup:" >&2
       echo "  envelo restore /root/envelo-backup-....tar.gz   (or copy secret.key from the backup to $key)" >&2
@@ -406,6 +514,16 @@ install_key() {
 set_key_owner() {
   chown root:envelo "$1"
   chmod 640 "$1"
+}
+# Data that a new key could not read: the database, the marker written after
+# the first encrypted save, or any receipts or daily copies.
+has_data() {
+  [[ -e "$DATA/db.json" || -e "$DATA/.encrypted" ]] && return 0
+  local dir
+  for dir in backups receipts; do
+    [[ -d "$DATA/$dir" && -n "$(ls -A "$DATA/$dir" 2>/dev/null)" ]] && return 0
+  done
+  return 1
 }
 
 # `envelo` admin command: users, reset-password, unlock, backup, restore...
@@ -473,7 +591,7 @@ if [[ "$MODE" == "--refresh" ]]; then
   load_env "$ETC/envelo.env"
   load_env "$ETC/update.env"
 fi
-check_settings
+check_settings "$MODE"
 
 if [[ "$MODE" == "--refresh" ]]; then
   # Older installs kept the GitHub token in envelo.env and had no
@@ -483,9 +601,7 @@ if [[ "$MODE" == "--refresh" ]]; then
   if [[ "${had_proxy:-0}" == "0" ]]; then
     echo "Added TRUST_PROXY=1 to $ETC/envelo.env (Envelo behind a reverse proxy). Set it to 0 if browsers reach Envelo directly."
   fi
-  if grep -q '^DATA_DIR=' "$ETC/envelo.env" 2>/dev/null; then
-    echo "Note: DATA_DIR in $ETC/envelo.env is not used by update or envelo; the data folder is $DATA."
-  fi
+  drop_data_dir
   install_packages
   install_update_command
   install_cli
