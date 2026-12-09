@@ -683,6 +683,120 @@ check('inspector-width-sweep', async (page, ctx) => {
 
 // no-page-errors is handled per page (errors are collected as they happen).
 
+// ---- Task 8: plans ----
+const plansView = (ctx) => (ctx.view === 'goals' || ctx.view === 'loans');
+
+check('plans-no-offset-shadows', async (page, ctx) => {
+  if (ctx.style !== 'studio' || !plansView(ctx)) return;
+  const bad = await page.evaluate((view) => {
+    const root = document.getElementById(`view-${view}`);
+    const out = [];
+    for (const el of [root, ...root.querySelectorAll('*')]) {
+      for (const part of getComputedStyle(el).boxShadow.split(/,(?![^(]*\))/)) {
+        const nums = part.replace(/rgba?\([^)]*\)/g, '').match(/-?[\d.]+px/g) || [];
+        if (nums.length >= 3 && parseFloat(nums[0]) !== 0 && parseFloat(nums[2]) === 0) out.push(`${el.tagName}.${typeof el.className === 'string' ? el.className : ''}: ${part.trim()}`);
+      }
+    }
+    return out.slice(0, 5);
+  }, ctx.view);
+  if (bad.length) throw new Error(`offset shadows: ${bad.join(' | ')}`);
+});
+
+check('plans-dark-contrast', async (page, ctx) => {
+  if (ctx.style !== 'studio' || ctx.theme !== 'dark' || !plansView(ctx)) return;
+  const bad = await page.evaluate((view) => {
+    const parse = (c) => { const m = c.match(/[\d.]+/g).map(Number); return { r: m[0], g: m[1], b: m[2], a: m.length > 3 ? m[3] : 1 }; };
+    const lum = ({ r, g, b }) => [r, g, b].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+    const bgOf = (el) => {
+      for (let e = el; e; e = e.parentElement) {
+        const c = parse(getComputedStyle(e).backgroundColor);
+        if (c.a > 0.95) return c;
+      }
+      return { r: 18, g: 19, b: 20, a: 1 };
+    };
+    const root = document.getElementById(`view-${view}`);
+    const out = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!n.nodeValue.trim()) continue;
+      const el = n.parentElement;
+      if (!el.getClientRects().length || el.closest('[hidden]')) continue;
+      const cs = getComputedStyle(el);
+      if (cs.visibility === 'hidden') continue;
+      const fg = parse(el.closest('svg') ? cs.fill : cs.color);
+      const size = parseFloat(cs.fontSize);
+      const bold = parseInt(cs.fontWeight, 10) >= 700;
+      const need = size >= 24 || (size >= 18.66 && bold) ? 3 : 4.5;
+      const r = ratio(fg, bgOf(el));
+      if (r < need) out.push(`"${n.nodeValue.trim().slice(0, 24)}" ${r.toFixed(2)} < ${need} (${el.tagName}.${typeof el.className === 'string' ? el.className : ''})`);
+    }
+    return out.slice(0, 6);
+  }, ctx.view);
+  if (bad.length) throw new Error(`low contrast: ${bad.join(' | ')}`);
+});
+
+check('plans-no-overflow', async (page, ctx) => {
+  if (ctx.style !== 'studio' || !plansView(ctx)) return;
+  const bad = await page.evaluate((view) => {
+    const out = [];
+    const doc = document.documentElement;
+    if (doc.scrollWidth > window.innerWidth) out.push(`page scrolls ${doc.scrollWidth} > ${window.innerWidth}`);
+    const root = document.getElementById(`view-${view}`);
+    for (const el of root.querySelectorAll('*')) {
+      if (el.closest('.table-wrap, svg, .chart') || !el.getClientRects().length) continue;
+      if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0 && getComputedStyle(el).display !== 'inline') {
+        const ox = getComputedStyle(el).overflowX;
+        if (ox === 'visible' || ox === 'hidden') out.push(`${el.tagName}.${typeof el.className === 'string' ? el.className : ''}: ${el.scrollWidth} > ${el.clientWidth}`);
+      }
+    }
+    return out.slice(0, 6);
+  }, ctx.view);
+  if (bad.length) throw new Error(bad.join(' | '));
+});
+
+check('plans-dialogs-studio', async (page, ctx) => {
+  if (ctx.style !== 'studio' || ctx.view !== 'goals') return;
+  const bad = await page.evaluate(() => {
+    const out = [];
+    const offset = (v) => { const sh = v.replace(/rgba?\([^)]*\)/g, '').match(/-?[\d.]+px/g) || []; return sh.length >= 3 && parseFloat(sh[0]) !== 0 && parseFloat(sh[2]) === 0; };
+    for (const id of ['goal-dialog', 'loan-dialog']) {
+      const d = document.getElementById(id);
+      d.showModal();
+      const cs = getComputedStyle(d);
+      if (offset(cs.boxShadow)) out.push(`#${id} offset shadow ${cs.boxShadow}`);
+      if (parseFloat(cs.borderTopLeftRadius) < 8) out.push(`#${id} radius ${cs.borderTopLeftRadius}`);
+      for (const b of d.querySelectorAll('.btn')) if (offset(getComputedStyle(b).boxShadow)) out.push(`#${id} .btn offset shadow`);
+      if (d.scrollWidth > d.clientWidth + 1) out.push(`#${id} overflows`);
+      d.close();
+    }
+    return out;
+  });
+  if (bad.length) throw new Error(bad.join(' | '));
+});
+
+check('plans-progress-thin', async (page, ctx) => {
+  if (ctx.style !== 'studio' || !plansView(ctx)) return;
+  const r = await page.evaluate((view) => [...document.querySelectorAll(`#view-${view} .goal-bar, #view-${view} .loan-progress .tbar`)]
+    .map((b) => b.getBoundingClientRect().height), ctx.view);
+  for (const h of r) if (h > 8) throw new Error(`progress bar ${h}px tall, expected thin (<= 8px)`);
+});
+
+check('plans-stamps-quiet', async (page, ctx) => {
+  if (ctx.style !== 'studio' || ctx.view !== 'loans') return;
+  const r = await page.evaluate(() => {
+    const host = document.getElementById('view-loans');
+    const el = document.createElement('span'); el.className = 'stamp shared'; el.textContent = 'x';
+    host.appendChild(el);
+    const cs = getComputedStyle(el);
+    const out = { transform: cs.transform, radius: parseFloat(cs.borderTopLeftRadius) };
+    el.remove();
+    return out;
+  });
+  if (r.transform !== 'none') throw new Error(`stamp is transformed: ${r.transform}`);
+  if (r.radius < 8) throw new Error(`stamp is not a pill (radius ${r.radius})`);
+});
+
 // ---- runner ----
 
 async function main() {

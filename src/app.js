@@ -3719,7 +3719,7 @@
     const { icon, text } = splitEmoji(g.name);
     const title = g.fromEnvelope && icon ? `<span class="goal-sticker" aria-hidden="true">${esc(icon)}</span>${esc(text)}` : esc(g.name);
     const source = g.fromEnvelope ? 'Envelope target' : goalSourceText(g);
-    return `<article class="card goal-card ${done ? 'done' : ''}">
+    return `<article class="card goal-card ${done ? 'done' : g.by && !st.onTrack ? 'behind' : ''}">
       <header class="loan-head">
         <h3>${title}</h3>
         ${edit}

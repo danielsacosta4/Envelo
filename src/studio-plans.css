@@ -1,0 +1,159 @@
+/* Studio skin: Goals and Loans (incl. the calculator and the goal/loan dialogs).
+   Every rule is scoped to Studio and to #view-goals, #view-loans, #goal-dialog or #loan-dialog, so Classic and other pages are untouched. */
+
+/* Page chrome */
+:root[data-style="studio"] :is(#view-goals, #view-loans).layout { gap: 14px; padding-top: 20px; }
+:root[data-style="studio"] :is(#view-goals, #view-loans) .toolbar { margin-bottom: 4px; }
+:root[data-style="studio"] :is(#view-goals, #view-loans) .page-h { font: 600 22px/1.2 var(--font-ui); letter-spacing: -.01em; }
+:root[data-style="studio"] :is(#view-goals, #view-loans) .hint, :root[data-style="studio"] :is(#view-goals, #view-loans) .optional { font: 400 13px/1.45 var(--font-ui); color: var(--muted); }
+:root[data-style="studio"] #view-goals .goals-help { margin: 0 0 6px; max-width: 70ch; }
+:root[data-style="studio"] :is(#view-goals, #view-loans) .sub-h { font: 600 12px/1.2 var(--font-ui); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin: 4px 0 0; }
+:root[data-style="studio"] #view-goals .goal-section { margin: 6px 0 -6px; }
+:root[data-style="studio"] :is(#view-goals, #view-loans) .empty { font: 400 14px/1.5 var(--font-ui); padding: 28px 12px; }
+
+/* Cards: white panel, 1px rule, no shadow */
+:root[data-style="studio"] :is(#view-goals, #view-loans) .card {
+  background: var(--card); border: var(--bw) solid var(--rule); border-radius: var(--radius-lg); box-shadow: none; padding: 18px 20px;
+}
+:root[data-style="studio"] :is(#view-goals .goal-list, #view-loans .loan-list) { gap: 16px; margin-bottom: 16px; }
+:root[data-style="studio"] #view-goals .goal-list { grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); }
+:root[data-style="studio"] #view-loans .loan-list { grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
+:root[data-style="studio"] :is(#view-goals .goal-card, #view-loans .loan-card) { gap: 14px; }
+:root[data-style="studio"] :is(#view-goals, #view-loans) .loan-head { align-items: center; flex-wrap: nowrap; min-width: 0; }
+:root[data-style="studio"] :is(#view-goals, #view-loans) .loan-head h3 {
+  margin: 0; font: 600 16px/1.3 var(--font-ui); letter-spacing: -.005em; min-width: 0; overflow-wrap: anywhere;
+}
+:root[data-style="studio"] :is(#view-goals, #view-loans) .loan-head .hint { flex: none; text-align: right; }
+:root[data-style="studio"] #view-goals .goal-sticker { margin-right: 6px; }
+:root[data-style="studio"] #view-goals .loan-head .icon-text {
+  font: 600 12px/1 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted); padding: 6px 10px; border-radius: var(--radius); border: var(--bw) solid var(--rule);
+}
+:root[data-style="studio"] #view-goals .loan-head .icon-text:hover { color: var(--ink); background: var(--card-2); text-decoration: none; }
+
+/* Goals: figures, a thin progress bar, a quiet milestone row */
+:root[data-style="studio"] #view-goals .goal-card.done { background: var(--card); border-color: var(--good); }
+:root[data-style="studio"] #view-goals .goal-top { align-items: baseline; gap: 6px 14px; }
+:root[data-style="studio"] #view-goals .goal-pct { font: 600 36px/1 var(--font-num); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+:root[data-style="studio"] #view-goals .goal-pct small { font-size: 18px; font-weight: 500; color: var(--muted); margin-left: 1px; }
+:root[data-style="studio"] #view-goals .goal-amounts { font: 400 14px/1.4 var(--font-num); font-variant-numeric: tabular-nums; color: var(--muted); padding: 0; }
+:root[data-style="studio"] #view-goals .goal-amounts b { font-weight: 600; color: var(--ink); }
+:root[data-style="studio"] #view-goals .goal-amounts .hint { margin-top: 1px; }
+:root[data-style="studio"] #view-goals .goal-bar { height: 6px; border: none; border-radius: 999px; background: var(--rule); overflow: hidden; }
+:root[data-style="studio"] #view-goals .goal-bar > i { border-radius: 999px; background: var(--ink); transition: width .4s ease; }
+:root[data-style="studio"] #view-goals .goal-card.done .goal-bar > i { background: var(--good); }
+:root[data-style="studio"] #view-goals .goal-card.behind .goal-bar > i { background: var(--amber); }
+:root[data-style="studio"] #view-goals .goal-card.over .goal-bar > i { background: var(--bad); }
+:root[data-style="studio"] #view-goals .goal-bar .tick { display: none; }
+:root[data-style="studio"] #view-goals .milestones { gap: 8px; grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); }
+:root[data-style="studio"] #view-goals .milestones li {
+  border: var(--bw) solid var(--rule); border-radius: var(--radius); padding: 6px 8px; font: 400 12px/1.3 var(--font-ui); color: var(--muted);
+  background: transparent; transform: none; box-shadow: none; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+:root[data-style="studio"] #view-goals .milestones li b { font: 600 13px/1.3 var(--font-num); font-variant-numeric: tabular-nums; color: var(--ink); }
+:root[data-style="studio"] #view-goals .milestones li.hit { background: var(--card-2); border-color: var(--good); color: var(--muted); }
+:root[data-style="studio"] #view-goals .milestones li.hit b { color: var(--good); }
+:root[data-style="studio"] #view-goals .goal-forecast p { font: 400 13.5px/1.5 var(--font-ui); color: var(--ink); }
+
+/* Status and stamps become quiet pills (no tilt, no offset shadow) */
+:root[data-style="studio"] :is(#view-goals, #view-loans) :is(.status, .stamp) {
+  display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; margin-right: 4px; border: var(--bw) solid var(--rule); border-radius: 999px;
+  background: var(--card); color: var(--ink); font: 600 11.5px/1.5 var(--font-ui); letter-spacing: 0; text-transform: none; transform: none; box-shadow: none; white-space: nowrap;
+}
+:root[data-style="studio"] :is(#view-goals, #view-loans) :is(.status, .stamp)::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+:root[data-style="studio"] :is(#view-goals, #view-loans) :is(.status.good, .stamp.done) { color: var(--good); }
+:root[data-style="studio"] :is(#view-goals, #view-loans) :is(.status.bad, .stamp.over) { color: var(--bad); }
+:root[data-style="studio"] :is(#view-goals, #view-loans) .stamp.under::before { background: var(--amber); }
+:root[data-style="studio"] :is(#view-goals, #view-loans) :is(.stamp.shared, .stamp.off) { color: var(--muted); }
+:root[data-style="studio"] #view-goals .goal-card.behind .status.bad { color: var(--ink); }
+:root[data-style="studio"] #view-goals .goal-card.behind .status.bad::before { background: var(--amber); }
+
+/* Loans */
+:root[data-style="studio"] #view-loans .loan-top { gap: 14px 28px; align-items: flex-end; }
+:root[data-style="studio"] #view-loans .loan-top .label, :root[data-style="studio"] #view-loans .loan-progress .label {
+  font: 600 12px/1.2 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted); margin-bottom: 4px;
+}
+:root[data-style="studio"] #view-loans .loan-owed { font: 600 32px/1.1 var(--font-num); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+:root[data-style="studio"] #view-loans .loan-progress { min-width: 160px; }
+:root[data-style="studio"] #view-loans .loan-progress .tbar { height: 6px; margin: 0 0 6px; border: none; border-radius: 999px; background: var(--rule); overflow: hidden; max-width: none; }
+:root[data-style="studio"] #view-loans .loan-progress .tbar > i { border-radius: 999px; background: var(--good); transition: width .4s ease; }
+:root[data-style="studio"] #view-loans .facts { gap: 12px 20px; }
+:root[data-style="studio"] #view-loans .facts div { border-top: var(--bw) solid var(--rule); padding-top: 8px; }
+:root[data-style="studio"] #view-loans .facts dt { font: 500 12px/1.4 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted); }
+:root[data-style="studio"] #view-loans .facts dd { font: 600 15px/1.35 var(--font-num); letter-spacing: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+:root[data-style="studio"] #view-loans .what-if { background: var(--card-2); border: var(--bw) solid var(--rule); border-radius: var(--radius); padding: 12px 14px; }
+:root[data-style="studio"] #view-loans .what-if p { font: 400 13.5px/1.5 var(--font-ui); }
+:root[data-style="studio"] #view-loans .what-if label { display: flex; align-items: center; gap: 10px; font: 500 13px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted); }
+:root[data-style="studio"] #view-loans .what-if input { width: 120px; }
+
+/* Calculator */
+:root[data-style="studio"] #view-loans .calc .card-head { align-items: baseline; margin-bottom: 12px; }
+:root[data-style="studio"] #view-loans .calc .card-head h2 { font: 600 16px/1.3 var(--font-ui); letter-spacing: -.005em; text-transform: none; margin: 0; }
+:root[data-style="studio"] #view-loans .calc-grid { gap: 12px 16px; margin-bottom: 16px; }
+:root[data-style="studio"] #view-loans .rate-changes { border: var(--bw) dashed var(--rule); border-radius: var(--radius); }
+:root[data-style="studio"] #view-loans .calc-kpis { gap: 12px; margin-bottom: 18px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+:root[data-style="studio"] #view-loans .calc-kpis .kpi {
+  background: var(--card-2); color: var(--ink); border: var(--bw) solid var(--rule); border-radius: var(--radius-lg); box-shadow: none; padding: 12px 14px;
+}
+:root[data-style="studio"] #view-loans .calc-kpis .kpi:nth-child(4n+1) { background: var(--card-2); color: var(--ink); }
+:root[data-style="studio"] #view-loans .calc-kpis .kpi:nth-child(4n+1) :is(.kpi-label, .kpi-sub) { color: var(--muted); }
+:root[data-style="studio"] #view-loans .calc-kpis .kpi-label { font: 500 12px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted); }
+:root[data-style="studio"] #view-loans .calc-kpis .kpi-value { font: 600 22px/1.2 var(--font-num); letter-spacing: -.01em; font-variant-numeric: tabular-nums; margin: 6px 0 2px; }
+:root[data-style="studio"] #view-loans .calc-kpis .kpi-sub { font: 400 12px/1.4 var(--font-ui); color: var(--muted); }
+:root[data-style="studio"] #view-loans .calc-actions { margin: 16px 0 12px; gap: 8px; }
+:root[data-style="studio"] #view-loans .calc-actions .inline-label { display: inline-flex; align-items: center; gap: 8px; font: 500 13px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted); }
+:root[data-style="studio"] #view-loans .calc-actions .inline-label select { width: auto; }
+
+/* Amortisation tables */
+:root[data-style="studio"] #view-loans .report-table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+:root[data-style="studio"] #view-loans .report-table th {
+  font: 600 12px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted); background: var(--card-2); border-bottom: var(--bw) solid var(--rule); padding: 9px 12px; text-align: left; white-space: nowrap;
+}
+:root[data-style="studio"] #view-loans .report-table th.num, :root[data-style="studio"] #view-loans .report-table td.num { text-align: right; }
+:root[data-style="studio"] #view-loans .report-table td { font: 400 13.5px/1.4 var(--font-num); padding: 8px 12px; border-bottom: var(--bw-thin) solid var(--rule); }
+:root[data-style="studio"] #view-loans .report-table tbody tr:last-child td { border-bottom: none; }
+:root[data-style="studio"] #view-loans .report-table tbody tr:hover td { background: var(--card-2); }
+:root[data-style="studio"] #view-loans .table-wrap { border: var(--bw) solid var(--rule); border-radius: var(--radius); }
+
+/* Controls inside the two views and their dialogs */
+:root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) :is(input, select, textarea) {
+  border: var(--bw) solid var(--rule); border-radius: var(--radius); background: var(--card); font-family: var(--font-ui); font-variant-numeric: tabular-nums;
+}
+:root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) :is(input, select, textarea):focus {
+  border-color: var(--coral); box-shadow: 0 0 0 2px var(--coral); outline: none;
+}
+:root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) :is(.calc-grid label, .stack label, .rc-row label) {
+  font: 500 12.5px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted);
+}
+:root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn {
+  border: var(--bw) solid var(--rule); border-radius: var(--radius); box-shadow: none; font: 600 13.5px/1.2 var(--font-ui); background: var(--card); color: var(--ink); padding: 8px 14px; transform: none;
+}
+:root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn.sm { padding: 6px 10px; font-size: 12.5px; border-width: var(--bw); }
+:root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn:hover { background: var(--card-2); }
+:root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn.primary { background: var(--ink); color: var(--card); border-color: var(--ink); box-shadow: none; }
+:root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn.primary:hover { background: var(--ink); filter: brightness(1.2); }
+:root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn.danger { color: var(--bad); }
+:root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+:root[data-style="studio"] #view-loans .loan-card > .row { gap: 8px; }
+
+/* Dialogs */
+:root[data-style="studio"] :is(#goal-dialog, #loan-dialog) {
+  border: var(--bw) solid var(--rule); border-radius: var(--radius-lg); box-shadow: 0 12px 40px rgba(0, 0, 0, .18); background: var(--card); padding: 22px;
+}
+:root[data-style="studio"] :is(#goal-dialog, #loan-dialog) h2 { font: 600 18px/1.3 var(--font-ui); letter-spacing: -.01em; margin: 0 0 4px; }
+:root[data-style="studio"] :is(#goal-dialog, #loan-dialog) .pick-list { border: var(--bw) solid var(--rule); border-radius: var(--radius); }
+:root[data-style="studio"] :is(#goal-dialog, #loan-dialog) :is(.hint, .optional) { font: 400 12.5px/1.45 var(--font-ui); color: var(--muted); }
+:root[data-style="studio"] :is(#goal-dialog, #loan-dialog) .auth-message { border-radius: var(--radius); }
+
+/* Phones */
+@media (max-width: 899px) {
+  :root[data-style="studio"] :is(#view-goals, #view-loans) .card { padding: 16px; }
+  :root[data-style="studio"] #view-goals .goal-pct { font-size: 32px; }
+  :root[data-style="studio"] #view-loans .loan-owed { font-size: 28px; }
+  :root[data-style="studio"] #view-loans .loan-head { flex-wrap: wrap; }
+  :root[data-style="studio"] #view-loans .loan-head .hint { text-align: left; }
+  :root[data-style="studio"] #view-loans .calc-actions .inline-label { margin-left: 0; }
+  :root[data-style="studio"] #view-loans .calc-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 480px) {
+  :root[data-style="studio"] #view-goals .milestones { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
