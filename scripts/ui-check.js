@@ -684,6 +684,88 @@ check('inspector-width-sweep', async (page, ctx) => {
   if (bad.length) throw new Error(bad.join('; '));
 });
 
+// ---- Task 8: reports ----
+// Each check inspects the Reports page, then opens the Monthly recap, inspects it too, and returns to Reports.
+const reportsPages = async (page, inspect, arg) => {
+  const out = [];
+  out.push(...await page.evaluate(inspect, ['view-reports', arg]));
+  await page.evaluate(() => document.querySelector('#view-reports [data-action="open-recap"]').click());
+  await page.waitForFunction(() => !document.getElementById('view-recap').hidden);
+  await page.waitForTimeout(150);
+  if (process.env.RECAP_SHOTS) await page.screenshot({ path: path.join(SHOTS, `recap-${await page.evaluate(() => document.documentElement.dataset.style + '-' + document.documentElement.dataset.theme)}-${page.viewportSize().width}.png`), fullPage: true });
+  out.push(...await page.evaluate(inspect, ['view-recap', arg]));
+  await page.evaluate(() => document.querySelector('#view-recap [data-view="reports"]').click());
+  await page.waitForFunction(() => !document.getElementById('view-reports').hidden);
+  return out;
+};
+
+check('reports-no-offset-shadows', async (page, ctx) => {
+  if (ctx.view !== 'reports' || ctx.style !== 'studio') return;
+  const bad = await reportsPages(page, ([id]) => {
+    const root = document.getElementById(id);
+    const found = [];
+    for (const el of [root, ...root.querySelectorAll('*'), ...document.querySelectorAll('.chart-tip')]) {
+      const s = getComputedStyle(el).boxShadow;
+      if (!s || s === 'none') continue;
+      for (const part of s.split(/,(?![^(]*\))/)) {
+        const nums = part.replace(/rgba?\([^)]*\)/g, '').match(/-?[\d.]+px/g) || [];
+        const [x, , blur] = nums.map(parseFloat);
+        if (x !== 0 && (blur || 0) === 0) found.push(`${id} ${el.tagName}.${el.getAttribute('class')}: ${part.trim()}`);
+      }
+    }
+    return found;
+  });
+  if (bad.length) throw new Error(bad.slice(0, 4).join('; '));
+});
+
+check('reports-dark-contrast', async (page, ctx) => {
+  if (ctx.view !== 'reports' || ctx.style !== 'studio' || ctx.theme !== 'dark') return;
+  const bad = await reportsPages(page, ([id, cf]) => {
+    const ratio = new Function(`return (${cf})()`)();
+    const nums = (c) => c.match(/[\d.]+/g).map(Number);
+    const opaqueBg = (el) => {
+      for (let n = el; n; n = n.parentElement) {
+        const c = nums(getComputedStyle(n).backgroundColor);
+        if (c.length < 4 || c[3] >= 0.99) return getComputedStyle(n).backgroundColor;
+      }
+      return 'rgb(18, 19, 20)';
+    };
+    const out = [];
+    const walker = document.createTreeWalker(document.getElementById(id), NodeFilter.SHOW_TEXT);
+    const seen = new Set();
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+      const el = t.parentElement;
+      if (!t.nodeValue.trim() || seen.has(el) || !el.getClientRects().length) continue;
+      seen.add(el);
+      const cs = getComputedStyle(el);
+      if (cs.visibility === 'hidden') continue;
+      const size = parseFloat(cs.fontSize);
+      const large = size >= 18 || (size >= 14 && parseInt(cs.fontWeight, 10) >= 700);
+      const r = ratio(el instanceof SVGElement ? cs.fill : cs.color, opaqueBg(el));
+      if (r < (large ? 3 : 4.5)) out.push(`${el.tagName}.${el.getAttribute('class')} "${t.nodeValue.trim().slice(0, 18)}" ${r.toFixed(2)}`);
+    }
+    return out;
+  }, contrastFn.toString());
+  if (bad.length) throw new Error(bad.slice(0, 5).join('; '));
+});
+
+check('reports-no-overflow', async (page, ctx) => {
+  if (ctx.view !== 'reports' || ctx.style !== 'studio' || ctx.theme !== 'light') return;
+  const bad = await reportsPages(page, ([id]) => {
+    const out = [];
+    if (document.documentElement.scrollWidth > window.innerWidth) out.push(`${id} page scrolls horizontally`);
+    for (const el of document.getElementById(id).querySelectorAll('*')) {
+      if (!el.getClientRects().length || el instanceof SVGElement || el.closest('.table-wrap')) continue;
+      if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX === 'visible') {
+        out.push(`${id} ${el.tagName}.${el.getAttribute('class')} overflows ${el.scrollWidth}>${el.clientWidth}`);
+      }
+      if (el.getBoundingClientRect().right > window.innerWidth + 1) out.push(`${id} ${el.tagName}.${el.getAttribute('class')} sticks out`);
+    }
+    return out;
+  });
+  if (bad.length) throw new Error(bad.slice(0, 4).join('; '));
+});
+
 // no-page-errors is handled per page (errors are collected as they happen).
 
 // ---- Task 8: plans ----

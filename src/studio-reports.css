@@ -1,0 +1,97 @@
+/* Studio skin: Reports page and Monthly recap, plus the chart tooltip (appended to <body> by src/charts.js).
+   Every rule is scoped to :root[data-style="studio"] and #view-reports / #view-recap / .chart-tip, so Classic is untouched.
+   Series colours come from the --series-* tokens; text, rules and surfaces from the shared tokens. */
+
+:root[data-style="studio"] #view-recap.layout { gap: 16px; }
+:root[data-style="studio"] #view-reports.layout { gap: 0; } /* spacing comes from the 16px bottom margins below */
+:root[data-style="studio"] #view-reports .toolbar { margin-bottom: 16px; }
+:root[data-style="studio"] #view-recap .toolbar { margin-bottom: 0; }
+:root[data-style="studio"] #view-reports .page-h { font: 600 22px/1.2 var(--font-ui); letter-spacing: -.01em; }
+:root[data-style="studio"] #view-reports .inline-label { font: 500 13px/1 var(--font-ui); color: var(--muted); }
+
+/* Panels */
+:root[data-style="studio"] #view-reports .card,
+:root[data-style="studio"] #view-recap .card {
+  background: var(--card); border: var(--bw) solid var(--rule); border-radius: var(--radius-lg); box-shadow: none; padding: 18px 20px;
+}
+:root[data-style="studio"] #view-reports .card h2,
+:root[data-style="studio"] #view-recap .card h2 {
+  font: 600 12px/1.2 var(--font-ui); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin: 0 0 14px;
+}
+:root[data-style="studio"] #view-reports .report-grid { gap: 16px; margin-bottom: 16px; }
+:root[data-style="studio"] #view-reports .hint, :root[data-style="studio"] #view-recap .hint { font: 400 13px/1.4 var(--font-ui); color: var(--muted); }
+
+/* KPI tiles */
+:root[data-style="studio"] #view-reports #report-kpis { gap: 12px; margin-bottom: 16px; }
+:root[data-style="studio"] #view-reports #report-kpis .kpi,
+:root[data-style="studio"] #view-reports #report-kpis .kpi:nth-child(4n+1) {
+  background: var(--card); color: var(--ink); border: var(--bw) solid var(--rule); border-radius: var(--radius-lg); box-shadow: none; padding: 14px 16px;
+}
+:root[data-style="studio"] #view-reports #report-kpis .kpi-label,
+:root[data-style="studio"] #view-reports #report-kpis .kpi:nth-child(4n+1) .kpi-label {
+  font: 600 11px/1.2 var(--font-ui); letter-spacing: .06em; text-transform: uppercase; color: var(--muted);
+}
+:root[data-style="studio"] #view-reports #report-kpis .kpi-value {
+  font: 600 26px/1.15 var(--font-ui); letter-spacing: -.01em; font-variant-numeric: tabular-nums; margin: 6px 0 4px;
+}
+:root[data-style="studio"] #view-reports #report-kpis .kpi-sub,
+:root[data-style="studio"] #view-reports #report-kpis .kpi:nth-child(4n+1) .kpi-sub { font: 400 12px/1.35 var(--font-ui); color: var(--muted); }
+
+/* Charts: hairline rules, muted axis text, token series colours */
+:root[data-style="studio"] #view-reports .chart-grid { stroke: var(--rule); stroke-width: 1; }
+:root[data-style="studio"] #view-reports .chart-zero { stroke: var(--muted); stroke-width: 1; }
+:root[data-style="studio"] #view-reports .chart-axis { fill: var(--muted); font: 400 11px var(--font-ui); font-variant-numeric: tabular-nums; }
+:root[data-style="studio"] #view-reports .chart-label { fill: var(--ink); font: 500 12px var(--font-ui); }
+:root[data-style="studio"] #view-reports .chart-value { fill: var(--ink); font: 600 12px var(--font-ui); font-variant-numeric: tabular-nums; }
+:root[data-style="studio"] #view-reports .chart-dot { stroke: var(--card); stroke-width: 2; }
+:root[data-style="studio"] #view-reports .chart-cross { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
+:root[data-style="studio"] #view-reports .chart-legend { font: 500 12px/1.3 var(--font-ui); color: var(--muted); gap: 6px 16px; margin-bottom: 10px; }
+:root[data-style="studio"] #view-reports .chart-legend i,
+:root[data-style="studio"] .chart-tip i { width: 10px; height: 10px; border: none; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+:root[data-style="studio"] .chart-tip {
+  background: var(--card); color: var(--ink); border: 1px solid var(--rule); border-radius: var(--radius); box-shadow: 0 6px 20px rgba(0, 0, 0, .12);
+  padding: 8px 10px; font: 400 13px/1.5 var(--font-ui); font-variant-numeric: tabular-nums;
+}
+:root[data-style="studio"] .chart-tip b { font-weight: 600; }
+:root[data-style="studio"] .chart-tip .tip-title { font-weight: 600; }
+:root[data-style="studio"] .chart-tip .tip-total { border-top: 1px solid var(--rule); }
+
+/* Insight lists, forecast, status */
+:root[data-style="studio"] #view-reports .insight-list li, :root[data-style="studio"] #view-recap .insight-list li {
+  border-bottom: 1px solid var(--rule); font-size: 14px; padding: 9px 0; font-variant-numeric: tabular-nums;
+}
+:root[data-style="studio"] #view-reports .insight-list li:last-child, :root[data-style="studio"] #view-recap .insight-list li:last-child { border-bottom: none; }
+:root[data-style="studio"] #view-reports .forecast-lead { font-size: 14px; line-height: 1.5; }
+:root[data-style="studio"] #view-reports .status, :root[data-style="studio"] #view-recap .status {
+  font: 600 11px/1.4 var(--font-ui); letter-spacing: .02em; text-transform: none; transform: none; border-radius: 999px; padding: 2px 9px; border: 1px solid var(--rule);
+}
+
+/* Spending by envelope table */
+:root[data-style="studio"] #view-reports table { font-variant-numeric: tabular-nums; }
+:root[data-style="studio"] #view-reports thead th {
+  font: 600 11px/1.2 var(--font-ui); letter-spacing: .05em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--rule); padding: 10px 10px;
+}
+:root[data-style="studio"] #view-reports .report-table td { font: 400 14px/1.3 var(--font-ui); border-bottom: 1px solid var(--rule); padding: 9px 10px; }
+:root[data-style="studio"] #view-reports .report-table tbody tr:last-child td { border-bottom: none; }
+:root[data-style="studio"] #view-reports .report-table tfoot td { border-top: 1px solid var(--ink); font-weight: 600; }
+:root[data-style="studio"] #view-reports .report-table td.neg { color: var(--bad); }
+:root[data-style="studio"] #view-reports .report-table .env-name { font: 500 14px/1.3 var(--font-ui); }
+
+/* Monthly recap: calm white panels instead of coloured poster blocks */
+:root[data-style="studio"] #view-recap .recap { gap: 16px; }
+:root[data-style="studio"] #view-recap .recap .hero-card { background: var(--card); background-image: none; color: var(--ink); }
+:root[data-style="studio"] #view-recap .recap .hero-card h2 { color: var(--muted); }
+:root[data-style="studio"] #view-recap .recap-yellow, :root[data-style="studio"] #view-recap .recap-mint, :root[data-style="studio"] #view-recap .recap-lilac {
+  background: var(--card); color: var(--ink);
+}
+:root[data-style="studio"] #view-recap .recap-title { font: 600 40px/1.1 var(--font-ui); letter-spacing: -.02em; text-shadow: none; margin: 2px 0 8px; }
+:root[data-style="studio"] #view-recap .recap-big { font: 600 30px/1.1 var(--font-ui); letter-spacing: -.01em; font-variant-numeric: tabular-nums; margin: 4px 0; }
+:root[data-style="studio"] #view-recap .recap-over li { align-items: baseline; }
+:root[data-style="studio"] #view-recap .chip.neg {
+  transform: none; box-shadow: none; background: var(--card); color: var(--bad); border: 1px solid var(--bad); border-radius: 999px; font: 600 12px/1.5 var(--font-ui); padding: 1px 9px;
+}
+:root[data-style="studio"] #view-recap .hint-box { border: 1px dashed var(--rule); border-radius: var(--radius); }
+@media (max-width: 899px) {
+  :root[data-style="studio"] #view-recap .recap-title { font-size: 30px; }
+  :root[data-style="studio"] #view-reports #report-kpis .kpi-value { font-size: 22px; }
+}
