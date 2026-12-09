@@ -1,0 +1,279 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { execFile } = require('node:child_process');
+const store = require('../server/secure-store.js');
+
+const CLI = path.join(__dirname, '..', 'server', 'cli.js');
+
+// Runs `envelo ...` as a separate process (asynchronously, so a fake server
+// in this process can answer it).
+function run(args, env) {
+  return new Promise((resolve) => {
+    execFile(process.execPath, [CLI, ...args], { env: { ...process.env, ENVELO_TEST_NO_SYSTEMCTL: '1', ...env } }, (err, stdout, stderr) => {
+      resolve({ code: err ? err.code : 0, stdout, stderr });
+    });
+  });
+}
+
+// A data folder like the server leaves it: encrypted db.json, the
+// .encrypted marker, a receipt, and the key in a separate folder.
+function makeInstall(budgetName = 'Home') {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-cli-'));
+  const dataDir = path.join(root, 'data');
+  const etc = path.join(root, 'etc');
+  fs.mkdirSync(path.join(dataDir, 'receipts', 'u1'), { recursive: true, mode: 0o700 });
+  fs.mkdirSync(etc, { mode: 0o700 });
+  const keyFile = path.join(etc, 'secret.key');
+  const key = crypto.randomBytes(32);
+  fs.writeFileSync(keyFile, `${key.toString('base64')}\n`, { mode: 0o640 });
+  const db = { users: { u1: { email: 'a@example.com' } }, budgets: { u1: { name: budgetName } }, sessions: {} };
+  fs.writeFileSync(path.join(dataDir, 'db.json'), store.encrypt(key, Buffer.from(JSON.stringify(db)), 'envelo:db'), { mode: 0o600 });
+  fs.writeFileSync(path.join(dataDir, '.encrypted'), '', { mode: 0o600 });
+  fs.writeFileSync(path.join(dataDir, 'receipts', 'u1', 'r1.bin'), store.encrypt(key, Buffer.from('receipt'), 'receipt'), { mode: 0o600 });
+  fs.writeFileSync(path.join(dataDir, 'admin.token'), 'ab'.repeat(24), { mode: 0o600 });
+  const out = path.join(root, 'out');
+  fs.mkdirSync(out);
+  return { root, dataDir, etc, keyFile, key, out, env: { DATA_DIR: dataDir, KEY_FILE: keyFile } };
+}
+
+function readDb(dataDir, keyFile) {
+  const key = store.loadKey(keyFile);
+  return JSON.parse(store.decrypt(key, fs.readFileSync(path.join(dataDir, 'db.json')), { context: 'envelo:db', allowPlain: false }));
+}
+
+test('backup writes a private tarball with the data, receipts and key', async () => {
+  const s = makeInstall();
+  const r = await run(['backup', s.out], s.env);
+  assert.equal(r.code, 0, r.stderr);
+  const files = fs.readdirSync(s.out);
+  assert.equal(files.length, 1);
+  assert.match(files[0], /^envelo-backup-\d{8}-\d{6}\.tar\.gz$/);
+  const file = path.join(s.out, files[0]);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.match(r.stdout, new RegExp(files[0]));
+  assert.match(r.stdout, /keep it somewhere safe/);
+  const { execFileSync } = require('node:child_process');
+  const list = execFileSync('tar', ['-tzf', file], { encoding: 'utf8' }).split('\n').filter(Boolean).map((e) => e.replace(/\/$/, ''));
+  for (const want of ['db.json', '.encrypted', 'receipts', 'receipts/u1/r1.bin', 'secret.key']) assert.ok(list.includes(want), `${want} in ${list}`);
+  assert.ok(!list.includes('admin.token'));
+});
+
+test('backup fails clearly without a database or key', async () => {
+  const s = makeInstall();
+  fs.rmSync(s.keyFile);
+  let r = await run(['backup', s.out], s.env);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /No encryption key/);
+  fs.rmSync(path.join(s.dataDir, 'db.json'));
+  r = await run(['backup', s.out], s.env);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /db\.json does not exist/);
+  assert.deepEqual(fs.readdirSync(s.out), []);
+});
+
+test('backup, wipe, restore brings back the data and key and keeps the old ones aside', async () => {
+  const s = makeInstall('Original');
+  const b = await run(['backup', s.out], s.env);
+  assert.equal(b.code, 0, b.stderr);
+  const file = path.join(s.out, fs.readdirSync(s.out)[0]);
+
+  // Lose everything: new key, new empty data folder with other data.
+  fs.rmSync(s.dataDir, { recursive: true });
+  fs.mkdirSync(s.dataDir, { mode: 0o700 });
+  fs.writeFileSync(path.join(s.dataDir, 'db.json'), 'something else');
+  const newKey = crypto.randomBytes(32).toString('base64');
+  fs.writeFileSync(s.keyFile, `${newKey}\n`, { mode: 0o640 });
+
+  const r = await run(['restore', file], s.env);
+  assert.equal(r.code, 0, r.stderr + r.stdout);
+  assert.match(r.stdout, /decrypts with its key/);
+  assert.equal(readDb(s.dataDir, s.keyFile).budgets.u1.name, 'Original');
+  assert.equal(fs.readFileSync(path.join(s.dataDir, 'receipts', 'u1', 'r1.bin')).length > 0, true);
+  assert.equal(fs.statSync(s.dataDir).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(path.join(s.dataDir, 'receipts', 'u1')).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(path.join(s.dataDir, 'db.json')).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(s.keyFile).mode & 0o777, 0o640);
+  assert.equal(fs.readFileSync(s.keyFile, 'utf8').trim(), s.key.toString('base64'));
+
+  // Nothing was deleted: the replaced data and key are kept.
+  const aside = fs.readdirSync(s.root).filter((n) => n.startsWith('data.before-restore-'));
+  assert.equal(aside.length, 1);
+  assert.equal(fs.readFileSync(path.join(s.root, aside[0], 'db.json'), 'utf8'), 'something else');
+  const oldKeys = fs.readdirSync(s.etc).filter((n) => n.startsWith('secret.key.before-restore-'));
+  assert.equal(oldKeys.length, 1);
+  assert.equal(fs.readFileSync(path.join(s.etc, oldKeys[0]), 'utf8').trim(), newKey);
+  assert.deepEqual(fs.readdirSync(s.root).filter((n) => n.includes('restoring')), []);
+});
+
+test('restore into a missing data folder with the same key leaves the key alone', async () => {
+  const s = makeInstall('Same');
+  await run(['backup', s.out], s.env);
+  const file = path.join(s.out, fs.readdirSync(s.out)[0]);
+  fs.rmSync(s.dataDir, { recursive: true });
+  const r = await run(['restore', file], s.env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(readDb(s.dataDir, s.keyFile).budgets.u1.name, 'Same');
+  assert.deepEqual(fs.readdirSync(s.etc), ['secret.key']);
+});
+
+test('restore refuses a backup whose database does not decrypt with its key', async () => {
+  const s = makeInstall('Keep me');
+  // A tarball with a db.json and an unrelated key.
+  const bad = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-bad-'));
+  fs.copyFileSync(path.join(s.dataDir, 'db.json'), path.join(bad, 'db.json'));
+  fs.writeFileSync(path.join(bad, '.encrypted'), '');
+  fs.writeFileSync(path.join(bad, 'secret.key'), crypto.randomBytes(32).toString('base64'));
+  const file = path.join(s.out, 'bad.tar.gz');
+  require('node:child_process').execFileSync('tar', ['-czf', file, '-C', bad, 'db.json', '.encrypted', 'secret.key']);
+  const r = await run(['restore', file], s.env);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /does not decrypt with the key in the backup/);
+  assert.equal(readDb(s.dataDir, s.keyFile).budgets.u1.name, 'Keep me');
+  assert.deepEqual(fs.readdirSync(s.root).sort(), ['data', 'etc', 'out']);
+});
+
+test('restore refuses a truncated backup and unexpected files', async () => {
+  const s = makeInstall();
+  await run(['backup', s.out], s.env);
+  const file = path.join(s.out, fs.readdirSync(s.out)[0]);
+  const truncated = path.join(s.out, 'truncated.tar.gz');
+  const buf = fs.readFileSync(file);
+  fs.writeFileSync(truncated, buf.subarray(0, Math.floor(buf.length / 2)));
+  let r = await run(['restore', truncated], s.env);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /truncated or damaged/);
+
+  const odd = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-odd-'));
+  fs.writeFileSync(path.join(odd, 'db.json'), '{}');
+  fs.writeFileSync(path.join(odd, 'notes.txt'), 'x');
+  const oddFile = path.join(s.out, 'odd.tar.gz');
+  require('node:child_process').execFileSync('tar', ['-czf', oddFile, '-C', odd, 'db.json', 'notes.txt']);
+  r = await run(['restore', oddFile], s.env);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /unexpected file/);
+
+  r = await run(['restore', path.join(s.out, 'missing.tar.gz')], s.env);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /does not exist/);
+  assert.deepEqual(fs.readdirSync(s.root).sort(), ['data', 'etc', 'out']);
+});
+
+test('unlock calls the admin API with the token', async () => {
+  const s = makeInstall();
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      seen.push({ url: req.url, token: req.headers['x-admin-token'], body: JSON.parse(body) });
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ email: 'a@example.com' }));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const r = await run(['unlock', 'a@example.com'], { ...s.env, PORT: String(server.address().port) });
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /a@example\.com can sign in again/);
+    assert.deepEqual(seen, [{ url: '/api/admin/unlock', token: 'ab'.repeat(24), body: { email: 'a@example.com' } }]);
+    const missing = await run(['unlock'], s.env);
+    assert.notEqual(missing.code, 0);
+    assert.match(missing.stderr, /Usage: envelo unlock <email>/);
+  } finally {
+    server.close();
+  }
+});
+
+// ---- fix round 1 ---------------------------------------------------------
+
+// Lines `chown <file> <uid>:<gid>` that the CLI would have run.
+function chownLog(file) {
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+}
+
+async function backupOf(s) {
+  const b = await run(['backup', s.out], s.env);
+  assert.equal(b.code, 0, b.stderr);
+  return path.join(s.out, fs.readdirSync(s.out)[0]);
+}
+
+test('restore with no live key installs it 0640 root:envelo in a new 0750 folder', async () => {
+  const s = makeInstall('No key');
+  const file = await backupOf(s);
+  fs.rmSync(s.etc, { recursive: true });
+  const log = path.join(s.root, 'chown.log');
+  const r = await run(['restore', file], { ...s.env, ENVELO_TEST_ENVELO_IDS: '1234:2345', ENVELO_TEST_LOG: log });
+  assert.equal(r.code, 0, r.stderr);
+  assert.doesNotMatch(r.stdout, /old key/);
+  assert.deepEqual(fs.readdirSync(s.etc), ['secret.key']);
+  assert.equal(fs.statSync(s.keyFile).mode & 0o777, 0o640);
+  assert.equal(fs.statSync(s.etc).mode & 0o777, 0o750);
+  assert.equal(fs.readFileSync(s.keyFile, 'utf8').trim(), s.key.toString('base64'));
+  const lines = chownLog(log);
+  assert.ok(lines.includes(`chown ${s.etc} 0:2345`), lines.join('\n'));
+  assert.ok(lines.some((l) => l.startsWith(`chown ${s.keyFile}`) && l.endsWith(' 0:2345')), lines.join('\n'));
+});
+
+test('restore installs a different key as root:envelo 0640 whatever the old key mode was', async () => {
+  const s = makeInstall();
+  const file = await backupOf(s);
+  fs.writeFileSync(s.keyFile, `${crypto.randomBytes(32).toString('base64')}\n`);
+  fs.chmodSync(s.keyFile, 0o600);
+  const log = path.join(s.root, 'chown.log');
+  const r = await run(['restore', file], { ...s.env, ENVELO_TEST_ENVELO_IDS: '1234:2345', ENVELO_TEST_LOG: log });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /old key is kept/);
+  assert.equal(fs.statSync(s.keyFile).mode & 0o777, 0o640);
+  assert.ok(chownLog(log).some((l) => l.startsWith(`chown ${s.keyFile}`) && l.endsWith(' 0:2345')));
+});
+
+test('restored data belongs to the envelo user, not the old folder owner', async () => {
+  const s = makeInstall();
+  const file = await backupOf(s);
+  const log = path.join(s.root, 'chown.log');
+  const r = await run(['restore', file], { ...s.env, ENVELO_TEST_ENVELO_IDS: '1234:2345', ENVELO_TEST_LOG: log });
+  assert.equal(r.code, 0, r.stderr);
+  const dataLines = chownLog(log).filter((l) => l.includes(`${s.dataDir}.restoring-`));
+  assert.ok(dataLines.length >= 3, dataLines.join('\n'));
+  for (const l of dataLines) assert.ok(l.endsWith(' 1234:2345'), l);
+});
+
+test('restore says where the old data is before starting, and fails if Envelo never gets healthy', async () => {
+  const s = makeInstall();
+  const file = await backupOf(s);
+  // Nothing listens on this port.
+  const probe = http.createServer();
+  await new Promise((r) => probe.listen(0, '127.0.0.1', r));
+  const port = probe.address().port;
+  await new Promise((r) => probe.close(r));
+  const r = await run(['restore', file], { ...s.env, PORT: String(port), ENVELO_TEST_HEALTH_SECONDS: '1' });
+  assert.notEqual(r.code, 0);
+  assert.ok(r.stdout.includes('kept in') && r.stdout.indexOf('kept in') < r.stdout.indexOf('Starting Envelo'), r.stdout);
+  assert.match(r.stderr, /did not report healthy/);
+  // The data was restored all the same.
+  assert.equal(readDb(s.dataDir, s.keyFile).budgets.u1.name, 'Home');
+});
+
+test('backup keeps the archive when tar only warns that a file changed', async () => {
+  const s = makeInstall();
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-tar-'));
+  const fake = path.join(bin, 'tar');
+  fs.writeFileSync(fake, '#!/bin/sh\ntar "$@" || exit $?\necho "tar: receipts/u1: file changed as we read it" >&2\nexit 1\n', { mode: 0o755 });
+  const r = await run(['backup', s.out], { ...s.env, ENVELO_TEST_TAR: fake });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stderr, /changed while it was being read/);
+  const files = fs.readdirSync(s.out);
+  assert.equal(files.length, 1);
+  assert.equal(fs.statSync(path.join(s.out, files[0])).mode & 0o777, 0o600);
+  // A real failure (exit 2) still removes it.
+  fs.writeFileSync(fake, '#!/bin/sh\necho "tar: boom" >&2\nexit 2\n', { mode: 0o755 });
+  fs.rmSync(path.join(s.out, files[0]));
+  const bad = await run(['backup', s.out], { ...s.env, ENVELO_TEST_TAR: fake });
+  assert.notEqual(bad.code, 0);
+  assert.deepEqual(fs.readdirSync(s.out), []);
+});

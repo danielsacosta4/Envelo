@@ -114,7 +114,7 @@ Environment variables:
 | `DATA_DIR`       | `./data`       | Where accounts and budgets are stored                |
 | `SECURE_COOKIES` | unset          | Set to `1` to always add `Secure` to the session cookie |
 | `TRUST_PROXY`    | unset (`1` in the installers) | Behind a reverse proxy: take client addresses and HTTPS from `X-Forwarded-For` / `X-Forwarded-Proto` (secure cookies and HSTS then follow automatically). `1` trusts these headers from any connection; a comma-separated list of the proxy's addresses (`TRUST_PROXY=10.0.0.5`, e.g. the Nginx Proxy Manager container) trusts them only from those, which is safer. Anything else (`yes`, a range like `10.0.0.0/8`) stops the server with an error. Leave unset when browsers reach Envelo directly |
-| `PUBLIC_ORIGIN`  | unset          | The address people open Envelo at (`https://envelo.example.com`). Set it when the proxy rewrites `Host` and older browsers (Safari) get "This request did not come from Envelo" |
+| `PUBLIC_ORIGIN`  | unset          | The address people open Envelo at, like `https://budget.example.com` (no path), for when a proxy rewrites `Host` and older browsers (Safari) get "This request did not come from Envelo". In a container install, set it in `/etc/envelo/envelo.env`; `update` keeps it |
 | `REGISTRATION`   | `invite`       | Who may create an account after the first one: `open`, `invite` or `closed` |
 | `RECEIPT_QUOTA_MB` | `200`        | Space for photos and PDFs per person                 |
 | `KEY_FILE`       | `DATA_DIR/secret.key` | Encryption key for the data (the installers use `/etc/envelo/secret.key`) |
@@ -132,9 +132,42 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/danielsacosta4/Envelo/ma
 ```
 
 Both install Node.js, SQLite and the Envelo service, and add two commands:
-`update` (get the latest version; your data is backed up first) and `envelo`
-(admin: `envelo users`, `envelo reset-password <email>`,
-`envelo reset-2fa <email>`, `envelo delete-user <email>`).
+`update` and `envelo`.
+
+`update` gets the latest version of the branch in `REF`. It copies the
+database to `/var/lib/envelo/backups/` first and keeps the running version in
+`/opt/envelo.prev`; if the new version does not answer `/api/health` within
+30 seconds, it puts the previous version back and says the update was rolled
+back. Settings in `/etc/envelo/envelo.env` are kept: `update` only changes the
+keys it manages and leaves every other line alone. The data folder is always
+`/var/lib/envelo`.
+
+`envelo` runs admin commands on the server (as root):
+
+| Command | What it does |
+| --- | --- |
+| `envelo users` | list accounts |
+| `envelo invite <email>` | let someone create an account |
+| `envelo registration [open\|invite\|closed]` | show or set who may sign up |
+| `envelo reset-password <email>` | give someone a temporary password |
+| `envelo reset-2fa <email>` | turn off two-step sign-in for someone who lost their phone |
+| `envelo unlock <email>` | let someone sign in again after too many failed attempts |
+| `envelo delete-user <email>` | delete an account and its data |
+| `envelo backup [folder]` | save the database, receipts and encryption key to `envelo-backup-YYYYMMDD-HHMMSS.tar.gz` (default folder `/root`) |
+| `envelo restore <file>` | put such a backup back |
+
+`envelo backup` holds the encryption key, so it can be read by anyone who has
+it: copy it off the container to somewhere safe. `envelo restore` first checks
+that the backup is complete and that its database decrypts with its key, and
+changes nothing if not. Then it stops Envelo, moves the current data folder to
+`/var/lib/envelo.before-restore-<time>` (nothing is deleted), copies the backup
+in with the right owner, installs the backup's key if it is a different one
+(the old key is kept as `/etc/envelo/secret.key.before-restore-<time>`), and
+starts Envelo again.
+
+The installers never make a new encryption key when data already exists: if
+`/etc/envelo/secret.key` is lost, restore it from a backup
+(`envelo restore <file>`).
 
 To try an unreleased branch in a separate test container, set `REF`:
 
@@ -162,7 +195,8 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
 - The server keeps a daily copy in `DATA_DIR/backups/`, for the last 14 days.
   Each day's copy is taken just before that day's first change, so it holds
   the data as it was before anything changed that day. To restore one, stop
-  the service and copy it over `db.json`.
+  the service and copy it over `db.json`. For a full
+  backup to keep elsewhere (database, receipts and key), use `envelo backup`.
 - If `db.json` is missing but `DATA_DIR/.encrypted` or backups exist, the
   server refuses to start instead of starting empty. Likewise, if the key file
   is missing while encrypted data exists, it refuses to start and does not

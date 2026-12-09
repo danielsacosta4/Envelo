@@ -9,14 +9,22 @@
 //   envelo delete-user <email>       delete an account and its data
 //   envelo invite <email>            let someone create an account
 //   envelo registration [open|invite|closed]   who may create an account
+//   envelo unlock <email>            clear the sign-in limits on an account
+//   envelo backup [folder]           a .tar.gz of the data, receipts and key
+//   envelo restore <file>            put such a backup back (stops the service)
 //
-// They talk to the running server on this machine, proving themselves with
-// the token the server writes to DATA_DIR/admin.token.
+// The account commands talk to the running server on this machine, proving
+// themselves with the token the server writes to DATA_DIR/admin.token.
+// backup and restore work on the files directly.
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const store = require('./secure-store.js');
 
 const DATA_DIR = process.env.DATA_DIR || '/var/lib/envelo';
+const KEY_FILE = process.env.KEY_FILE || '/etc/envelo/secret.key';
 const PORT = Number(process.env.PORT || 3000);
 
 function usage() {
@@ -29,6 +37,12 @@ function usage() {
   envelo invite <email>            let someone create an account
   envelo registration [mode]       show or set who may sign up:
                                    open, invite (default) or closed
+  envelo unlock <email>            let someone sign in again after too many
+                                   failed attempts
+  envelo backup [folder]           save the data, receipts and encryption key
+                                   to a .tar.gz (default folder: /root)
+  envelo restore <file>            replace the data with such a backup
+                                   (stops Envelo, keeps the current data aside)
 `);
 }
 
@@ -68,7 +82,7 @@ async function call(command, body = {}) {
 async function main() {
   const [command, email] = process.argv.slice(2);
   if (!command || command === 'help' || command === '--help') return usage();
-  const needEmail = ['reset-password', 'reset-2fa', 'delete-user', 'invite'];
+  const needEmail = ['reset-password', 'reset-2fa', 'delete-user', 'invite', 'unlock'];
   if (needEmail.includes(command) && !email) throw new Error(`Usage: envelo ${command} <email>`);
   if (command === 'users') {
     const { users, invites = [], registration } = await call('users');
@@ -94,6 +108,16 @@ async function main() {
   } else if (command === 'reset-2fa') {
     const r = await call('reset-2fa', { email });
     console.log(`Two-step sign-in is off for ${r.email}. They can turn it on again in Settings.`);
+  } else if (command === 'unlock') {
+    const r = await call('unlock', { email });
+    console.log(`${r.email} can sign in again (the failed attempts were cleared).`);
+  } else if (command === 'backup') {
+    const file = backup(email || '/root');
+    console.log(`Backup written to ${file}`);
+    console.log('It holds the encryption key: keep it somewhere safe, away from this container.');
+  } else if (command === 'restore') {
+    if (!email) throw new Error('Usage: envelo restore <backup file>');
+    await restore(email);
   } else if (command === 'delete-user') {
     const r = await call('delete-user', { email });
     console.log(`Deleted ${r.email} and all their data.`);
@@ -103,7 +127,312 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err.message);
-  process.exitCode = 1;
-});
+// ---- backup and restore ------------------------------------------------
+
+// A backup holds db.json, .encrypted, receipts/ and the key (under this
+// name). `backups/` only holds older copies of db.json, and `admin.token` is
+// made fresh at each start.
+const BACKUP_KEY = 'secret.key';
+const BACKUP_PARTS = ['db.json', '.encrypted', 'receipts'];
+
+function stamp(date = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}${p(date.getSeconds())}`;
+}
+
+function tar(args) {
+  const bin = (testMode() && process.env.ENVELO_TEST_TAR) || 'tar';
+  const r = spawnSync(bin, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (r.error) throw new Error(`Cannot run tar: ${r.error.message}`);
+  return r;
+}
+
+// The key the service uses: KEY_FILE, or one an older setup kept next to the data.
+function currentKeyFile() {
+  if (fs.existsSync(KEY_FILE)) return KEY_FILE;
+  const local = path.join(DATA_DIR, 'secret.key');
+  if (fs.existsSync(local)) return local;
+  return null;
+}
+
+function explain(err, what) {
+  if (err && (err.code === 'EACCES' || err.code === 'EPERM')) return `No permission to read ${what}. Run this as root.`;
+  if (err && err.code === 'ENOENT') return `${what} does not exist.`;
+  return `Cannot read ${what}: ${err.message}`;
+}
+
+function backup(dir) {
+  const dataDir = path.resolve(DATA_DIR);
+  const db = path.join(dataDir, 'db.json');
+  try { fs.accessSync(db, fs.constants.R_OK); } catch (err) { throw new Error(explain(err, db)); }
+  const keyFile = currentKeyFile();
+  if (!keyFile) throw new Error(`No encryption key found (${KEY_FILE}). A backup without it could not be read.`);
+  let key;
+  try { key = fs.readFileSync(keyFile); } catch (err) { throw new Error(explain(err, keyFile)); }
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error(`${dir} is not a folder.`);
+
+  const out = path.join(path.resolve(dir), `envelo-backup-${stamp()}.tar.gz`);
+  // The key goes into the archive under a fixed name, from a private folder.
+  const keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-key-'));
+  try {
+    fs.writeFileSync(path.join(keyDir, BACKUP_KEY), key, { mode: 0o600 });
+    // Created private before tar writes into it.
+    fs.closeSync(fs.openSync(out, 'wx', 0o600));
+    const parts = BACKUP_PARTS.filter((p) => fs.existsSync(path.join(dataDir, p)));
+    const r = tar(['-czf', out, '-C', dataDir, ...parts, '-C', keyDir, BACKUP_KEY]);
+    if (r.status === 1) {
+      // GNU tar: some file changed while it was read (Envelo was saving).
+      // db.json is replaced in one rename, so the copy in the archive is whole.
+      console.error(`Warning: a file changed while it was being read; the backup was kept.\n${(r.stderr || '').trim()}`);
+    } else if (r.status !== 0) {
+      fs.rmSync(out, { force: true });
+      throw new Error(`tar could not write the backup: ${(r.stderr || '').trim()}`);
+    }
+    fs.chmodSync(out, 0o600);
+  } finally {
+    fs.rmSync(keyDir, { recursive: true, force: true });
+  }
+  return out;
+}
+
+// Steps that change the system go through these two, so tests can run
+// without systemd or root: with ENVELO_TEST_NO_SYSTEMCTL=1 they do nothing
+// (chown only notes what it would do in ENVELO_TEST_LOG, if set).
+const testMode = () => process.env.ENVELO_TEST_NO_SYSTEMCTL === '1';
+function systemctl(action) {
+  if (testMode()) return;
+  const r = spawnSync('systemctl', [action, 'envelo'], { stdio: 'inherit' });
+  if (r.error || r.status !== 0) throw new Error(`systemctl ${action} envelo failed.`);
+}
+function chown(file, uid, gid) {
+  if (testMode()) {
+    if (process.env.ENVELO_TEST_LOG) fs.appendFileSync(process.env.ENVELO_TEST_LOG, `chown ${file} ${uid}:${gid}\n`);
+    return;
+  }
+  fs.lchownSync(file, uid, gid);
+}
+
+// The envelo service user's { uid, gid }, or null when there is none.
+function serviceUser() {
+  if (testMode() && process.env.ENVELO_TEST_ENVELO_IDS) {
+    const [uid, gid] = process.env.ENVELO_TEST_ENVELO_IDS.split(':').map(Number);
+    return { uid, gid };
+  }
+  const id = (flag) => {
+    const r = spawnSync('id', [flag, 'envelo'], { encoding: 'utf8' });
+    return r.status === 0 ? Number(r.stdout.trim()) : null;
+  };
+  const uid = id('-u');
+  const gid = id('-g');
+  return uid !== null && gid !== null ? { uid, gid } : null;
+}
+
+// Reads a key file. Unlike secure-store's loadKey it never creates one.
+function readKeyFile(file) {
+  const key = Buffer.from(fs.readFileSync(file, 'utf8').trim(), 'base64');
+  if (key.length !== 32) throw new Error(`${file} is not a 32-byte base64 key.`);
+  return key;
+}
+
+// Checks an extracted backup: only the expected plain files and folders, a
+// key, and a database that decrypts with that key. Returns the key.
+function checkExtracted(dir) {
+  const walk = (rel) => {
+    const st = fs.lstatSync(path.join(dir, rel));
+    if (st.isDirectory()) {
+      for (const name of fs.readdirSync(path.join(dir, rel))) walk(path.join(rel, name));
+    } else if (!st.isFile()) {
+      throw new Error(`The backup holds ${rel}, which is not a plain file. Refusing to restore it.`);
+    }
+  };
+  for (const name of fs.readdirSync(dir)) {
+    if (![...BACKUP_PARTS, BACKUP_KEY].includes(name)) {
+      throw new Error(`The backup holds an unexpected file (${name}). Is it an Envelo backup?`);
+    }
+    walk(name);
+  }
+  const keyPath = path.join(dir, BACKUP_KEY);
+  const dbPath = path.join(dir, 'db.json');
+  if (!fs.existsSync(dbPath)) throw new Error('The backup has no db.json. Is it an Envelo backup?');
+  if (!fs.existsSync(keyPath)) throw new Error('The backup has no encryption key (secret.key).');
+  let key;
+  try {
+    key = readKeyFile(keyPath);
+  } catch (err) {
+    throw new Error(`The key in the backup is damaged: ${err.message}`);
+  }
+  const buf = fs.readFileSync(dbPath);
+  const marked = fs.existsSync(path.join(dir, '.encrypted'));
+  let text;
+  try {
+    text = store.decrypt(key, buf, { context: 'envelo:db', allowPlain: !marked }).toString('utf8');
+  } catch (err) {
+    if (/not encrypted/.test(err.message)) {
+      if (buf.length < 32) throw new Error('The database in the backup is truncated (the file is too short).');
+      throw new Error('The database in the backup is not encrypted, although that Envelo had saved encrypted data. Refusing to restore it.');
+    }
+    throw new Error('The database in the backup does not decrypt with the key in the backup (wrong key, or the file is damaged or truncated). Nothing was changed.');
+  }
+  try {
+    const db = JSON.parse(text);
+    if (!db || typeof db !== 'object' || !db.users) throw new Error('no users');
+  } catch {
+    throw new Error('The database in the backup decrypts but is not a valid Envelo database (truncated or damaged). Nothing was changed.');
+  }
+  return key;
+}
+
+// Copies the extracted backup into the new data folder with the given owner
+// and private modes (0700 folders, 0600 files).
+function copyInto(src, dest, uid, gid) {
+  if (fs.lstatSync(src).isDirectory()) {
+    fs.mkdirSync(dest, { mode: 0o700 });
+    fs.chmodSync(dest, 0o700);
+    chown(dest, uid, gid);
+    for (const name of fs.readdirSync(src)) copyInto(path.join(src, name), path.join(dest, name), uid, gid);
+  } else {
+    fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(dest, 0o600);
+    chown(dest, uid, gid);
+  }
+}
+
+// Owner for the restored data: the envelo user (the service runs as it),
+// else the old data folder's owner, else whoever runs this.
+function dataOwner(dataDir) {
+  const user = serviceUser();
+  if (user) return user;
+  try {
+    const st = fs.statSync(dataDir);
+    return { uid: st.uid, gid: st.gid };
+  } catch { /* no data folder */ }
+  return { uid: process.getuid(), gid: process.getgid() };
+}
+
+async function waitHealthy(seconds) {
+  for (let i = 0; i < seconds; i++) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${PORT}/api/health`);
+      if (res.ok) return true;
+    } catch { /* not up yet */ }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return false;
+}
+
+async function restore(file) {
+  const dataDir = path.resolve(DATA_DIR);
+  const keyFile = path.resolve(KEY_FILE);
+  try { fs.accessSync(file, fs.constants.R_OK); } catch (err) { throw new Error(explain(err, file)); }
+  if (!testMode() && process.getuid && process.getuid() !== 0) throw new Error('Run envelo restore as root.');
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-restore-'));
+  let staged = null;
+  try {
+    const list = tar(['-tzf', file]);
+    if (list.status !== 0) throw new Error(`${file} is not a readable .tar.gz (truncated or damaged). Nothing was changed.\n${(list.stderr || '').trim()}`);
+    for (const entry of list.stdout.split('\n').filter(Boolean)) {
+      const clean = entry.replace(/^\.\//, '');
+      if (path.isAbsolute(clean) || clean.split('/').includes('..')) throw new Error(`The backup holds an unsafe path (${entry}). Refusing to restore it.`);
+    }
+    const x = tar(['-xzf', file, '-C', tmp, '--no-same-owner', '--no-same-permissions']);
+    if (x.status !== 0) throw new Error(`Cannot extract ${file} (truncated or damaged). Nothing was changed.\n${(x.stderr || '').trim()}`);
+    const key = checkExtracted(tmp);
+    console.log('The backup is complete and decrypts with its key.');
+
+    const when = stamp();
+    const { uid, gid } = dataOwner(dataDir);
+    // The new data folder is built next to the old one first, so the swap
+    // below is two renames.
+    staged = `${dataDir}.restoring-${when}`;
+    fs.mkdirSync(staged, { mode: 0o700 });
+    fs.chmodSync(staged, 0o700);
+    chown(staged, uid, gid);
+    for (const name of fs.readdirSync(tmp)) {
+      if (name !== BACKUP_KEY) copyInto(path.join(tmp, name), path.join(staged, name), uid, gid);
+    }
+
+    console.log('Stopping Envelo...');
+    systemctl('stop');
+    const aside = `${dataDir}.before-restore-${when}`;
+    let movedAside = false;
+    let keyAside = null;
+    try {
+      if (fs.existsSync(dataDir)) {
+        fs.renameSync(dataDir, aside);
+        movedAside = true;
+      }
+      fs.renameSync(staged, dataDir);
+      staged = null;
+
+      // Install the key from the backup unless it is the one already in use.
+      // The live key file is only read, never created here; an existing one
+      // that differs is kept next to it. The service (group envelo) reads it.
+      const keyExists = fs.existsSync(keyFile);
+      let current = null;
+      if (keyExists) {
+        try { current = readKeyFile(keyFile); } catch { /* damaged: replaced below */ }
+      }
+      if (!current || !current.equals(key)) {
+        const keyGid = (serviceUser() || { gid }).gid;
+        if (keyExists) {
+          keyAside = `${keyFile}.before-restore-${when}`;
+          fs.renameSync(keyFile, keyAside);
+        }
+        const keyDir = path.dirname(keyFile);
+        if (!fs.existsSync(keyDir)) {
+          fs.mkdirSync(keyDir, { recursive: true, mode: 0o750 });
+          fs.chmodSync(keyDir, 0o750);
+          chown(keyDir, 0, keyGid);
+        }
+        const tmpKey = `${keyFile}.new`;
+        fs.rmSync(tmpKey, { force: true });
+        fs.writeFileSync(tmpKey, fs.readFileSync(path.join(tmp, BACKUP_KEY)), { mode: 0o600, flag: 'wx' });
+        chown(tmpKey, 0, keyGid);
+        fs.chmodSync(tmpKey, 0o640);
+        fs.renameSync(tmpKey, keyFile);
+        console.log(`Installed the key from the backup in ${keyFile}${keyAside ? ` (the old key is kept as ${keyAside})` : ''}.`);
+      }
+    } catch (err) {
+      // Put the old data and key back, and start Envelo again.
+      let undone = true;
+      try {
+        if (movedAside) {
+          if (fs.existsSync(dataDir)) fs.renameSync(dataDir, `${dataDir}.failed-restore-${when}`);
+          fs.renameSync(aside, dataDir);
+        }
+        if (keyAside) fs.renameSync(keyAside, keyFile);
+      } catch (undoErr) {
+        undone = false;
+        console.error(`Could not put the previous data back: ${undoErr.message}`);
+        if (movedAside) console.error(`The previous data is in ${aside}${keyAside ? ` and the previous key in ${keyAside}` : ''}.`);
+      }
+      try { systemctl('start'); } catch { /* reported by systemctl */ }
+      if (!undone) throw new Error(`Restore failed and the previous data could NOT be put back automatically. ${err.message}`);
+      throw new Error(`Restore failed; the previous data was put back. ${err.message}`);
+    }
+    if (movedAside) console.log(`The data from before the restore is kept in ${aside}.`);
+    console.log('Starting Envelo...');
+    systemctl('start');
+    const healthSeconds = testMode() ? Number(process.env.ENVELO_TEST_HEALTH_SECONDS || 0) : 30;
+    if (!healthSeconds) {
+      console.log('Restored.');
+    } else if (await waitHealthy(healthSeconds)) {
+      console.log('Envelo is running with the restored data.');
+    } else {
+      throw new Error(`The data was restored, but Envelo did not report healthy within ${healthSeconds} seconds. See: journalctl -u envelo -n 50`);
+    }
+  } finally {
+    if (staged) fs.rmSync(staged, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(err.message);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { backup, restore, stamp };
