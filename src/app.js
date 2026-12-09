@@ -674,10 +674,10 @@
     const overLine = over > 0 && month === thisMonth()
       ? `<div class="over-line">${esc(money(over))} overspent: it comes off next month. <button type="button" class="link" data-action="cover-all">Cover it now</button></div>`
       : '';
-    const rtaHtml = `<div class="kpi rta${view.readyToAssign < 0 ? ' neg warn' : ''}${allAssigned ? ' zero-done' : ''}">
+    const rtaHtml = `<div class="kpi rta${view.readyToAssign < 0 ? ' neg' : ''}${allAssigned ? ' zero-done' : ''}">
       ${allAssigned ? `<div class="zero-stamp">Every ${esc(currencyWord())} has a job</div>` : ''}
       <div class="label">${view.readyToAssign < 0 ? 'Assigned too much' : 'Ready to assign'}</div>
-      <div class="amount">${esc(money(view.readyToAssign))}</div>
+      <div class="amount" aria-live="polite" aria-atomic="true">${esc(money(view.readyToAssign))}</div>
       ${view.underfunded > 0
         ? `<div class="under-line">Targets need ${esc(money(view.underfunded))} <button type="button" class="btn sm yellow" data-action="fund-all">Fund all</button></div>`
         : hasTargets ? '<div class="under-line">✓ All targets funded</div>' : '<div class="under-line"></div>'}${overLine}</div>`;

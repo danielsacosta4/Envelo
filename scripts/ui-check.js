@@ -109,6 +109,30 @@ check('kpi-row', async (page, ctx) => {
   if (r.old) throw new Error('old #ready/#stats placeholders still exist');
 });
 
+check('rta-not-yellow-studio', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.style !== 'studio') return;
+  const r = await page.evaluate(() => {
+    const colour = (v) => { const p = document.createElement('i'); p.style.color = `var(${v})`; document.body.appendChild(p); const c = getComputedStyle(p).color; p.remove(); return c; };
+    return { bg: getComputedStyle(document.querySelector('#kpis .kpi.rta')).backgroundColor, yellow: colour('--yellow'), coral: colour('--coral') };
+  });
+  if (r.bg === r.yellow) throw new Error('Ready to Assign card is yellow in Studio');
+  if (r.bg !== r.coral) throw new Error(`Ready to Assign background ${r.bg}, expected coral ${r.coral}`);
+});
+
+// Reports and Calculator tiles share the .kpis class and must keep their own layout (compare computed styles).
+check('kpis-no-collision', async (page, ctx) => {
+  if (ctx.view !== 'reports' && ctx.view !== 'loans') return;
+  const id = ctx.view === 'reports' ? 'report-kpis' : 'calc-kpis';
+  const r = await page.evaluate((i) => {
+    const cs = getComputedStyle(document.getElementById(i));
+    return { mb: cs.marginBottom, pad: cs.paddingLeft, max: cs.maxWidth, cols: cs.gridTemplateColumns.split(' ').filter(Boolean).length };
+  }, id);
+  if (parseFloat(r.mb) <= 0) throw new Error(`#${id} margin-bottom ${r.mb}`);
+  if (parseFloat(r.pad) !== 0 || r.max !== 'none') throw new Error(`#${id} picked up budget-row rules: ${JSON.stringify(r)}`);
+  if (id === 'calc-kpis' && parseFloat(r.mb) !== 18) throw new Error(`#calc-kpis margin-bottom ${r.mb}, expected 18px`);
+  if (id === 'report-kpis' && ctx.width >= 1101 && r.cols !== 4) throw new Error(`#report-kpis has ${r.cols} columns, expected 4`);
+});
+
 check('rta-negative-red', async (page, ctx) => {
   if (ctx.view !== 'budget') return;
   const input = page.locator('#envelope-rows input[data-env]').first();
@@ -117,6 +141,15 @@ check('rta-negative-red', async (page, ctx) => {
   await page.waitForSelector('#kpis .kpi.rta.neg', { timeout: 3000 });
   const text = await page.locator('#kpis .kpi.rta').textContent();
   if (!/Assigned too much/.test(text)) throw new Error(`negative card text: ${text}`);
+  const c = await page.evaluate(() => {
+    const probe = document.createElement('i');
+    probe.style.color = 'var(--bad)';
+    document.body.appendChild(probe);
+    const bad = getComputedStyle(probe).color;
+    probe.remove();
+    return { bad, amount: getComputedStyle(document.querySelector('#kpis .kpi.rta .amount')).color };
+  });
+  if (c.amount !== c.bad) throw new Error(`negative amount colour ${c.amount}, expected the red token ${c.bad}`);
   await page.evaluate(() => document.activeElement && document.activeElement.blur()); // Ctrl+Z is ignored while typing
   await page.keyboard.press('Control+z');
   await page.waitForFunction(() => !document.querySelector('#kpis .kpi.rta.neg'), null, { timeout: 3000 });

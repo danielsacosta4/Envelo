@@ -677,7 +677,7 @@ input.amt.pulse { animation: pulse-in .5s cubic-bezier(.3,1.5,.5,1); }
   @page { margin: 14mm; }
   :root { --paper: #fff; --card: #fff; --ink: #000; --muted: #444; --rule: #bbb; --edge: #000; --shadow: transparent; }
   body { background: #fff; }
-  .topbar, .kpis, .side, #error, .fab, .bottom-nav, .toolbar, .g-act, .fund-cell, .hidden-group, #recap-banner, dialog,
+  .topbar, #kpis, .side, #error, .fab, .bottom-nav, .toolbar, .g-act, .fund-cell, .hidden-group, #recap-banner, dialog,
   .layout:not(#view-budget) { display: none !important; }
   .print-title { display: block; font: 700 20px/1.2 Georgia, serif; margin: 0 0 10px; padding-bottom: 8px; border-bottom: var(--bw-thin) solid #000; }
   .layout { display: block; padding: 0; }
