@@ -24,8 +24,12 @@ const VERSION = (() => {
 })();
 
 const COOKIE = 'envelo_session';
-const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const SESSION_MS = 30 * DAY_MS;
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
+// A whole budget: about 150,000 transactions. A reverse proxy in front needs
+// a body limit at least this big (nginx: client_max_body_size 50m).
+const MAX_BUDGET_BYTES = 50 * 1024 * 1024;
 const MAX_IMPORT_BYTES = 50 * 1024 * 1024;
 const MAX_RECEIPT_BYTES = 3 * 1024 * 1024;
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
@@ -140,8 +144,8 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
   // one up; otherwise it is created next to the data.
   const localKey = path.join(dataDir, 'secret.key');
   const key = store.loadKey(keyFile || localKey, keyFile ? localKey : null);
-  let db = { users: table(), budgets: table(), sessions: table() };
-  if (fs.existsSync(dbFile)) {
+  function readDb() {
+    if (!fs.existsSync(dbFile)) return { users: table(), budgets: table(), sessions: table() };
     let text;
     try {
       text = store.decrypt(key, fs.readFileSync(dbFile), { context: 'envelo:db', allowPlain: !fs.existsSync(encryptedMark) }).toString('utf8');
@@ -149,11 +153,13 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
       if (/not encrypted/.test(err.message)) throw new Error(`${dbFile} is not encrypted, but this Envelo has saved encrypted data before. Restore it from a backup in ${path.join(dataDir, 'backups')}.`);
       throw new Error(`Cannot decrypt ${dbFile}: the encryption key does not match. Check KEY_FILE (${keyFile || localKey}).`);
     }
-    db = JSON.parse(text);
-    db.users = table(db.users);
-    db.budgets = table(db.budgets);
-    db.sessions = table(db.sessions);
+    const loaded = JSON.parse(text);
+    loaded.users = table(loaded.users);
+    loaded.budgets = table(loaded.budgets);
+    loaded.sessions = table(loaded.sessions);
+    return loaded;
   }
+  let db = readDb();
   const receiptsDir = path.join(dataDir, 'receipts');
   // Local admin commands (`envelo reset-password ...`) prove themselves with
   // this token, which only root and the service can read.
@@ -291,14 +297,36 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
     return revision;
   }
 
+  // Write the database: to a temporary file first, flushed to the disk, then
+  // renamed over the old one, so a crash or full disk never leaves a half
+  // written file. If the write fails, the change made in memory is undone
+  // (the last good copy is read back) and the request gets a 503, so the
+  // server never says "saved" about something that is not on disk.
   function persist() {
     const now = Date.now();
-    for (const [key, s] of Object.entries(db.sessions)) {
-      if (s.expires < now) delete db.sessions[key];
+    for (const [k, s2] of Object.entries(db.sessions)) {
+      if (s2.expires < now) delete db.sessions[k];
     }
     const tmp = `${dbFile}.tmp`;
-    fs.writeFileSync(tmp, store.encrypt(key, Buffer.from(JSON.stringify(db)), 'envelo:db'), { mode: 0o600 });
-    fs.renameSync(tmp, dbFile);
+    try {
+      const fd = fs.openSync(tmp, 'w', 0o600);
+      try {
+        fs.writeSync(fd, store.encrypt(key, Buffer.from(JSON.stringify(db)), 'envelo:db'));
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(tmp, dbFile);
+      try {
+        const dirFd = fs.openSync(dataDir, 'r');
+        try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
+      } catch { /* some filesystems cannot sync a folder */ }
+    } catch (err) {
+      console.error('Could not save the data file:', err.message);
+      try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+      db = readDb();
+      throw new HttpError(503, 'Envelo could not save to its disk (is it full?). Nothing was changed; try again shortly.');
+    }
     if (!encryptedMarked) {
       try { fs.writeFileSync(encryptedMark, '', { mode: 0o600 }); } catch { /* read-only data dir */ }
       encryptedMarked = true;
@@ -343,23 +371,25 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
     return `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`;
   }
 
-  function readJson(req) {
+  // Past the limit the rest of the body is read and dropped (up to a point),
+  // so the browser gets a 413 answer instead of a broken connection.
+  function readJson(req, limit = MAX_BODY_BYTES) {
     if (String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase() !== 'application/json') {
       throw new HttpError(415, 'Send JSON.');
     }
+    const tooLarge = () => new HttpError(413, limit === MAX_BUDGET_BYTES
+      ? `This budget is too large to save (the limit is ${Math.round(limit / 1048576)} MB).`
+      : 'Request is too large.');
     return new Promise((resolve, reject) => {
       const chunks = [];
       let size = 0;
       req.on('data', (chunk) => {
         size += chunk.length;
-        if (size > MAX_BODY_BYTES) {
-          reject(new HttpError(413, 'Request is too large.'));
-          req.destroy();
-          return;
-        }
-        chunks.push(chunk);
+        if (size <= limit) chunks.push(chunk);
+        else if (size > limit * 2) { reject(tooLarge()); req.destroy(); }
       });
       req.on('end', () => {
+        if (size > limit) { reject(tooLarge()); return; }
         try {
           resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || 'null'));
         } catch {
@@ -392,7 +422,14 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
     const token = parseCookies(req.headers.cookie)[COOKIE];
     if (!token) return null;
     const session = db.sessions[sha256(token)];
-    if (!session || session.expires < Date.now()) return null;
+    const now = Date.now();
+    if (!session || session.expires < now) return null;
+    // Sessions slide: used at least once a day, they never end mid-work.
+    if (session.expires - now < SESSION_MS - DAY_MS && db.users[session.email]) {
+      session.expires = now + SESSION_MS;
+      try { persist(); } catch { /* the old expiry still holds */ }
+      if (req.envRes && !req.envRes.headersSent) req.envRes.setHeader('Set-Cookie', sessionCookie(token, SESSION_MS / 1000, req));
+    }
     return db.users[session.email] || null;
   }
 
@@ -479,7 +516,11 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
   // Attachment files that no transaction or scheduled transaction uses any
   // more are deleted once they are a week old (a fresh upload is not yet
   // saved in the budget, and undo may bring a transaction back).
-  const RECEIPT_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
+  // A receipt no budget uses any more is kept for as long as the backups
+  // are, plus a day, so restoring a backup (or pressing Undo) never points
+  // at a deleted file. "Unused" is counted from the last save that still
+  // used it: every save marks the files it uses as fresh.
+  const RECEIPT_GRACE_MS = (BACKUPS_KEPT + 1) * DAY_MS;
   function cleanReceipts(email, budget) {
     const used = new Set();
     for (const t of budget.transactions || []) if (t && t.receiptId) used.add(t.receiptId);
@@ -488,11 +529,14 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
     let files = [];
     try { files = fs.readdirSync(dir); } catch { return; }
     const now = Date.now();
+    const fresh = new Date(now);
     for (const f of files) {
       const id = f.replace(/\.bin$/, '');
-      if (used.has(id)) continue;
+      const file = path.join(dir, f);
       try {
-        if (now - fs.statSync(path.join(dir, f)).mtimeMs > RECEIPT_GRACE_MS) fs.rmSync(path.join(dir, f), { force: true });
+        const age = now - fs.statSync(file).mtimeMs;
+        if (used.has(id)) { if (age > DAY_MS) fs.utimesSync(file, fresh, fresh); continue; }
+        if (age > RECEIPT_GRACE_MS) fs.rmSync(file, { force: true });
       } catch { /* gone already */ }
     }
   }
@@ -632,7 +676,7 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
 
     if (req.method === 'PUT' && pathname === '/api/budget') {
       const user = requireUser(req);
-      const budget = await readJson(req);
+      const budget = await readJson(req, MAX_BUDGET_BYTES);
       const problems = budgetProblems(budget);
       if (problems.length) throw new HttpError(400, `This budget has data Envelo cannot accept: ${problems.slice(0, 3).join('; ')}.`);
       // Optimistic locking: a save based on an older revision is refused, so
@@ -1106,6 +1150,7 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
           }
         }
         if (isHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+        req.envRes = res;
         await api(req, res, pathname);
       } else if (req.method === 'GET' || req.method === 'HEAD') {
         serveStatic(req, res, pathname);

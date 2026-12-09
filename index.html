@@ -652,6 +652,18 @@
     </form>
   </dialog>
 
+  <dialog id="conflict-dialog" class="modal">
+    <form method="dialog" class="stack">
+      <h2 id="conflict-title">Changed on another device</h2>
+      <p id="conflict-text">Your budget was saved from another device while this one had changes that were not sent yet. Which version do you want to keep?</p>
+      <p class="hint" id="conflict-info"></p>
+      <div class="row">
+        <button type="button" class="btn primary" id="conflict-mine">Keep this device's version</button>
+        <button type="button" class="btn" id="conflict-theirs">Take the latest version</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="share-dialog" class="modal">
     <form id="share-form" class="stack" autocomplete="off">
       <h2 id="share-title">Share envelopes</h2>

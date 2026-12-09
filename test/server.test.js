@@ -799,8 +799,14 @@ test('attachments have a quota per person, and unused old files are removed', as
     // Make the unused file look old, then save a budget that does not use it.
     const dir = fs.readdirSync(path.join(s.dataDir, 'receipts'))[0];
     const file = path.join(s.dataDir, 'receipts', dir, `${id}.bin`);
-    const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
-    fs.utimesSync(file, old, old);
+    // Unused for 8 days: still kept (backups may point at it).
+    const days = (n) => new Date(Date.now() - n * 24 * 60 * 60 * 1000);
+    fs.utimesSync(file, days(8), days(8));
+    assert.equal((await a('PUT', '/api/budget', sampleBudget())).status, 200);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(fs.existsSync(file), true);
+    // Unused for longer than the backups are kept: removed.
+    fs.utimesSync(file, days(16), days(16));
     assert.equal((await a('PUT', '/api/budget', sampleBudget())).status, 200);
     await new Promise((r) => setTimeout(r, 50));
     assert.equal(fs.existsSync(file), false);
@@ -829,4 +835,48 @@ test('encrypted files are bound to what they are; plain text is refused once enc
   await s.close();
   fs.writeFileSync(path.join(s.dataDir, 'db.json'), JSON.stringify({ users: {}, budgets: {}, sessions: {} }));
   assert.throws(() => createApp({ dataDir: s.dataDir, publicDir: ROOT }), /not encrypted/);
+});
+
+test('a budget too large to save gets a clear 413, not a broken connection', async () => {
+  const s = await start();
+  try {
+    const a = client(s.base);
+    await a('POST', '/api/register', { email: 'big@example.com', password: 'longenough1' });
+    // 6 MB: over the general limit, under the budget limit.
+    const b = sampleBudget();
+    b.transactions = [];
+    for (let i = 0; i < 40000; i++) b.transactions.push({ id: `t${i}`, date: '2026-01-01', amount: -100, payee: 'x'.repeat(100), note: '', envelopeId: null, accountId: null });
+    assert.ok(JSON.stringify(b).length > 5 * 1024 * 1024);
+    assert.equal((await a('PUT', '/api/budget', b)).status, 200);
+    // Over 50 MB: refused with an answer the app can show.
+    const huge = Buffer.alloc(51 * 1024 * 1024, 32);
+    huge.write('{"a":1}');
+    const res = await fetch(`${s.base}/api/budget`, { method: 'PUT', headers: { Cookie: a.cookie(), 'Content-Type': 'application/json' }, body: huge });
+    assert.equal(res.status, 413);
+    assert.match((await res.json()).error, /too large/);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a failed disk write is undone in memory and answered with 503', async () => {
+  const s = await start();
+  try {
+    const a = client(s.base);
+    await a('POST', '/api/register', { email: 'disk@example.com', password: 'longenough1' });
+    assert.equal((await a('PUT', '/api/budget', sampleBudget())).status, 200);
+    const before = (await a('GET', '/api/budget')).body;
+    // A folder where the temporary file goes makes the write fail.
+    const tmp = path.join(s.dataDir, 'db.json.tmp');
+    fs.mkdirSync(tmp);
+    const changed = sampleBudget();
+    changed.envelopes[0].name = 'Changed';
+    assert.equal((await a('PUT', '/api/budget', changed)).status, 503);
+    fs.rmdirSync(tmp);
+    const after = (await a('GET', '/api/budget')).body;
+    assert.equal(after.revision, before.revision);
+    assert.deepEqual(after.budget, before.budget);
+  } finally {
+    await s.close();
+  }
 });

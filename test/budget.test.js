@@ -815,3 +815,106 @@ test('a goal started this month is on track when this month put aside its share'
   B.setAssigned(b, '2026-09', trip.id, 1000);
   assert.equal(B.goalStatus(b, B.envelopeGoals(b)[0], '2026-10').rate, Math.round(5750 / 3));
 });
+
+// ---- 0.3.1 regression tests (audit) ----
+
+test('editing money out with no envelope keeps it money out', () => {
+  const b = B.create();
+  const loan = B.addAccount(b, { name: 'Car loan', offBudget: true, balance: -1000000, date: '2026-01-01' });
+  const t = B.addTransaction(b, { kind: 'spend', date: '2026-02-01', amount: 500, payee: 'Interest', accountId: loan.id });
+  assert.equal(t.amount, -500);
+  assert.equal(B.transactionKind(t), 'spend');
+  const edited = B.updateTransaction(b, t.id, { kind: B.transactionKind(t), date: '2026-02-01', amount: 600, payee: 'Interest', accountId: loan.id });
+  assert.equal(edited.amount, -600);
+  // On budget, too: an outflow saved without an envelope stays one.
+  const chk = B.addAccount(b, { name: 'Checking' });
+  const o = B.addTransaction(b, { kind: 'income', date: '2026-02-02', amount: 100, accountId: chk.id });
+  o.amount = -100; // as an import or older version may have left it
+  assert.equal(B.transactionKind(o), 'spend');
+  const kept = B.updateTransaction(b, o.id, { kind: 'spend', date: '2026-02-02', amount: 100, accountId: chk.id, noEnvelope: true });
+  assert.equal(kept.amount, -100);
+  assert.equal(kept.envelopeId, null);
+});
+
+test('editing a transaction keeps its import key, attachment and transfer twin', () => {
+  const b = B.create();
+  const chk = B.addAccount(b, { name: 'Checking' });
+  const sav = B.addAccount(b, { name: 'Savings' });
+  const t = B.addTransaction(b, { kind: 'income', date: '2026-03-01', amount: 1000, accountId: chk.id });
+  Object.assign(t, { importKey: 'bank|abc', receiptId: 'r1', receiptType: 'pdf', reconciled: true });
+  const e = B.updateTransaction(b, t.id, { kind: 'income', date: '2026-03-01', amount: 1000, payee: 'Client', accountId: chk.id });
+  assert.equal(e.importKey, 'bank|abc');
+  assert.equal(e.receiptId, 'r1');
+  assert.equal(e.reconciled, true);
+  // A changed amount is no longer what was reconciled.
+  const e2 = B.updateTransaction(b, t.id, { kind: 'income', date: '2026-03-01', amount: 1200, accountId: chk.id });
+  assert.equal(e2.reconciled, undefined);
+  assert.equal(e2.importKey, 'bank|abc');
+  const tr = B.addTransaction(b, { kind: 'transfer', date: '2026-03-02', amount: 500, accountId: chk.id, toAccountId: sav.id });
+  const twin = b.transactions.find((x) => x.transferId === tr.transferId && x.id !== tr.id);
+  twin.importKey = 'sav|1';
+  B.updateTransaction(b, tr.id, { kind: 'transfer', date: '2026-03-02', amount: 700, accountId: chk.id, toAccountId: sav.id });
+  const twin2 = b.transactions.find((x) => x.accountId === sav.id && x.transferId);
+  assert.equal(twin2.id, twin.id);
+  assert.equal(twin2.importKey, 'sav|1');
+  assert.equal(twin2.amount, 700);
+});
+
+test('a scheduled transfer protects its target account, and broken rules never stop loading', () => {
+  const b = B.create();
+  const chk = B.addAccount(b, { name: 'Checking' });
+  const sav = B.addAccount(b, { name: 'Savings' });
+  B.addRecurring(b, { kind: 'transfer', freq: 'once', amount: 100, accountId: chk.id, toAccountId: sav.id, next: '2026-05-01' });
+  assert.throws(() => B.deleteAccount(b, sav.id), /recurring/i);
+  // Damaged data (from an older version or a backup) is skipped and flagged.
+  b.recurring[0].toAccountId = 'gone';
+  const env = B.addEnvelope(b, { name: 'Rent', group: 'Bills' });
+  b.recurring.push({ id: 'old', kind: 'spend', amount: 100, envelopeId: env.id, accountId: chk.id, freq: 'monthly', next: '2026-04-30' });
+  assert.doesNotThrow(() => B.applyRecurring(b, '2026-06-15'));
+  assert.ok(b.recurring.find((r) => r.toAccountId === 'gone').broken);
+  // A rule with no `day` or `every` uses its date's day and every 1.
+  const old = b.recurring.find((r) => r.id === 'old');
+  assert.equal(old.next, '2026-06-30');
+  assert.deepEqual(b.transactions.filter((t) => t.recurringId === 'old').map((t) => t.date), ['2026-04-30', '2026-05-30']);
+  assert.deepEqual(B.validateBudget(b), []);
+  assert.ok(B.validateBudget({ ...b, recurring: [{ id: 'x', amount: 1, freq: 'daily', next: '2026-01-01' }] }).length);
+});
+
+test('editing a rule on the 31st keeps the 31st', () => {
+  const b = B.create();
+  const env = B.addEnvelope(b, { name: 'Rent', group: 'Bills' });
+  const r = B.addRecurring(b, { kind: 'spend', amount: 100, envelopeId: env.id, freq: 'monthly', every: 1, next: '2026-01-31' });
+  B.applyRecurring(b, '2026-02-01');
+  assert.equal(b.recurring[0].next, '2026-02-28');
+  B.updateRecurring(b, r.id, { ...b.recurring[0], amount: 200 });
+  B.applyRecurring(b, '2026-03-01');
+  assert.equal(b.recurring[0].next, '2026-03-31');
+});
+
+test('a group named "constructor" never makes the budget unsaveable', () => {
+  const b = B.create();
+  B.addEnvelope(b, { name: 'A', group: 'constructor' });
+  B.addEnvelope(b, { name: 'B', group: '__proto__' });
+  B.ensureGroupColors(b);
+  assert.deepEqual(B.validateBudget(JSON.parse(JSON.stringify(b))), []);
+  assert.equal(B.groupColor(b, 'constructor'), 0);
+  assert.throws(() => B.setGroupColor(b, 'constructor', 3), /Rename/);
+});
+
+test('CSV import refuses dates that do not exist', () => {
+  const b = B.create();
+  const csv = 'Date,Payee,Category,Amount\n2024-31-12,Shop,Food,-5\n30/02/2024,Shop,Food,-5\n2024-02-29,Shop,Food,-5\n';
+  const res = B.importTransactionsCsv(b, csv);
+  assert.deepEqual(b.transactions.map((t) => t.date), ['2024-02-29']);
+  assert.ok(res);
+  assert.deepEqual(B.validateBudget(b), []);
+});
+
+test('moving money or adding an account fails without changing anything', () => {
+  const { b, rent } = sample();
+  const before = JSON.stringify(b);
+  assert.throws(() => B.moveMoney(b, '2026-10', rent.id, 'nope', 100));
+  assert.throws(() => B.addAccount(b, { name: 'X', balance: 1.5 }));
+  assert.throws(() => B.addAccount(b, { name: 'X', balance: 100, date: '2026-02-30x' }));
+  assert.equal(JSON.stringify(b), before);
+});

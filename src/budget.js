@@ -307,11 +307,12 @@
     if (!Array.isArray(b.accounts)) b.accounts = [];
     const clean = String(name || '').trim();
     if (!clean) throw new Error('Account needs a name.');
+    const start = Number(balance) || 0;
+    if (!Number.isInteger(start) || Math.abs(start) > 1e13) throw new Error('Starting balance must be an amount.');
+    if (date !== undefined && date !== null && date !== '' && !DATE_RE.test(String(date))) throw new Error('Pick the date of the starting balance.');
     const acct = { id: newId(), name: clean, offBudget: !!offBudget, reconciledAt: null, reconciledBalance: null };
     b.accounts.push(acct);
-    const start = Number(balance) || 0;
     if (start !== 0) {
-      if (!Number.isInteger(start)) throw new Error('Starting balance must be an amount.');
       b.transactions.push({
         id: newId(), date: date || todayISO(), payee: 'Starting balance', note: '',
         amount: start, envelopeId: null, accountId: acct.id,
@@ -332,7 +333,7 @@
     if (b.transactions.some((t) => t.accountId === id || t.toAccountId === id)) {
       throw new Error('This account has transactions. Delete or move them first.');
     }
-    if ((b.recurring || []).some((r) => r.accountId === id)) {
+    if ((b.recurring || []).some((r) => r.accountId === id || r.toAccountId === id)) {
       throw new Error('A recurring transaction uses this account. Remove it first.');
     }
     b.accounts = b.accounts.filter((a) => a.id !== id);
@@ -492,7 +493,10 @@
   // kind: 'spend' draws from an envelope; 'income' adds to Ready to Assign;
   // 'transfer' moves money between two accounts and does not touch the budget.
   // amount: positive integer cents.
-  function buildTransaction(b, { kind, date, payee, amount, envelopeId, note, accountId, toAccountId }) {
+  //   noEnvelope: an outflow in a budget account that has no envelope (a
+  //     negative starting balance or reconciliation adjustment) stays that way
+  //     when edited, instead of having to pick an envelope.
+  function buildTransaction(b, { kind, date, payee, amount, envelopeId, note, accountId, toAccountId, noEnvelope = false }) {
     if (!DATE_RE.test(date || '')) throw new Error('Date must be YYYY-MM-DD.');
     const cents = Number(amount);
     if (!Number.isInteger(cents) || cents <= 0) throw new Error('Amount must be greater than zero.');
@@ -509,6 +513,7 @@
     if (kind === 'spend') {
       // Off-budget accounts have no envelopes.
       if (!onBudget) return [{ ...base, amount: -cents, envelopeId: null }];
+      if (noEnvelope && !envelopeId) return [{ ...base, amount: -cents, envelopeId: null }];
       if (!b.envelopes.some((e) => e.id === envelopeId)) throw new Error('Pick an envelope.');
       return [{ ...base, amount: -cents, envelopeId }];
     }
@@ -541,20 +546,39 @@
     return legs[0];
   }
 
-  // What kind of transaction this is, for the edit form.
+  // What kind of transaction this is, for the edit form. Money out without an
+  // envelope (off-budget spending, loan interest, a negative starting balance
+  // or adjustment) is spending: calling it income would flip its sign on save.
   function transactionKind(t) {
     if (t.transferId) return 'transfer';
-    return t.envelopeId ? 'spend' : 'income';
+    if (t.envelopeId) return 'spend';
+    return t.amount < 0 ? 'spend' : 'income';
+  }
+
+  // Fields that belong to a transaction's history, not to what the edit form
+  // shows: kept when it is edited. `reconciled` only while amount and date
+  // stay the same.
+  const KEPT_FIELDS = ['importKey', 'adjustment', 'createdBy', 'contribution', 'recurringId', 'receiptId', 'receiptType', 'receiptName'];
+  function keepHistory(from, to) {
+    if (!from || !to) return;
+    for (const f of KEPT_FIELDS) if (from[f] !== undefined && to[f] === undefined) to[f] = from[f];
+    if (from.reconciled && from.amount === to.amount && from.date === to.date) to.reconciled = true;
   }
 
   function updateTransaction(b, id, fields) {
     const old = b.transactions.find((t) => t.id === id);
     if (!old) throw new Error('Unknown transaction.');
+    const oldLegs = old.transferId ? b.transactions.filter((t) => t.transferId === old.transferId) : [old];
     const legs = buildTransaction(b, fields);
     removeTransaction(b, id);
     legs[0].id = old.id;
-    for (let i = 1; i < legs.length; i++) legs[i].id = newId();
-    if (old.recurringId) legs[0].recurringId = old.recurringId;
+    for (let i = 1; i < legs.length; i++) {
+      // The other half of a transfer keeps its own id when it still exists.
+      const twin = oldLegs.find((t) => t.id !== old.id && t.accountId === legs[i].accountId);
+      legs[i].id = twin ? twin.id : newId();
+      keepHistory(twin, legs[i]);
+    }
+    keepHistory(old, legs[0]);
     b.transactions.push(...legs);
     return legs[0];
   }
@@ -620,6 +644,9 @@
   function moveMoney(b, month, fromId, toId, cents) {
     if (!Number.isInteger(cents) || cents <= 0) throw new Error('Enter an amount to move.');
     if (fromId === toId) throw new Error('Pick two different places.');
+    // Check both ends first, so a failure never leaves money taken but not given.
+    if (!MONTH_RE.test(month)) throw new Error('Bad month.');
+    for (const id of [fromId, toId]) if (id && !b.envelopes.some((e) => e.id === id)) throw new Error('Unknown envelope.');
     if (fromId) setAssigned(b, month, fromId, assignedIn(b, month, fromId) - cents);
     if (toId) setAssigned(b, month, toId, assignedIn(b, month, toId) + cents);
   }
@@ -825,8 +852,13 @@
     const i = (b.recurring || []).findIndex((x) => x.id === id);
     if (i === -1) throw new Error('Unknown scheduled transaction.');
     if (!['spend', 'income', 'transfer'].includes(r.kind)) throw new Error('Pick spending, income or a transfer.');
-    b.recurring[i] = normalizeRecurring(b, { ...r, id });
-    return b.recurring[i];
+    const old = b.recurring[i];
+    const rule = normalizeRecurring(b, { ...r, id });
+    // The next date of a rule on the 31st can be the 30th or 28th: editing
+    // something else must not move the rule to that shorter day for good.
+    if (rule.next === old.next && rule.freq !== 'weekly' && Number(old.day) > rule.day) rule.day = Number(old.day);
+    b.recurring[i] = rule;
+    return rule;
   }
 
   // Every scheduled occurrence from `from` to `to` (inclusive), soonest first.
@@ -857,27 +889,40 @@
 
   function nextRecurringDate(rule, date) {
     const [y, m] = date.split('-').map(Number);
+    const every = Number.isInteger(rule.every) && rule.every > 0 ? rule.every : 1;
     if (rule.freq === 'weekly') {
       const d = new Date(`${date}T00:00:00Z`);
-      d.setUTCDate(d.getUTCDate() + 7 * rule.every);
+      d.setUTCDate(d.getUTCDate() + 7 * every);
       return d.toISOString().slice(0, 10);
     }
-    const months = rule.freq === 'yearly' ? 12 * rule.every : rule.every;
+    const months = rule.freq === 'yearly' ? 12 * every : every;
     const target = new Date(Date.UTC(y, m - 1 + months, 1));
     const ty = target.getUTCFullYear();
     const tm = target.getUTCMonth();
     const lastDay = new Date(Date.UTC(ty, tm + 1, 0)).getUTCDate();
-    const day = Math.min(rule.day, lastDay);
+    // Rules saved by older versions may have no day: use the date's own.
+    const day = Math.min(Number(rule.day) || Number(date.slice(8, 10)), lastDay);
     return `${ty}-${String(tm + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   }
 
   // Create every recurring transaction due on or before `today`. Returns how many.
+  // A rule that can no longer be applied (its account or envelope was
+  // removed, its data is damaged) is skipped and marked `broken` with the
+  // reason, instead of stopping the whole budget from loading.
   function applyRecurring(b, today) {
     let created = 0;
     for (const rule of b.recurring || []) {
       let guard = 0;
+      delete rule.broken;
       while (rule.next && rule.next <= today && guard++ < 500) {
-        const t = addTransaction(b, { ...rule, date: rule.next });
+        let t;
+        try {
+          if (!DATE_RE.test(rule.next)) throw new Error('Its next date is not a date.');
+          t = addTransaction(b, { ...rule, date: rule.next });
+        } catch (e) {
+          rule.broken = String((e && e.message) || e).slice(0, 200);
+          break;
+        }
         // An attachment goes on the first transaction the rule creates.
         if (rule.receiptId) {
           t.receiptId = rule.receiptId;
@@ -1187,7 +1232,13 @@
       if (!cents(t.amount)) bad(`bad amount in ${w}`);
       if (!text(t.payee, 500) || !text(t.note, 2000)) bad(`text too long in ${w}`);
     });
-    records('recurring', (r, w) => { if (!cents(r.amount)) bad(`bad amount in ${w}`); });
+    records('recurring', (r, w) => {
+      if (!cents(r.amount)) bad(`bad amount in ${w}`);
+      if (!['once', 'weekly', 'monthly', 'yearly'].includes(r.freq)) bad(`bad repeat in ${w}`);
+      if (r.next != null && !(typeof r.next === 'string' && DATE_RE.test(r.next))) bad(`bad next date in ${w}`);
+      if (r.every !== undefined && !(Number.isInteger(r.every) && r.every >= 1 && r.every <= 52)) bad(`bad repeat count in ${w}`);
+      if (!text(r.payee, 500) || !text(r.note, 2000) || !text(r.broken, 300)) bad(`text too long in ${w}`);
+    });
     records('goals', (g, w) => {
       if (!cents(g.amount)) bad(`bad amount in ${w}`);
       if (g.ids !== undefined && (!Array.isArray(g.ids) || !g.ids.every(isId))) bad(`bad ids in ${w}`);
@@ -1347,11 +1398,18 @@
   }
 
   // Accepts YYYY-MM-DD, YYYY/MM/DD and DD/MM/YYYY.
+  // A real calendar date, or null (no 2024-31-12 or 2024-02-30).
+  function realDate(y, m, d) {
+    const yy = Number(y); const mm = Number(m); const dd = Number(d);
+    if (yy < 1900 || yy > 2200 || mm < 1 || mm > 12 || dd < 1) return null;
+    if (new Date(Date.UTC(yy, mm - 1, dd)).getUTCMonth() !== mm - 1) return null;
+    return `${yy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+  }
   function normalizeDate(text) {
     let m = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
-    if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+    if (m) return realDate(m[1], m[2], m[3]);
     m = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
-    if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+    if (m) return realDate(m[3], m[2], m[1]);
     return null;
   }
 
@@ -1559,16 +1617,24 @@
   function groupNames(b) {
     return [...new Set(b.envelopes.map((e) => e.group))];
   }
+  // Colours are stored by group name, so a name such as "constructor" or
+  // "__proto__" would be an unsafe key that the save check refuses: those
+  // groups get a colour worked out each time and nothing is stored for them.
+  const colorKey = (name) => typeof name === 'string' && !FORBIDDEN_KEYS.has(name);
+  function groupColor(b, name) {
+    const c = b.groupColors && Object.prototype.hasOwnProperty.call(b.groupColors, name) ? b.groupColors[name] : undefined;
+    return Number.isInteger(c) && c >= 0 && c < GROUP_COLORS ? c : 0;
+  }
   function ensureGroupColors(b) {
     if (!b.groupColors || typeof b.groupColors !== 'object') b.groupColors = {};
-    const names = groupNames(b);
+    const names = groupNames(b).filter(colorKey);
     let changed = false;
     names.forEach((name, i) => {
-      const c = b.groupColors[name];
+      const c = Object.prototype.hasOwnProperty.call(b.groupColors, name) ? b.groupColors[name] : undefined;
       if (Number.isInteger(c) && c >= 0 && c < GROUP_COLORS) return;
       const used = new Array(GROUP_COLORS).fill(0);
       for (const n of names) {
-        const v = b.groupColors[n];
+        const v = Object.prototype.hasOwnProperty.call(b.groupColors, n) ? b.groupColors[n] : undefined;
         if (Number.isInteger(v) && v >= 0 && v < GROUP_COLORS) used[v]++;
       }
       const above = i > 0 ? b.groupColors[names[i - 1]] : -1;
@@ -1589,6 +1655,7 @@
   function setGroupColor(b, group, color) {
     if (!Number.isInteger(color) || color < 0 || color >= GROUP_COLORS) throw new Error('Unknown colour.');
     if (!groupNames(b).includes(group)) throw new Error('Unknown group.');
+    if (!colorKey(group)) throw new Error('Rename this group to give it its own colour.');
     b.groupColors[group] = color;
   }
 
@@ -1684,7 +1751,7 @@
     updateEnvelope, deleteEnvelope, updateTransaction, transactionKind,
     moveGroup, moveEnvelope, childrenOf, updateRecurring, upcoming,
     accountTransactionsToDelete, deleteAccountTransactions, isInbox,
-    envelopeGoals, validateBudget,
+    envelopeGoals, validateBudget, keepHistory, groupColor,
     payeeList, renamePayees, savePayeeRule, removePayeeRule, matchPayeeRule, applyPayeeRule, applyPayeeRules,
     matchTransfers, findTransferPairs, linkTransfer, startingBalanceOverlap, fixStartingBalance,
     addAccount, updateAccount, deleteAccount, accountBalance, reconcileAccount, ensureAccounts,

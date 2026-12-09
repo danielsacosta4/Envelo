@@ -98,6 +98,7 @@
   let currentView = 'budget';
   let openAccountId = null;
   let editingTx = null;
+  let editingNoEnvelope = false; // the edited transaction is money out with no envelope
 
   // API
 
@@ -156,20 +157,38 @@
       setSync(`Saved ${new Date(savedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`);
     } catch (err) {
       if (err.status === 401) {
+        // Keep the edits: they are sent once you sign in again.
+        dirty = true;
+        keepPending();
         inFlight = false;
         forgetCachedData();
-        showAuth('Your session ended. Sign in again. Unsaved changes are kept on this screen until you do.');
+        showAuth('Your session ended. Sign in again: your unsaved changes are kept on this device and sent when you do.');
         return;
       }
       if (err.status === 409) {
-        // Another device saved first. Show its version rather than overwrite it.
+        // Another device saved first. Ask which version to keep.
+        dirty = true;
+        keepPending();
         inFlight = false;
-        dropPending();
-        budget = err.data.budget ? B.fromJSON(err.data.budget, { trusted: true }) : B.create();
-        revision = err.data.revision;
-        showError('Your budget was changed on another device, so this screen now shows the latest version. Your last change here was not saved; please make it again.');
-        setSync('Reloaded the latest version');
-        render();
+        askConflict(err.data);
+        return;
+      }
+      if (err.status === 400 || err.status === 413) {
+        // Sending the same budget again would fail the same way: keep it on
+        // this device and try again only after the next change.
+        dirty = true;
+        keepPending();
+        setSync('Not saved', true);
+        showError(err.status === 413
+          ? `${err.message} Your changes are kept on this device. Remove old transactions or attachments you no longer need, or ask whoever runs Envelo to raise the proxy's upload limit.`
+          : `Not saved: ${err.message} Your changes are kept on this device. Undo the last change (Ctrl+Z) or fix the record named, and Envelo will try again.`);
+        // Nothing left to undo (the page was reopened): offer the saved copy.
+        if (err.status === 400 && !undoStack.length) {
+          api('GET', '/api/budget').then((latest) => askConflict(latest, {
+            title: 'These changes cannot be saved',
+            text: `The server refused this device's copy: ${err.message} Keep it to fix it here, or go back to the last saved version.`,
+          })).catch(() => {});
+        }
         return;
       }
       dirty = true;
@@ -188,16 +207,57 @@
     el.hidden = !msg;
   }
 
+  // Two devices changed the budget: this one has unsent changes and the
+  // server has a newer version. Nothing is thrown away until you choose.
+  let conflictLatest = null;
+  const CONFLICT_TEXT = {
+    title: 'Changed on another device',
+    text: 'Your budget was saved from another device while this one had changes that were not sent yet. Which version do you want to keep?',
+  };
+  function askConflict(latest, words = CONFLICT_TEXT) {
+    conflictLatest = latest || {};
+    $('#conflict-title').textContent = words.title;
+    $('#conflict-text').textContent = words.text;
+    const when = conflictLatest.savedAt ? new Date(conflictLatest.savedAt).toLocaleString() : '';
+    $('#conflict-info').textContent = when ? `The other version was saved ${when}.` : '';
+    setSync('Waiting for your choice', true);
+    const d = $('#conflict-dialog');
+    if (!d.open) d.showModal();
+  }
+  function resolveConflict(keepMine) {
+    const latest = conflictLatest || {};
+    conflictLatest = null;
+    $('#conflict-dialog').close();
+    if (keepMine) {
+      revision = latest.revision || 0;
+      scheduleSave();
+    } else {
+      budget = latest.budget ? B.fromJSON(latest.budget, { trusted: true }) : B.create();
+      revision = latest.revision || 0;
+      dirty = false;
+      clearTimeout(saveTimer);
+      saveTimer = null;
+      dropPending();
+      undoStack.length = 0;
+      setSync('Showing the latest version');
+      render();
+    }
+  }
+
   // Run a change, surface any validation error, then re-render and save.
   // With `undoLabel`, the budget before the change is kept so the change can
   // be undone from the toast or with Ctrl+Z.
   const undoStack = [];
+  // Run a change to the budget. All or nothing: if it fails part way, the
+  // budget goes back to exactly how it was, so a half-done change (a split
+  // removed but not re-added, money taken from one envelope but not given to
+  // the other) can never be saved.
   function attempt(fn, undoLabel = null) {
-    const snapshot = undoLabel ? JSON.stringify(budget) : null;
+    const snapshot = JSON.stringify(budget);
     try {
       fn();
       showError('');
-      if (snapshot) {
+      if (undoLabel) {
         undoStack.push({ label: undoLabel, snapshot });
         if (undoStack.length > 25) undoStack.shift();
         toast(undoLabel, { action: 'Undo', onAction: undo });
@@ -206,10 +266,29 @@
       render();
       return true;
     } catch (err) {
+      budget = B.fromJSON(JSON.parse(snapshot), { trusted: true });
       showError(err.message);
       render();
       return false;
     }
+  }
+
+  // For dialogs that show their own error: run the change all-or-nothing and
+  // return the error message (or null). On success it can be undone.
+  function tryChange(fn, undoLabel) {
+    const snapshot = JSON.stringify(budget);
+    try {
+      fn();
+    } catch (err) {
+      budget = B.fromJSON(JSON.parse(snapshot), { trusted: true });
+      return err.message;
+    }
+    undoStack.push({ label: undoLabel, snapshot });
+    if (undoStack.length > 25) undoStack.shift();
+    showError('');
+    scheduleSave();
+    render();
+    return null;
   }
 
   function undo() {
@@ -524,7 +603,7 @@
   }
 
   function groupCard(g, visible, isCollapsed) {
-    const color = budget.groupColors[g.name] ?? 0;
+    const color = B.groupColor(budget, g.name);
     const sum = (key) => visible.reduce((t, e) => t + e[key], 0);
     const availSum = sum('available');
     return `<section class="group gc-${color}${isCollapsed ? ' is-collapsed' : ''}">
@@ -812,7 +891,8 @@
   const FREQ_LABEL = { weekly: 'week', monthly: 'month', yearly: 'year' };
   function ruleWhen(r) {
     if (r.freq === 'once') return `On ${fmtDay(r.next)}`;
-    const every = r.every === 1 ? `Every ${FREQ_LABEL[r.freq]}` : `Every ${r.every} ${FREQ_LABEL[r.freq]}s`;
+    const n = r.every || 1;
+    const every = n === 1 ? `Every ${FREQ_LABEL[r.freq]}` : `Every ${n} ${FREQ_LABEL[r.freq]}s`;
     return `${every} · next ${fmtDay(r.next)}`;
   }
   function ruleWhere(r) {
@@ -826,7 +906,7 @@
     const sign = r.kind === 'income' ? '+' : '-';
     return `<li class="upcoming-row">
       <div class="tx-main"><button type="button" class="env-link" data-action="edit-rule" data-id="${esc(r.id)}">${esc(r.payee || (r.kind === 'income' ? 'Income' : r.kind === 'transfer' ? 'Transfer' : 'Spending'))}</button>${r.receiptId ? ` ${r.receiptType === 'pdf' ? '📄' : '📎'}` : ''}
-        <div class="tx-meta">${esc(r.freq === 'once' || date !== r.next ? fmtDay(date) : ruleWhen(r))}${r.freq === 'once' ? '' : ' · repeats'} · ${esc(ruleWhere(r))}</div></div>
+        <div class="tx-meta">${esc(r.freq === 'once' || date !== r.next ? fmtDay(date) : ruleWhen(r))}${r.freq === 'once' ? '' : ' · repeats'} · ${esc(ruleWhere(r))}</div>${r.broken ? `<div class="tx-meta error" role="alert">Not created: ${esc(r.broken)} Edit or remove it.</div>` : ''}</div>
       <div class="tx-amt ${r.kind === 'income' ? 'in' : ''}">${sign}${esc(money(r.amount))}</div>
       <button type="button" class="icon tx-del" data-action="remove-recurring" data-id="${esc(r.id)}" aria-label="${r.freq === 'once' ? 'Cancel this scheduled transaction' : 'Stop repeating'}">&times;</button>
     </li>`;
@@ -866,6 +946,7 @@
     f.amount.value = B.toInput(r.amount);
     f.note.value = r.note || '';
     f.accountId.value = r.accountId;
+    renderEnvelopeOptions({ include: r.envelopeId });
     if (r.envelopeId) f.envelopeId.value = r.envelopeId;
     if (r.toAccountId) f.toAccountId.value = r.toAccountId;
     f.repeat.value = r.freq === 'once' ? '' : r.freq === 'weekly' && r.every === 2 ? 'biweekly' : r.freq;
@@ -1024,16 +1105,20 @@
     </table>` : '<p class="empty">No transactions in these months yet.</p>';
   }
 
-  function renderEnvelopeOptions() {
+  //   include: an envelope to offer even when hidden (the one the edited
+  //     transaction uses)
+  //   noEnvelope: also offer "No envelope" (editing money out that never had one)
+  function renderEnvelopeOptions({ include = null, noEnvelope = false } = {}) {
     const sel = $('#tx-envelope');
-    const current = sel.value;
+    const current = include || sel.value;
     // Hidden envelopes stay out of the picker, unless the transaction being
     // edited already uses one.
     const pickable = budget.envelopes.filter((e) => !B.isHidden(budget, e) || e.id === current);
-    sel.innerHTML = pickable.length
+    sel.innerHTML = (noEnvelope ? '<option value="">No envelope (as it was)</option>' : '') + (pickable.length
       ? pickable.map((e) => `<option value="${esc(e.id)}">${esc(e.group)} · ${esc(e.name)}</option>`).join('')
-      : '<option value="">Add an envelope first</option>';
+      : (noEnvelope ? '' : '<option value="">Add an envelope first</option>'));
     if (budget.envelopes.some((e) => e.id === current)) sel.value = current;
+    else if (noEnvelope) sel.value = '';
 
     const acctOptions = budget.accounts.length
       ? budget.accounts.map((a) => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('')
@@ -1380,6 +1465,11 @@
     });
   });
 
+  $('#conflict-mine').addEventListener('click', () => resolveConflict(true));
+  $('#conflict-theirs').addEventListener('click', () => resolveConflict(false));
+  // Escape must not dismiss the choice and leave the edits in limbo.
+  $('#conflict-dialog').addEventListener('cancel', (ev) => ev.preventDefault());
+
   $('#auth-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const f = ev.target;
@@ -1425,11 +1515,18 @@
     undoStack.length = 0;
     try {
       const pending = JSON.parse(localStorage.getItem(pendingKey()) || 'null');
-      if (pending && pending.revision === revision && pending.budget) {
+      if (pending && pending.budget) {
+        const latest = { budget: res.budget, revision, savedAt: res.savedAt };
         budget = B.fromJSON(pending.budget, { trusted: true });
-        scheduleSave();
-        setSync('Sending changes made offline…');
-      } else if (pending) dropPending();
+        if (pending.revision === revision) {
+          scheduleSave();
+          setSync('Sending changes made offline…');
+        } else {
+          // Changed elsewhere since: ask instead of throwing either away.
+          dirty = true;
+          setTimeout(() => askConflict(latest), 0);
+        }
+      }
     } catch { /* ignore a damaged copy */ }
     // Create any recurring transactions that came due since the last visit.
     if (B.applyRecurring(budget, todayISO()) > 0) scheduleSave();
@@ -1967,6 +2064,7 @@
   function openTx({ accountId = null, envelopeId = null } = {}) {
     editingTx = null;
     editingRule = null;
+    editingNoEnvelope = false;
     const f = $('#tx-form');
     f.reset();
     stopSplit();
@@ -2005,7 +2103,7 @@
       ? B.isOnBudget(budget, from)
       : kind === 'transfer' && !!to && B.transferNeedsEnvelope(budget, from, to);
     $('#tx-envelope-field').hidden = !needsEnvelope || splitOn;
-    $('#tx-envelope').required = needsEnvelope && !splitOn;
+    $('#tx-envelope').required = needsEnvelope && !splitOn && !editingNoEnvelope;
     $('#split-toggle').hidden = !(kind === 'spend' && B.isOnBudget(budget, from)) || splitOn;
     $('#split-box').hidden = !splitOn;
     $('#tx-to-field').hidden = kind !== 'transfer';
@@ -2212,6 +2310,10 @@
     const f = $('#tx-form');
     const legs = main.splitId ? B.splitLegs(budget, main.id) : [main];
     const kind = B.transactionKind(main);
+    // Money out of a budget account without an envelope (a negative starting
+    // balance or adjustment) can stay without one.
+    editingNoEnvelope = !main.transferId && !main.envelopeId && main.amount < 0;
+    renderEnvelopeOptions({ include: main.envelopeId, noEnvelope: editingNoEnvelope });
     { const radio = f.querySelector(`input[name="kind"][value="${CSS.escape(String(kind))}"]`); if (radio) radio.checked = true; }
     f.date.value = main.date;
     f.payee.value = main.payee || '';
@@ -2282,6 +2384,7 @@
       note: f.note.value,
       amount: Math.abs(cents),
       envelopeId: $('#tx-envelope-field').hidden ? null : f.envelopeId.value,
+      noEnvelope: editingNoEnvelope,
       accountId: f.accountId.value || null,
       toAccountId: kind === 'transfer' ? f.toAccountId.value : null,
     };
@@ -2300,14 +2403,17 @@
         scheduled = B.applyRecurring(budget, today) === 0;
       } else if (editingTx) {
         const old = budget.transactions.find((x) => x.id === editingTx);
+        const oldCopy = old ? { ...old } : null;
         if (lines) {
           const sid = old && old.splitId;
           B.removeTransaction(budget, editingTx);
           main = B.addSplit(budget, { ...fields, lines, splitId: sid, keepId: editingTx, receiptId });
+          B.keepHistory(oldCopy, main);
         } else if (old && old.splitId) {
           B.removeTransaction(budget, editingTx);
           main = B.addTransaction(budget, fields);
           main.id = editingTx;
+          B.keepHistory(oldCopy, main);
         } else {
           main = B.updateTransaction(budget, editingTx, fields);
         }
@@ -2415,7 +2521,7 @@
   let colorGroup = null;
   function openColor(group) {
     colorGroup = group;
-    const current = budget.groupColors[group];
+    const current = B.groupColor(budget, group);
     $('#color-title').textContent = `Colour of ${group}`;
     $('#color-swatches').innerHTML = Array.from({ length: B.GROUP_COLORS }, (_, i) =>
       `<button type="button" class="sw-${i}${i === current ? ' on' : ''}" data-action="set-color" data-color="${i}" aria-label="Colour ${i + 1}"></button>`).join('');
@@ -2446,6 +2552,8 @@
       if ((res.revision || 0) !== revision && !dirty && !inFlight) {
         budget = res.budget ? B.fromJSON(res.budget, { trusted: true }) : B.create();
         revision = res.revision || 0;
+        // Undo would bring back this device's older copy over the new one.
+        undoStack.length = 0;
         render();
         setSync(`Updated from another device at ${new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`);
       }
@@ -3411,17 +3519,17 @@
       source: f.source.value,
       ids: [...f.querySelectorAll('input[name=pick]:checked')].map((i) => i.value),
     };
-    try {
+    const problem = tryChange(() => {
       if (Number.isNaN(fields.amount)) throw new Error('Enter an amount like 10000.00.');
       if (editingGoal) B.updateGoal(budget, editingGoal, fields);
       else B.addGoal(budget, fields);
-    } catch (err) {
-      $('#goal-error').textContent = err.message;
+    }, `${editingGoal ? 'Changed' : 'Added'} the goal ${fields.name}`);
+    if (problem) {
+      $('#goal-error').textContent = problem;
       $('#goal-error').hidden = false;
       return;
     }
     $('#goal-dialog').close();
-    attempt(() => {});
   });
 
   // Loans: off-budget accounts with loan details, plus a calculator.
@@ -3679,21 +3787,23 @@
       fail(err.message);
       return;
     }
-    let target = editingLoan && budget.accounts.find((a) => a.id === editingLoan);
-    if (!target) {
-      if (f.account.value === 'new') {
-        const owed = B.parseMoney(f.owed.value);
-        if (!f.name.value.trim()) { fail('Give the loan a name.'); return; }
-        if (Number.isNaN(owed) || owed <= 0) { fail('Enter how much is owed today.'); return; }
-        target = B.addAccount(budget, { name: f.name.value, balance: -owed, date: todayISO(), offBudget: true });
-      } else {
-        target = budget.accounts.find((a) => a.id === f.account.value);
+    const problem = tryChange(() => {
+      let target = editingLoan && budget.accounts.find((a) => a.id === editingLoan);
+      if (!target) {
+        if (f.account.value === 'new') {
+          const owed = B.parseMoney(f.owed.value);
+          if (!f.name.value.trim()) throw new Error('Give the loan a name.');
+          if (Number.isNaN(owed) || owed <= 0) throw new Error('Enter how much is owed today.');
+          target = B.addAccount(budget, { name: f.name.value, balance: -owed, date: todayISO(), offBudget: true });
+        } else {
+          target = budget.accounts.find((a) => a.id === f.account.value);
+        }
       }
-    }
-    if (!target) { fail('Pick an account.'); return; }
-    target.loan = loan;
+      if (!target) throw new Error('Pick an account.');
+      target.loan = loan;
+    }, 'Saved the loan details');
+    if (problem) { fail(problem); return; }
     $('#loan-dialog').close();
-    attempt(() => {});
   });
 
   // Backup
@@ -3888,20 +3998,20 @@
       if (type === 'repeating') { target.every = Number(f.every.value); target.next = f.next.value; }
       if (type === 'weekly') target.weekday = Number(f.weekday.value);
     }
-    try {
+    const problem = tryChange(() => {
       B.updateEnvelope(budget, editingTarget, {
         ...readEnvFields(f, 'envName'), carryOverspending: f.carryOverspending.checked,
         hidden: f.envHidden.checked,
       });
       B.setTarget(budget, editingTarget, target);
-    } catch (err) {
-      $('#target-error').textContent = err.message;
+    }, 'Changed the envelope');
+    if (problem) {
+      $('#target-error').textContent = problem;
       $('#target-error').hidden = false;
       return;
     }
     $('#target-error').hidden = true;
     $('#target-dialog').close();
-    attempt(() => {});
   });
 
   async function importActual(file) {

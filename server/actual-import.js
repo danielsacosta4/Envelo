@@ -112,8 +112,14 @@ const flag = (v) => v === true || v === 1 || v === '1' || v === 'true';
 function intDate(n) {
   const s = String(n);
   if (!/^\d{8}$/.test(s)) return null;
+  const y = Number(s.slice(0, 4)); const m = Number(s.slice(4, 6)); const d = Number(s.slice(6, 8));
+  if (m < 1 || m > 12 || d < 1 || new Date(Date.UTC(y, m - 1, d)).getUTCMonth() !== m - 1) return null;
   return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
 }
+
+// Text cut to the lengths the budget check accepts, so an import never
+// produces a budget that can't be saved.
+const cut = (v, max) => String(v || '').slice(0, max);
 
 function intMonth(n) {
   const s = String(n);
@@ -140,7 +146,7 @@ function actualToEnvelo(rows, { currency = 'EUR' } = {}) {
     accountIds.set(a.id, id);
     const off = flag(a.offbudget);
     if (off) offBudget.add(a.id);
-    budget.accounts.push({ id, name: String(a.name || 'Account'), offBudget: off, reconciledAt: null, reconciledBalance: null });
+    budget.accounts.push({ id, name: cut(a.name || 'Account', 200), offBudget: off, reconciledAt: null, reconciledBalance: null });
   }
   summary.accounts = budget.accounts.length;
   summary.offBudgetAccounts = offBudget.size;
@@ -159,7 +165,7 @@ function actualToEnvelo(rows, { currency = 'EUR' } = {}) {
     }
     const id = newId();
     envelopeIds.set(c.id, id);
-    budget.envelopes.push({ id, name: String(c.name || 'Envelope'), group: group ? String(group.name) : 'General', target: null });
+    budget.envelopes.push({ id, name: cut(c.name || 'Envelope', 200), group: group ? cut(group.name, 200) || 'General' : 'General', target: null });
   }
   let uncategorizedId = null;
   const uncategorized = () => {
@@ -192,8 +198,8 @@ function actualToEnvelo(rows, { currency = 'EUR' } = {}) {
     const tx = {
       id: newId(),
       date,
-      payee: flag(t.starting_balance_flag) ? 'Starting balance' : payeeName(t.description || (parent && parent.description)),
-      note: String(t.notes || ''),
+      payee: flag(t.starting_balance_flag) ? 'Starting balance' : cut(payeeName(t.description || (parent && parent.description)), 500),
+      note: cut(t.notes, 2000),
       amount,
       envelopeId: null,
       accountId,
