@@ -384,9 +384,10 @@ test('off-budget accounts keep a balance but never touch the budget', () => {
   // Money coming into the budget from an off-budget account is income.
   B.addTransaction(b, { kind: 'transfer', date: '2026-10-04', amount: 20000, accountId: inv.id, toAccountId: chk.id });
   assert.equal(B.readyToAssign(b, '2026-10'), 70000);
-  // Reports leave off-budget activity out.
+  // Reports leave off-budget activity out, and a starting balance is money
+  // you already had, not income.
   const r = B.report(b, '2026-10', 1);
-  assert.deepEqual(r.income, [120000]);
+  assert.deepEqual(r.income, [20000]);
   assert.deepEqual(r.spending, [50000]);
   // Reconciling an off-budget account does not touch Ready to Assign.
   B.reconcileAccount(b, inv.id, 480000, '2026-10-05');
@@ -917,4 +918,51 @@ test('moving money or adding an account fails without changing anything', () => 
   assert.throws(() => B.addAccount(b, { name: 'X', balance: 1.5 }));
   assert.throws(() => B.addAccount(b, { name: 'X', balance: 100, date: '2026-02-30x' }));
   assert.equal(JSON.stringify(b), before);
+});
+
+test('bank files: thousands, same-day order, and links that would orphan rows', () => {
+  const C = require('../src/bank-csv.js');
+  assert.equal(C.detectDecimal(['1.000', '2.500']), ',');
+  assert.equal(C.detectDecimal(['1,000', '2,500']), '.');
+  // Every row on one day, newest first: the running balance tells the order.
+  const rows = [
+    { date: '2026-05-01', amount: -500, balance: 9000 },
+    { date: '2026-05-01', amount: -500, balance: 9500 },
+    { date: '2026-05-01', amount: 10000, balance: 10000 },
+  ];
+  assert.deepEqual(C.endBalance(rows), { date: '2026-05-01', balance: 9000 });
+  assert.deepEqual(C.endBalance([...rows].reverse()), { date: '2026-05-01', balance: 9000 });
+  const b = B.create();
+  const a1 = B.addAccount(b, { name: 'A' });
+  const a2 = B.addAccount(b, { name: 'B' });
+  const t = B.addTransaction(b, { kind: 'transfer', date: '2026-05-02', amount: 100, accountId: a1.id, toAccountId: a2.id });
+  const other = B.addTransaction(b, { kind: 'income', date: '2026-05-02', amount: 100, accountId: a2.id });
+  assert.throws(() => B.linkTransfer(b, t.id, other.id), /already/);
+});
+
+test('a payee starting with "Transfer" (Transferência, TransferWise) is imported', () => {
+  const b = B.create();
+  const csv = 'Date,Payee,Category,Amount\n2026-05-01,Transferência MB Way,Food,-5\n2026-05-02,Transfer : Savings,,-5\n';
+  B.importTransactionsCsv(b, csv);
+  assert.deepEqual(b.transactions.map((t) => t.payee), ['Transferência MB Way']);
+});
+
+test('money parsing refuses typos instead of reading a bigger amount', () => {
+  assert.equal(B.parseMoney('1.234,56'), 123456);
+  assert.equal(B.parseMoney('€ 12,50'), 1250);
+  assert.equal(B.parseMoney('-€5'), -500);
+  assert.ok(Number.isNaN(B.parseMoney('1.2345')));
+  assert.ok(Number.isNaN(B.parseMoney('1,2,3')));
+  assert.ok(Number.isNaN(B.parseMoney('12,345.6.7')));
+});
+
+test('goal pace counts months spent in the negative', () => {
+  const b = B.create();
+  const acct = B.addAccount(b, { name: 'Checking', balance: -400000, date: '2026-01-01' });
+  for (const [d, amt] of [['2026-02-01', 100000], ['2026-03-01', 100000], ['2026-04-01', 200000]]) {
+    B.addTransaction(b, { kind: 'income', date: d, amount: amt, accountId: acct.id });
+  }
+  // -4000, -3000, -2000, 0: 4000 gained over three months.
+  const st = B.goalStatus(b, { amount: 500000, source: 'accounts', ids: [acct.id] }, '2026-04', 4);
+  assert.equal(st.rate, 133333);
 });

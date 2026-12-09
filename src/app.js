@@ -136,7 +136,20 @@
     el.classList.toggle('sync-error', isError);
   }
 
+  // Streaks walk the whole history: worked out once per change of the budget,
+  // not on every redraw. Every change goes through scheduleSave, and a budget
+  // from elsewhere is a new object, so either one starts a fresh cache.
+  let changeCount = 0;
+  const streakCache = new WeakMap();
+  function streaksFor(m) {
+    let c = streakCache.get(budget);
+    if (!c || c.changeCount !== changeCount) { c = { changeCount, byMonth: new Map() }; streakCache.set(budget, c); }
+    if (!c.byMonth.has(m)) c.byMonth.set(m, B.streaks(budget, m));
+    return c.byMonth.get(m);
+  }
+
   function scheduleSave() {
+    changeCount++;
     dirty = true;
     setSync('Saving…');
     clearTimeout(saveTimer);
@@ -722,7 +735,15 @@
           ${hiddenRows.map((e) => envelopeRow(e, true)).join('')}` : ''}
       </section>`);
     }
+    // Redrawing replaces the inputs: keep the cursor in the amount it was in
+    // (tabbing from one amount to the next redraws in between).
+    const act = document.activeElement;
+    const focusEnv = act && act.matches && act.matches('#envelope-rows input[data-env]') ? act.dataset.env : null;
     $('#envelope-rows').innerHTML = parts.join('');
+    if (focusEnv) {
+      const again = $('#envelope-rows').querySelector(`input[data-env="${CSS.escape(focusEnv)}"]`);
+      if (again) { again.focus(); again.select(); }
+    }
     $('#envelope-rows').classList.toggle('reordering', reordering);
     $('#reorder-btn').setAttribute('aria-pressed', String(reordering));
     $('#reorder-btn').textContent = reordering ? 'Done' : 'Reorder';
@@ -756,7 +777,7 @@
         <p>${st.paidOff ? 'Paid off 🎉' : st.plan.neverPaysOff ? 'The payment does not cover the interest' : `Debt free ${esc(fmtMonth(st.plan.payoffMonth))}`}${st.progress != null ? ` · ${Math.round(st.progress * 100)}% repaid` : ''}</p>
         <button type="button" class="link" data-view="loans">Loans →</button></section>`;
     })() : '';
-    const sk = B.streaks(budget, B.shiftMonth(thisMonth(), -1));
+    const sk = streaksFor(B.shiftMonth(thisMonth(), -1));
     const best = [
       [sk.allAssigned, `month${sk.allAssigned === 1 ? '' : 's'} with every ${currencyWord()} assigned`],
       [sk.noOverspending, `month${sk.noOverspending === 1 ? '' : 's'} without overspending`],
@@ -1177,6 +1198,15 @@
   }
 
   // Search across every transaction.
+  // Jumping to Search from another page starts from a clean search, so an
+  // old account or date filter can't hide what you came to see.
+  function resetSearchFilters() {
+    $('#search-q').value = '';
+    $('#search-account').innerHTML = '<option value=""></option>';
+    $('#search-envelope').innerHTML = '<option value=""></option>';
+    $('#search-from').value = '';
+    $('#search-to').value = '';
+  }
   function renderSearch() {
     const acctSel = $('#search-account');
     const envSel = $('#search-envelope');
@@ -1229,8 +1259,12 @@
     } catch (err) { showError(err.message); }
   });
 
+  // The invite list is asked for when Settings is opened, not on every
+  // redraw of every page.
+  let invitesShown = false;
   function renderSettings() {
-    renderInvites();
+    if (currentView !== 'settings') invitesShown = false;
+    else if (!invitesShown) { invitesShown = true; renderInvites(); }
     $('#theme').value = readTheme();
     $('#density').value = readDensity();
     $('#font').value = readFont();
@@ -1429,7 +1463,11 @@
     // A brand-new budget gets the setup guide.
     if (!budget.envelopes.length && !budget.accounts.length && !budget.transactions.length) openWelcome();
     // The home-screen shortcut "Add a transaction" opens the form.
-    if (new URLSearchParams(location.search).get('add') === '1') openTx();
+    if (new URLSearchParams(location.search).get('add') === '1') {
+      openTx();
+      // Only once: reloading the page must not open the form again.
+      try { history.replaceState(null, '', location.pathname + location.hash); } catch { /* ignore */ }
+    }
   }
 
   // Steps of signing in: the password, then (if needed) a code or a new password.
@@ -1689,7 +1727,7 @@
         break;
       }
       case 'payee-transactions': {
-        $('#search-envelope').innerHTML = '<option value=""></option>';
+        resetSearchFilters();
         $('#search-q').value = btn.dataset.payee;
         goTo('search');
         break;
@@ -1711,10 +1749,10 @@
       }
       case 'clear-payee-selection': payeeSelection.clear(); renderPayees(); break;
       case 'categorise': {
+        resetSearchFilters();
         const sel = $('#search-envelope');
         sel.innerHTML = `<option value="${esc(btn.dataset.id)}"></option>`;
         sel.value = btn.dataset.id;
-        $('#search-q').value = '';
         goTo('search');
         break;
       }
@@ -1958,6 +1996,12 @@
       B.addAccount(budget, { name: f.acctName.value, balance: bal, date: todayISO(), offBudget: f.offBudget.checked });
     }, `Added the account ${f.acctName.value}`);
     if (ok) f.reset();
+  });
+
+  // Assigned amounts are replaced, not appended to: typing after "1.50"
+  // would otherwise give "1.500", which reads as one thousand five hundred.
+  document.addEventListener('focusin', (ev) => {
+    if (ev.target.matches && ev.target.matches('input[data-env]')) ev.target.select();
   });
 
   document.addEventListener('change', (ev) => {
@@ -2819,6 +2863,11 @@
     const { transactions, errors } = C.toTransactions(L);
     const marked = C.markDuplicates(transactions, budget.transactions.filter((t) => t.accountId === csv.accountId));
     csv.rows = marked;
+    // Envelope picks made by hand survive changing a column or the date format.
+    if (!csv.picks) csv.picks = new Map();
+    const pickKey = (t) => `${C.dupKey(t)}|${t.occurrence || 0}`;
+    { const n = new Map(); for (const t of marked) { const k = C.dupKey(t); t.occurrence = n.get(k) || 0; n.set(k, t.occurrence + 1); } }
+    for (const t of marked) if (csv.picks.has(pickKey(t))) t.envelopeId = csv.picks.get(pickKey(t));
     const fresh = marked.filter((t) => !t.duplicate);
     // Rows that mirror a transaction in another account are a transfer.
     if (onBudget) {
@@ -2842,14 +2891,18 @@
       const r = B.applyPayeeRule(budget, t.bankPayee);
       t.payee = r.payee;
       if (onBudget && r.envelopeId && t.amount < 0 && t.envelopeId === undefined) t.envelopeId = r.envelopeId;
+      // Payee memory for every row, not only the ones shown.
+      if (onBudget && t.envelopeId === undefined) {
+        const mem = B.payeeMemory(budget, t.payee);
+        if (mem && mem.envelopeId && (t.amount < 0) === (mem.kind === 'spend')) t.envelopeId = mem.envelopeId;
+      }
     }
     const colOptions = (role) => `<option value="-1">—</option>${L.header.map((h, i) => `<option value="${i}" ${L.columns[role] === i ? 'selected' : ''}>${esc(h || `Column ${i + 1}`)}</option>`).join('')}`;
     const how = L.preset ? `Recognised a <b>${esc(L.presetName)}</b> export.`
       : acct && acct.csvLayout && acct.csvLayout.signature === L.signature ? 'Using the layout from last time.'
       : 'Worked out the layout. Check the columns below.';
     const envOpts = (t) => {
-      const mem = B.payeeMemory(budget, t.payee);
-      const pick = t.envelopeId !== undefined ? t.envelopeId : mem && mem.envelopeId && (t.amount < 0) === (mem.kind === 'spend') ? mem.envelopeId : '';
+      const pick = t.envelopeId !== undefined ? t.envelopeId : '';
       t.envelopeId = pick;
       const first = t.amount > 0 ? 'Income → Ready to Assign' : 'To categorise';
       const other = t.matchId && budget.transactions.find((x) => x.id === t.matchId);
@@ -2889,10 +2942,13 @@
     $('#csv-datefmt').addEventListener('change', (ev) => { L.dateFormat = ev.target.value; renderCsv(); });
     $('#csv-decimal').addEventListener('change', (ev) => { L.decimal = ev.target.value; renderCsv(); });
     document.querySelectorAll('[data-csv-env]').forEach((sel) => sel.addEventListener('change', () => {
-      csv.rows[Number(sel.dataset.csvEnv)].envelopeId = sel.value;
+      const row = csv.rows[Number(sel.dataset.csvEnv)];
+      row.envelopeId = sel.value;
+      csv.picks.set(`${C.dupKey(row)}|${row.occurrence || 0}`, sel.value);
       renderCsvSummary();
     }));
-    csv.fixStart = true;
+    // Ticked by default; unticking it sticks until another file is chosen.
+    if (csv.fixStart === undefined) csv.fixStart = true;
     csv.endBalance = C.endBalance(transactions);
     renderCsvSummary();
     $('#csv-back').addEventListener('click', () => { csv.layout = null; renderCsv(); });
@@ -2908,6 +2964,8 @@
       if (text.includes('�')) text = new TextDecoder('windows-1252').decode(buf);
       const acct = budget.accounts.find((a) => a.id === csv.accountId);
       csv.text = text;
+      csv.picks = new Map();
+      csv.fixStart = undefined;
       csv.layout = C.analyze(text, acct && acct.csvLayout);
       renderCsv();
     } catch (err) {
@@ -3320,7 +3378,7 @@
     const m = recapMonth || B.shiftMonth(thisMonth(), -1);
     const r = B.recap(budget, m);
     const [y] = m.split('-');
-    const sk = B.streaks(budget, m);
+    const sk = streaksFor(m);
     const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
     const saveRate = pct(r.saved, r.income);
     const vsBefore = r.spendingBefore ? r.spending - r.spendingBefore : null;
@@ -3449,7 +3507,13 @@
 
     // Celebrate each milestone once, the first time it is seen this month or later.
     // An envelope target keeps its celebrated milestone on the envelope.
-    if (month >= thisMonth()) {
+    if (month >= thisMonth()) setTimeout(() => celebrateGoals(statuses, fromEnv), 0);
+  }
+
+  // Run after drawing, so drawing the page never changes the budget itself.
+  function celebrateGoals(statuses, fromEnv) {
+    if (currentView !== 'goals') return;
+    {
       // An envelope target seen here for the first time starts from where it is.
       let silent = false;
       for (const [g, st] of fromEnv) {

@@ -409,6 +409,11 @@
     const inn = b.transactions.find((t) => t.id === inId);
     if (!out || !inn || out.amount !== -inn.amount || out.accountId === inn.accountId) throw new Error('These do not make a transfer.');
     if (!isOnBudget(b, out.accountId) || !isOnBudget(b, inn.accountId)) throw new Error('Only transfers between budget accounts can be linked.');
+    // Linking a row that is already half of a transfer, or one line of a
+    // split, would leave its other half or lines behind.
+    if (out.transferId || inn.transferId) throw new Error('One of these is already a transfer.');
+    if (out.splitId || inn.splitId) throw new Error('A split transaction cannot be linked as a transfer.');
+    if (out.amount >= 0) throw new Error('These do not make a transfer.');
     const transferId = newId();
     Object.assign(out, { transferId, toAccountId: inn.accountId, envelopeId: null });
     Object.assign(inn, { transferId, toAccountId: out.accountId, envelopeId: null });
@@ -956,7 +961,9 @@
       const i = index.get(monthOf(t.date));
       if (i === undefined) continue;
       if (!t.envelopeId) {
-        if (!countsAsIncome(b, t)) continue;
+        // Money you already had (starting balances) and reconciliation fixes
+        // are not income you earned that month.
+        if (!countsAsIncome(b, t) || t.payee === 'Starting balance' || t.adjustment) continue;
         income[i] += t.amount;
         continue;
       }
@@ -1162,14 +1169,29 @@
   }
 
   // Accepts "1234.56", "1,234.56", "1.234,56", "12,5", "-40". Returns cents or NaN.
+  // "12,50", "12.50", "1.234,56", "1,234.56", "€ 12", "-5" -> cents.
+  // Anything else (three or more decimals, mixed separators that make no
+  // sense, letters) is NaN, so a typo is refused instead of being read as
+  // a much bigger amount.
+  const CURRENCY_MARK = /^(?:EUR|€|\$|£)|(?:EUR|€|\$|£)$/gi;
   function parseMoney(text) {
-    const s = String(text ?? '').trim().replace(/\s/g, '');
-    const m = s.match(/^(-?[\d.,]*?)(?:[.,](\d{1,2}))?$/);
-    if (!m || !/\d/.test(m[1])) return NaN;
-    const neg = m[1].startsWith('-');
-    const digits = m[1].replace(/[-.,]/g, '');
-    const frac = Number((m[2] || '').padEnd(2, '0'));
-    const cents = Number(digits) * 100 + frac;
+    let s = String(text ?? '').replace(/[\s\u00a0\u202f]/g, '').replace(CURRENCY_MARK, '');
+    let neg = false;
+    if (/^[-−]/.test(s)) { neg = true; s = s.slice(1).replace(CURRENCY_MARK, ''); }
+    let int;
+    let frac;
+    let m = s.match(/^(\d*)(?:[.,](\d{1,2}))?$/);
+    if (m && (m[1] || m[2])) {
+      int = m[1] || '0';
+      frac = m[2] || '';
+    } else {
+      m = s.match(/^(\d{1,3}(?:([.,'])\d{3})(?:\2\d{3})*)(?:([.,])(\d{1,2}))?$/);
+      if (!m || (m[3] && m[3] === m[2])) return NaN;
+      int = m[1].replace(/[.,']/g, '');
+      frac = m[4] || '';
+    }
+    const cents = Number(int) * 100 + Number(frac.padEnd(2, '0'));
+    if (!Number.isSafeInteger(cents)) return NaN;
     return neg ? -cents : cents;
   }
 
@@ -1349,7 +1371,7 @@
       if (iAmount >= 0) cents = parseMoney(get(iAmount));
       else cents = (parseMoney(get(iIn) || '0') || 0) - (parseMoney(get(iOut) || '0') || 0);
       const payee = get(iPayee);
-      if (!date || Number.isNaN(cents) || cents === 0 || /^transfer\b/i.test(payee)) {
+      if (!date || Number.isNaN(cents) || cents === 0 || /^transfer\s*(?::|to\s|from\s)/i.test(payee)) {
         result.skipped++;
         continue;
       }
@@ -1584,7 +1606,8 @@
     // of that much a month, not a third of it.
     const last = history.length - 1;
     let from = Math.max(0, last - 3);
-    while (from < last - 1 && history[from].value <= 0 && history[from + 1].value <= 0) from++;
+    // A negative value (net worth while in debt) is progress too, not "not started".
+    while (from < last - 1 && history[from].value === 0 && history[from + 1].value === 0) from++;
     const span = last - from || 1;
     const rate = Math.round((value - history[from].value) / span);
     let eta = null;

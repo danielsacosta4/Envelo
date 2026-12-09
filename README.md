@@ -171,7 +171,10 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
 
 - Serve Envelo over **HTTPS** before using it outside your home network. The
   server speaks plain HTTP. Put a reverse proxy with a certificate in front and
-  set `TRUST_PROXY=1` (the installers do).
+  set `TRUST_PROXY=1` (the installers do). Let the proxy pass request bodies of
+  up to 50 MB, or large budgets can't be saved (nginx:
+  `client_max_body_size 50m;`, which Nginx Proxy Manager takes under the
+  host's Advanced tab).
 - **Sign-up is invite-only** after the first account. Invite people in
   Settings, by sharing envelopes with them, or with `envelo invite <email>`;
   `envelo registration open|invite|closed` changes the mode.

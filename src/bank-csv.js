@@ -101,6 +101,10 @@
       else if (/\.\d{1,2}$/.test(v)) point++;
       else if (/\d\.\d{3},/.test(v)) comma++;
       else if (/\d,\d{3}\./.test(v)) point++;
+      // "1.000" or "12.500.000" alone: thousands, so the decimal is a comma
+      // (three decimals do not happen in bank amounts). Same the other way.
+      else if (/^-?\d{1,3}(\.\d{3})+$/.test(v)) comma++;
+      else if (/^-?\d{1,3}(,\d{3})+$/.test(v)) point++;
     }
     return comma > point ? ',' : '.';
   }
@@ -304,7 +308,17 @@
   function endBalance(transactions) {
     const withBal = transactions.filter((t) => t.balance !== null && t.balance !== undefined);
     if (!withBal.length) return null;
-    const newestFirst = withBal[0].date > withBal[withBal.length - 1].date;
+    // The running balance shows the order best: in an oldest-first file each
+    // row's balance is the one before plus its amount. Dates decide only when
+    // the balances can't (for example, when every row has the same date).
+    let older = 0;
+    let newer = 0;
+    for (let i = 1; i < withBal.length; i++) {
+      const a = withBal[i - 1]; const b = withBal[i];
+      if (a.balance + b.amount === b.balance) older++;
+      if (b.balance + a.amount === a.balance) newer++;
+    }
+    const newestFirst = newer !== older ? newer > older : withBal[0].date > withBal[withBal.length - 1].date;
     const latest = withBal.reduce((d, t) => (t.date > d ? t.date : d), withBal[0].date);
     const onLatest = withBal.filter((t) => t.date === latest);
     const row = newestFirst ? onLatest[0] : onLatest[onLatest.length - 1];

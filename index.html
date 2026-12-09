@@ -20,7 +20,7 @@
         <button type="button" class="active" data-auth-mode="login" role="tab">Sign in</button>
         <button type="button" data-auth-mode="register" role="tab">Create account</button>
       </div>
-      <p id="auth-message" class="auth-message" hidden></p>
+      <p id="auth-message" class="auth-message" role="alert" hidden></p>
       <div id="auth-fields" class="stack">
         <label>Email <input type="email" name="email" required autocomplete="email"></label>
         <label>Password <input type="password" id="auth-password" name="password" required minlength="8" autocomplete="current-password"></label>
@@ -74,7 +74,7 @@
   </header>
   <div id="stats" class="stats"></div>
 
-  <div id="error" class="error" hidden></div>
+  <div id="error" class="error" role="alert" hidden></div>
 
   <h1 class="print-title">Envelo · <span id="print-month"></span></h1>
 
@@ -406,7 +406,7 @@
           <label>Current password <input type="password" name="current" required autocomplete="current-password"></label>
           <label>New password <input type="password" name="next" required minlength="8" autocomplete="new-password"></label>
           <label>Repeat new password <input type="password" name="repeat" required minlength="8" autocomplete="new-password"></label>
-          <p id="password-msg" class="auth-message" hidden></p>
+          <p id="password-msg" class="auth-message" role="alert" hidden></p>
           <button type="submit" class="btn">Change password</button>
           <p class="hint">Your other devices are signed out when the password changes.</p>
         </form>
@@ -504,7 +504,7 @@
         <label class="btn sm file-btn">📎 Attach a photo or PDF<input type="file" id="tx-receipt" class="file-input" accept="image/*,application/pdf,.pdf"></label>
         <div id="tx-receipt-preview" class="receipt-preview"></div>
       </div>
-      <p id="tx-error" class="auth-message" hidden></p>
+      <p id="tx-error" class="auth-message" role="alert" hidden></p>
       <div class="row">
         <button type="submit" class="btn primary grow" id="tx-submit">Save transaction</button>
         <button type="button" class="btn" id="tx-cancel" data-action="close-tx">Cancel</button>
@@ -549,7 +549,7 @@
       <label>From <select name="from"></select></label>
       <label>To <select name="to"></select></label>
       <label>Amount <input type="text" name="amount" inputmode="decimal" required placeholder="0.00"></label>
-      <p id="move-error" class="auth-message" hidden></p>
+      <p id="move-error" class="auth-message" role="alert" hidden></p>
       <div class="row">
         <button type="submit" class="btn primary">Move</button>
         <button type="button" class="btn" data-action="close-dialog">Cancel</button>
@@ -566,7 +566,7 @@
   <dialog id="target-dialog" class="modal">
     <form id="target-form" class="stack" autocomplete="off">
       <h2 id="target-title">Envelope</h2>
-      <p id="target-error" class="auth-message" hidden></p>
+      <p id="target-error" class="auth-message" role="alert" hidden></p>
       <div class="name-row">
         <div class="sticker-field">
           <span class="field-label">Sticker</span>
@@ -642,7 +642,7 @@
     <form id="reconcile-form" class="stack" autocomplete="off">
       <h2 id="reconcile-title">Reconcile</h2>
       <p class="hint" id="reconcile-info"></p>
-      <p id="reconcile-error" class="auth-message" hidden></p>
+      <p id="reconcile-error" class="auth-message" role="alert" hidden></p>
       <label>Balance your bank shows <input type="text" name="bank" inputmode="decimal" required></label>
       <label>As of <input type="date" name="date" required></label>
       <div class="row">
@@ -667,7 +667,7 @@
   <dialog id="share-dialog" class="modal">
     <form id="share-form" class="stack" autocomplete="off">
       <h2 id="share-title">Share envelopes</h2>
-      <p id="share-error" class="auth-message" hidden></p>
+      <p id="share-error" class="auth-message" role="alert" hidden></p>
       <label>Their email <input type="email" name="member" required placeholder="partner@example.com"></label>
       <label>They can
         <select name="role">
@@ -687,7 +687,7 @@
   <dialog id="goal-dialog" class="modal">
     <form id="goal-form" class="stack" autocomplete="off">
       <h2 id="goal-title">New goal</h2>
-      <p id="goal-error" class="auth-message" hidden></p>
+      <p id="goal-error" class="auth-message" role="alert" hidden></p>
       <label>Name <input type="text" name="name" maxlength="60" required placeholder="Emergency fund"></label>
       <label>Amount to reach <input type="text" name="amount" inputmode="decimal" required placeholder="10000.00"></label>
       <label>By <span class="optional">(optional)</span> <input type="month" name="by"></label>
@@ -710,7 +710,7 @@
   <dialog id="loan-dialog" class="modal">
     <form id="loan-form" class="stack" autocomplete="off">
       <h2 id="loan-title">Loan details</h2>
-      <p id="loan-error" class="auth-message" hidden></p>
+      <p id="loan-error" class="auth-message" role="alert" hidden></p>
       <label id="loan-account-field">Account
         <select name="account"></select>
       </label>
@@ -744,7 +744,7 @@
       <label>Put spending in <span class="optional">(optional)</span><select name="envelopeId"></select></label>
       <p class="hint" id="rule-preview"></p>
       <label class="check"><input type="checkbox" name="applyNow" checked><span>Also apply to existing transactions now <span class="optional">(spending that already has an envelope keeps it)</span></span></label>
-      <p id="rule-error" class="auth-message" hidden></p>
+      <p id="rule-error" class="auth-message" role="alert" hidden></p>
       <div class="row">
         <button type="submit" class="btn primary">Save rule</button>
         <button type="button" class="btn" data-action="close-dialog">Cancel</button>
