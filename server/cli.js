@@ -141,7 +141,8 @@ function stamp(date = new Date()) {
 }
 
 function tar(args) {
-  const r = spawnSync('tar', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const bin = (testMode() && process.env.ENVELO_TEST_TAR) || 'tar';
+  const r = spawnSync(bin, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (r.error) throw new Error(`Cannot run tar: ${r.error.message}`);
   return r;
 }
@@ -179,7 +180,11 @@ function backup(dir) {
     fs.closeSync(fs.openSync(out, 'wx', 0o600));
     const parts = BACKUP_PARTS.filter((p) => fs.existsSync(path.join(dataDir, p)));
     const r = tar(['-czf', out, '-C', dataDir, ...parts, '-C', keyDir, BACKUP_KEY]);
-    if (r.status !== 0) {
+    if (r.status === 1) {
+      // GNU tar: some file changed while it was read (Envelo was saving).
+      // db.json is replaced in one rename, so the copy in the archive is whole.
+      console.error(`Warning: a file changed while it was being read; the backup was kept.\n${(r.stderr || '').trim()}`);
+    } else if (r.status !== 0) {
       fs.rmSync(out, { force: true });
       throw new Error(`tar could not write the backup: ${(r.stderr || '').trim()}`);
     }
@@ -191,7 +196,8 @@ function backup(dir) {
 }
 
 // Steps that change the system go through these two, so tests can run
-// without systemd or root: with ENVELO_TEST_NO_SYSTEMCTL=1 they do nothing.
+// without systemd or root: with ENVELO_TEST_NO_SYSTEMCTL=1 they do nothing
+// (chown only notes what it would do in ENVELO_TEST_LOG, if set).
 const testMode = () => process.env.ENVELO_TEST_NO_SYSTEMCTL === '1';
 function systemctl(action) {
   if (testMode()) return;
@@ -199,8 +205,33 @@ function systemctl(action) {
   if (r.error || r.status !== 0) throw new Error(`systemctl ${action} envelo failed.`);
 }
 function chown(file, uid, gid) {
-  if (testMode()) return;
+  if (testMode()) {
+    if (process.env.ENVELO_TEST_LOG) fs.appendFileSync(process.env.ENVELO_TEST_LOG, `chown ${file} ${uid}:${gid}\n`);
+    return;
+  }
   fs.lchownSync(file, uid, gid);
+}
+
+// The envelo service user's { uid, gid }, or null when there is none.
+function serviceUser() {
+  if (testMode() && process.env.ENVELO_TEST_ENVELO_IDS) {
+    const [uid, gid] = process.env.ENVELO_TEST_ENVELO_IDS.split(':').map(Number);
+    return { uid, gid };
+  }
+  const id = (flag) => {
+    const r = spawnSync('id', [flag, 'envelo'], { encoding: 'utf8' });
+    return r.status === 0 ? Number(r.stdout.trim()) : null;
+  };
+  const uid = id('-u');
+  const gid = id('-g');
+  return uid !== null && gid !== null ? { uid, gid } : null;
+}
+
+// Reads a key file. Unlike secure-store's loadKey it never creates one.
+function readKeyFile(file) {
+  const key = Buffer.from(fs.readFileSync(file, 'utf8').trim(), 'base64');
+  if (key.length !== 32) throw new Error(`${file} is not a 32-byte base64 key.`);
+  return key;
 }
 
 // Checks an extracted backup: only the expected plain files and folders, a
@@ -226,7 +257,7 @@ function checkExtracted(dir) {
   if (!fs.existsSync(keyPath)) throw new Error('The backup has no encryption key (secret.key).');
   let key;
   try {
-    key = store.loadKey(keyPath);
+    key = readKeyFile(keyPath);
   } catch (err) {
     throw new Error(`The key in the backup is damaged: ${err.message}`);
   }
@@ -266,19 +297,15 @@ function copyInto(src, dest, uid, gid) {
   }
 }
 
-// Owner for the restored data: the old data folder's, else the envelo user's.
+// Owner for the restored data: the envelo user (the service runs as it),
+// else the old data folder's owner, else whoever runs this.
 function dataOwner(dataDir) {
+  const user = serviceUser();
+  if (user) return user;
   try {
     const st = fs.statSync(dataDir);
     return { uid: st.uid, gid: st.gid };
   } catch { /* no data folder */ }
-  const id = (flag) => {
-    const r = spawnSync('id', [flag, 'envelo'], { encoding: 'utf8' });
-    return r.status === 0 ? Number(r.stdout.trim()) : null;
-  };
-  const uid = id('-u');
-  const gid = id('-g');
-  if (uid !== null && gid !== null) return { uid, gid };
   return { uid: process.getuid(), gid: process.getgid() };
 }
 
@@ -338,30 +365,37 @@ async function restore(file) {
       fs.renameSync(staged, dataDir);
       staged = null;
 
-      // Install the key from the backup unless it is the one already in use;
-      // the old one is kept next to it.
+      // Install the key from the backup unless it is the one already in use.
+      // The live key file is only read, never created here; an existing one
+      // that differs is kept next to it. The service (group envelo) reads it.
+      const keyExists = fs.existsSync(keyFile);
       let current = null;
-      try { current = store.loadKey(keyFile); } catch { /* none or unreadable */ }
+      if (keyExists) {
+        try { current = readKeyFile(keyFile); } catch { /* damaged: replaced below */ }
+      }
       if (!current || !current.equals(key)) {
-        let mode = 0o640;
-        let owner = { uid: process.getuid(), gid };
-        if (fs.existsSync(keyFile)) {
-          const st = fs.statSync(keyFile);
-          mode = st.mode & 0o777;
-          owner = { uid: st.uid, gid: st.gid };
+        const keyGid = (serviceUser() || { gid }).gid;
+        if (keyExists) {
           keyAside = `${keyFile}.before-restore-${when}`;
           fs.renameSync(keyFile, keyAside);
         }
-        fs.mkdirSync(path.dirname(keyFile), { recursive: true, mode: 0o700 });
+        const keyDir = path.dirname(keyFile);
+        if (!fs.existsSync(keyDir)) {
+          fs.mkdirSync(keyDir, { recursive: true, mode: 0o750 });
+          fs.chmodSync(keyDir, 0o750);
+          chown(keyDir, 0, keyGid);
+        }
         const tmpKey = `${keyFile}.new`;
-        fs.writeFileSync(tmpKey, fs.readFileSync(path.join(tmp, BACKUP_KEY)), { mode: 0o600 });
-        chown(tmpKey, owner.uid, owner.gid);
-        fs.chmodSync(tmpKey, mode);
+        fs.rmSync(tmpKey, { force: true });
+        fs.writeFileSync(tmpKey, fs.readFileSync(path.join(tmp, BACKUP_KEY)), { mode: 0o600, flag: 'wx' });
+        chown(tmpKey, 0, keyGid);
+        fs.chmodSync(tmpKey, 0o640);
         fs.renameSync(tmpKey, keyFile);
         console.log(`Installed the key from the backup in ${keyFile}${keyAside ? ` (the old key is kept as ${keyAside})` : ''}.`);
       }
     } catch (err) {
       // Put the old data and key back, and start Envelo again.
+      let undone = true;
       try {
         if (movedAside) {
           if (fs.existsSync(dataDir)) fs.renameSync(dataDir, `${dataDir}.failed-restore-${when}`);
@@ -369,20 +403,24 @@ async function restore(file) {
         }
         if (keyAside) fs.renameSync(keyAside, keyFile);
       } catch (undoErr) {
-        console.error(`Could not put everything back: ${undoErr.message}. The old data is in ${aside}.`);
+        undone = false;
+        console.error(`Could not put the previous data back: ${undoErr.message}`);
+        if (movedAside) console.error(`The previous data is in ${aside}${keyAside ? ` and the previous key in ${keyAside}` : ''}.`);
       }
       try { systemctl('start'); } catch { /* reported by systemctl */ }
+      if (!undone) throw new Error(`Restore failed and the previous data could NOT be put back automatically. ${err.message}`);
       throw new Error(`Restore failed; the previous data was put back. ${err.message}`);
     }
+    if (movedAside) console.log(`The data from before the restore is kept in ${aside}.`);
     console.log('Starting Envelo...');
     systemctl('start');
-    if (movedAside) console.log(`The data from before the restore is kept in ${aside}.`);
-    if (testMode()) {
+    const healthSeconds = testMode() ? Number(process.env.ENVELO_TEST_HEALTH_SECONDS || 0) : 30;
+    if (!healthSeconds) {
       console.log('Restored.');
-    } else if (await waitHealthy(30)) {
+    } else if (await waitHealthy(healthSeconds)) {
       console.log('Envelo is running with the restored data.');
     } else {
-      console.log('Envelo has not reported healthy yet. See: journalctl -u envelo -n 50');
+      throw new Error(`The data was restored, but Envelo did not report healthy within ${healthSeconds} seconds. See: journalctl -u envelo -n 50`);
     }
   } finally {
     if (staged) fs.rmSync(staged, { recursive: true, force: true });

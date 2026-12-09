@@ -188,3 +188,92 @@ test('unlock calls the admin API with the token', async () => {
     server.close();
   }
 });
+
+// ---- fix round 1 ---------------------------------------------------------
+
+// Lines `chown <file> <uid>:<gid>` that the CLI would have run.
+function chownLog(file) {
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
+}
+
+async function backupOf(s) {
+  const b = await run(['backup', s.out], s.env);
+  assert.equal(b.code, 0, b.stderr);
+  return path.join(s.out, fs.readdirSync(s.out)[0]);
+}
+
+test('restore with no live key installs it 0640 root:envelo in a new 0750 folder', async () => {
+  const s = makeInstall('No key');
+  const file = await backupOf(s);
+  fs.rmSync(s.etc, { recursive: true });
+  const log = path.join(s.root, 'chown.log');
+  const r = await run(['restore', file], { ...s.env, ENVELO_TEST_ENVELO_IDS: '1234:2345', ENVELO_TEST_LOG: log });
+  assert.equal(r.code, 0, r.stderr);
+  assert.doesNotMatch(r.stdout, /old key/);
+  assert.deepEqual(fs.readdirSync(s.etc), ['secret.key']);
+  assert.equal(fs.statSync(s.keyFile).mode & 0o777, 0o640);
+  assert.equal(fs.statSync(s.etc).mode & 0o777, 0o750);
+  assert.equal(fs.readFileSync(s.keyFile, 'utf8').trim(), s.key.toString('base64'));
+  const lines = chownLog(log);
+  assert.ok(lines.includes(`chown ${s.etc} 0:2345`), lines.join('\n'));
+  assert.ok(lines.some((l) => l.startsWith(`chown ${s.keyFile}`) && l.endsWith(' 0:2345')), lines.join('\n'));
+});
+
+test('restore installs a different key as root:envelo 0640 whatever the old key mode was', async () => {
+  const s = makeInstall();
+  const file = await backupOf(s);
+  fs.writeFileSync(s.keyFile, `${crypto.randomBytes(32).toString('base64')}\n`);
+  fs.chmodSync(s.keyFile, 0o600);
+  const log = path.join(s.root, 'chown.log');
+  const r = await run(['restore', file], { ...s.env, ENVELO_TEST_ENVELO_IDS: '1234:2345', ENVELO_TEST_LOG: log });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /old key is kept/);
+  assert.equal(fs.statSync(s.keyFile).mode & 0o777, 0o640);
+  assert.ok(chownLog(log).some((l) => l.startsWith(`chown ${s.keyFile}`) && l.endsWith(' 0:2345')));
+});
+
+test('restored data belongs to the envelo user, not the old folder owner', async () => {
+  const s = makeInstall();
+  const file = await backupOf(s);
+  const log = path.join(s.root, 'chown.log');
+  const r = await run(['restore', file], { ...s.env, ENVELO_TEST_ENVELO_IDS: '1234:2345', ENVELO_TEST_LOG: log });
+  assert.equal(r.code, 0, r.stderr);
+  const dataLines = chownLog(log).filter((l) => l.includes(`${s.dataDir}.restoring-`));
+  assert.ok(dataLines.length >= 3, dataLines.join('\n'));
+  for (const l of dataLines) assert.ok(l.endsWith(' 1234:2345'), l);
+});
+
+test('restore says where the old data is before starting, and fails if Envelo never gets healthy', async () => {
+  const s = makeInstall();
+  const file = await backupOf(s);
+  // Nothing listens on this port.
+  const probe = http.createServer();
+  await new Promise((r) => probe.listen(0, '127.0.0.1', r));
+  const port = probe.address().port;
+  await new Promise((r) => probe.close(r));
+  const r = await run(['restore', file], { ...s.env, PORT: String(port), ENVELO_TEST_HEALTH_SECONDS: '1' });
+  assert.notEqual(r.code, 0);
+  assert.ok(r.stdout.includes('kept in') && r.stdout.indexOf('kept in') < r.stdout.indexOf('Starting Envelo'), r.stdout);
+  assert.match(r.stderr, /did not report healthy/);
+  // The data was restored all the same.
+  assert.equal(readDb(s.dataDir, s.keyFile).budgets.u1.name, 'Home');
+});
+
+test('backup keeps the archive when tar only warns that a file changed', async () => {
+  const s = makeInstall();
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-tar-'));
+  const fake = path.join(bin, 'tar');
+  fs.writeFileSync(fake, '#!/bin/sh\ntar "$@" || exit $?\necho "tar: receipts/u1: file changed as we read it" >&2\nexit 1\n', { mode: 0o755 });
+  const r = await run(['backup', s.out], { ...s.env, ENVELO_TEST_TAR: fake });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stderr, /changed while it was being read/);
+  const files = fs.readdirSync(s.out);
+  assert.equal(files.length, 1);
+  assert.equal(fs.statSync(path.join(s.out, files[0])).mode & 0o777, 0o600);
+  // A real failure (exit 2) still removes it.
+  fs.writeFileSync(fake, '#!/bin/sh\necho "tar: boom" >&2\nexit 2\n', { mode: 0o755 });
+  fs.rmSync(path.join(s.out, files[0]));
+  const bad = await run(['backup', s.out], { ...s.env, ENVELO_TEST_TAR: fake });
+  assert.notEqual(bad.code, 0);
+  assert.deepEqual(fs.readdirSync(s.out), []);
+});
