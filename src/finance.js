@@ -6,14 +6,18 @@
 // Documents come from the server (see the finance feed contract):
 //   { id, source: 'moloni'|'shopify', kind, number, date, due_date, party: {name, nif, country},
 //     net, vat: [{rate, base, amount}], total, status: 'open'|'partial'|'paid'|'void', paid_amount, ... }
-// Void documents are always ignored. Credit notes reduce the side they belong
-// to: a credit note is a SALES credit note (you credited a client) unless it
-// carries side: 'purchase' (a supplier credited you).
+// Void documents are always ignored. Amounts in the feed are non-negative and
+// the kind gives the direction: sale_credit_note reduces revenue and IVA
+// charged, purchase_credit_note reduces costs and IVA deductible.
+// A document linked to a bank transaction (the app stores transaction.docId)
+// counts as paid: pass { linkedDocIds: Set } to leave those out.
 
 (function (root) {
-  const Budget = typeof require === 'function' && typeof module !== 'undefined' && module.exports
+  // Looked up when a function runs, not at load, so the script order in the
+  // page does not matter (budget.js may load after this file).
+  const budget = () => (typeof require === 'function' && typeof module !== 'undefined' && module.exports
     ? require('./budget.js')
-    : root.Budget;
+    : root.Budget);
 
   // ---- dates (UTC, so daylight saving never shifts a day) ----
   const DAY = 86400000;
@@ -39,17 +43,19 @@
 
   // ---- documents ----
   const live = (docs) => (docs || []).filter((d) => d && d.status !== 'void');
-  const isPurchaseSide = (d) => d.kind === 'purchase_invoice' || (d.kind === 'credit_note' && (d.side === 'purchase' || d.side === 'supplier'));
-  const isSaleSide = (d) => d.kind === 'sale_invoice' || (d.kind === 'credit_note' && !isPurchaseSide(d));
+  const isPurchaseSide = (d) => d.kind === 'purchase_invoice' || d.kind === 'purchase_credit_note';
+  const isSaleSide = (d) => d.kind === 'sale_invoice' || d.kind === 'sale_credit_note';
+  const isCreditNote = (d) => d.kind === 'sale_credit_note' || d.kind === 'purchase_credit_note';
   // Credit notes are stored as positive amounts; they always reduce.
-  const signed = (d, cents) => (d.kind === 'credit_note' ? -Math.abs(cents) : cents);
+  const signed = (d, cents) => (isCreditNote(d) ? -Math.abs(cents) : cents);
   const vatTotal = (d) => (d.vat || []).reduce((s, v) => s + (Number(v.amount) || 0), 0);
 
   // ---- owed to you / bills to pay ----
-  function openRows(docs, kind, today) {
+  function openRows(docs, kind, today, linked) {
     const rows = [];
     for (const d of live(docs)) {
       if (d.kind !== kind || (d.status !== 'open' && d.status !== 'partial')) continue;
+      if (linked && linked.has(d.id)) continue;
       const outstanding = (d.total || 0) - (d.paid_amount || 0);
       if (outstanding <= 0) continue;
       const due = d.due_date || d.date;
@@ -71,23 +77,52 @@
     return { rows, total, overdueTotal };
   }
 
-  const owedToYou = (docs, today) => openRows(docs, 'sale_invoice', today);
-  const billsToPay = (docs, today) => openRows(docs, 'purchase_invoice', today);
+  const owedToYou = (docs, today, { linkedDocIds } = {}) => openRows(docs, 'sale_invoice', today, linkedDocIds);
+  const billsToPay = (docs, today, { linkedDocIds } = {}) => openRows(docs, 'purchase_invoice', today, linkedDocIds);
 
   // ---- IVA ----
-  // Portuguese rules (CIVA art. 41, with the deadlines unified by the 2023
-  // State Budget): the periodic return and its payment are due by the 20th of
-  // the second month after the period ends, for both the quarterly and the
-  // monthly regime (Q1 -> 20 May; January -> 20 March). Weekend and holiday
-  // shifts are not applied.
-  function ivaPeriod(docs, { period = 'quarter', today } = {}) {
-    const month = monthOf(today);
-    const [y, m] = month.split('-').map(Number);
-    const firstMonth = period === 'month' ? month : `${y}-${pad(Math.floor((m - 1) / 3) * 3 + 1)}`;
-    const lastMonth = period === 'month' ? month : shiftMonth(firstMonth, 2);
-    const start = `${firstMonth}-01`;
-    const end = lastDayOf(lastMonth);
-    const deadline = `${shiftMonth(lastMonth, 2)}-20`;
+  // Portuguese rules. CIVA art. 41: the periodic return is filed by the 20th of
+  // the second month after the period (monthly regime: after the month;
+  // quarterly regime: after the quarter). CIVA art. 27: the tax is paid by the
+  // 25th of that same month. Since DL 49/2025 both apply to the monthly and the
+  // quarterly regime, and the August deadline moves to September (June and Q2:
+  // filing 20 Sep, payment 25 Sep). A deadline that
+  // falls on a weekend or a national holiday moves to the next working day.
+  function easter(year) {
+    const a = year % 19;
+    const b = Math.floor(year / 100);
+    const c = year % 100;
+    const d = Math.floor(b / 4);
+    const e = b % 4;
+    const f = Math.floor((b + 8) / 25);
+    const g = Math.floor((b - f + 1) / 3);
+    const h = (19 * a + b - d - g + 15) % 30;
+    const i = Math.floor(c / 4);
+    const k = c % 4;
+    const l = (32 + 2 * e + 2 * i - h - k) % 7;
+    const m = Math.floor((a + 11 * h + 22 * l) / 451);
+    const month = Math.floor((h + l - 7 * m + 114) / 31);
+    const day = ((h + l - 7 * m + 114) % 31) + 1;
+    return `${year}-${pad(month)}-${pad(day)}`;
+  }
+  const FIXED_HOLIDAYS = ['01-01', '04-25', '05-01', '06-10', '08-15', '10-05', '11-01', '12-01', '12-08', '12-25'];
+  function isHoliday(iso) {
+    const year = iso.slice(0, 4);
+    if (FIXED_HOLIDAYS.includes(iso.slice(5))) return true;
+    const easterDay = easter(Number(year));
+    return [addDays(easterDay, -2), easterDay, addDays(easterDay, 60)].includes(iso); // Good Friday, Easter, Corpus Christi
+  }
+  function workingDayOnOrAfter(iso) {
+    let day = iso;
+    for (let guard = 0; guard < 10; guard++) {
+      const wd = new Date(toMs(day)).getUTCDay();
+      if (wd !== 0 && wd !== 6 && !isHoliday(day)) return day;
+      day = addDays(day, 1);
+    }
+    return day;
+  }
+
+  function ivaTotals(docs, start, end) {
     const rates = new Map();
     const slot = (rate) => {
       if (!rates.has(rate)) rates.set(rate, { rate, charged: 0, deductible: 0 });
@@ -96,7 +131,7 @@
     let charged = 0;
     let deductible = 0;
     for (const d of live(docs)) {
-      if (!['sale_invoice', 'purchase_invoice', 'credit_note'].includes(d.kind)) continue;
+      if (!['sale_invoice', 'purchase_invoice', 'sale_credit_note', 'purchase_credit_note'].includes(d.kind)) continue;
       if (!d.date || d.date < start || d.date > end) continue;
       const sale = isSaleSide(d);
       for (const v of d.vat || []) {
@@ -106,19 +141,57 @@
         else { row.deductible += amount; deductible += amount; }
       }
     }
-    const byRate = [...rates.values()].sort((a, b) => b.rate - a.rate);
-    return { start, end, charged, deductible, due: charged - deductible, deadline, byRate };
+    return { charged, deductible, due: charged - deductible, byRate: [...rates.values()].sort((a, b) => b.rate - a.rate) };
   }
 
+  function periodBounds(firstMonth, lastMonth) {
+    // The August deadline (June and Q2 returns) falls in September instead.
+    let due = shiftMonth(lastMonth, 2);
+    if (due.endsWith('-08')) due = shiftMonth(due, 1);
+    return {
+      start: `${firstMonth}-01`,
+      end: lastDayOf(lastMonth),
+      filingDeadline: workingDayOnOrAfter(`${due}-20`),
+      paymentDeadline: workingDayOnOrAfter(`${due}-25`),
+    };
+  }
+
+  // The period that contains `today`, plus every earlier period whose payment
+  // deadline has not passed yet (a monthly filer can owe two earlier months).
+  function ivaPeriod(docs, { period = 'quarter', today } = {}) {
+    const month = monthOf(today);
+    const [y, m] = month.split('-').map(Number);
+    const step = period === 'month' ? 1 : 3;
+    const firstMonth = period === 'month' ? month : `${y}-${pad(Math.floor((m - 1) / 3) * 3 + 1)}`;
+    const bounds = (first) => periodBounds(first, shiftMonth(first, step - 1));
+    const cur = bounds(firstMonth);
+    const totals = ivaTotals(docs, cur.start, cur.end);
+    const previous = [];
+    for (let k = 1; k <= 3; k++) {
+      const pb = bounds(shiftMonth(firstMonth, -step * k));
+      if (pb.paymentDeadline < today) continue;
+      previous.unshift({ start: pb.start, end: pb.end, due: ivaTotals(docs, pb.start, pb.end).due, filingDeadline: pb.filingDeadline, paymentDeadline: pb.paymentDeadline });
+    }
+    const totalDue = totals.due + previous.reduce((s, p) => s + p.due, 0);
+    return {
+      start: cur.start, end: cur.end, charged: totals.charged, deductible: totals.deductible, due: totals.due,
+      filingDeadline: cur.filingDeadline, paymentDeadline: cur.paymentDeadline, deadline: cur.filingDeadline,
+      byRate: totals.byRate, previous, totalDue,
+    };
+  }
+
+  // How much more to put in the IVA envelope to cover every unpaid period.
   function ivaSetAside(iva, envelopeAvailableCents) {
-    return { setAsideMore: Math.max(0, (iva.due || 0) - (envelopeAvailableCents || 0)) };
+    const owed = iva.totalDue !== undefined ? iva.totalDue : iva.due || 0;
+    return { setAsideMore: Math.max(0, owed - (envelopeAvailableCents || 0)) };
   }
 
   // ---- profit ----
-  // Accrual by document date, net of IVA. Revenue: sales invoices, Shopify
-  // payouts (sales) less credit notes and Shopify refunds. Costs: purchase
-  // invoices and Shopify fees, less supplier credit notes. Receipts are cash,
-  // not income, so they are ignored.
+  // Accrual by document date, net of IVA, from the Moloni documents only:
+  // sale invoices and purchase invoices, less credit notes. Every sale is
+  // invoiced in Moloni, so Shopify payouts would count the same revenue twice
+  // (and they include IVA, net of fees). Shopify payouts, fees and refunds are
+  // reported separately as a cash view. Receipts are cash, so ignored.
   function profit(docs, { months = 6, today } = {}) {
     const thisMonth = monthOf(today);
     const list = [];
@@ -132,20 +205,23 @@
       if (!d.date) continue;
       const mo = monthOf(d.date);
       const net = Number(d.net) || 0;
+      if (d.source === 'shopify') {
+        const row = shop.get(mo);
+        if (row && d.kind === 'payout') row.sales += net;
+        else if (row && d.kind === 'fee') row.fees += Math.abs(net);
+        else if (row && d.kind === 'refund') row.refunds += Math.abs(net);
+        continue;
+      }
       let rev = 0;
       let cost = 0;
-      let s = null;
       if (d.kind === 'sale_invoice') rev = net;
       else if (d.kind === 'purchase_invoice') cost = net;
-      else if (d.kind === 'credit_note') { if (isPurchaseSide(d)) cost = -Math.abs(net); else rev = -Math.abs(net); }
-      else if (d.kind === 'payout') { rev = net; s = 'sales'; }
-      else if (d.kind === 'refund') { rev = -Math.abs(net); s = 'refunds'; }
-      else if (d.kind === 'fee') { cost = Math.abs(net); s = 'fees'; }
+      else if (d.kind === 'sale_credit_note') rev = -Math.abs(net);
+      else if (d.kind === 'purchase_credit_note') cost = -Math.abs(net);
       else continue;
       if (mrow.has(mo)) add(mrow.get(mo), rev, cost);
       const q = quarterOf(mo);
       if (qrow.has(q)) add(qrow.get(q), rev, cost);
-      if (s && d.source === 'shopify' && shop.has(mo)) shop.get(mo)[s] += Math.abs(net);
     }
     const shopMonths = [...shop.values()].map((r) => ({ ...r, net: r.sales - r.fees - r.refunds }));
     const total = shopMonths.reduce((t, r) => ({ sales: t.sales + r.sales, fees: t.fees + r.fees, refunds: t.refunds + r.refunds }), { sales: 0, fees: 0, refunds: 0 });
@@ -160,39 +236,43 @@
   const onBudgetAccounts = (b) => (b.accounts || []).filter((a) => !a.offBudget);
 
   function cashOnBudget(b, today) {
-    return onBudgetAccounts(b).reduce((s, a) => s + Budget.accountBalance(b, a.id, today), 0);
+    return onBudgetAccounts(b).reduce((s, a) => s + budget().accountBalance(b, a.id, today), 0);
   }
 
   // Cash on the on-budget accounts over the average monthly net outflow of the
-  // last 3 complete months (fewer when the budget is younger). Starting
-  // balances, reconciliation adjustments and transfers between on-budget
-  // accounts are not outflow.
+  // last 3 complete months. Averaging starts at the first full month after the
+  // first real transaction (a partial first month would understate the burn;
+  // the starting-balance date is ignored). Transfers of any kind, adjustments
+  // and starting balances are not outflow.
   function runway(b, today) {
     const cash = cashOnBudget(b, today);
     const thisMonth = monthOf(today);
     const window = [-3, -2, -1].map((d) => shiftMonth(thisMonth, d));
-    const inWindow = new Set(window);
     let first = null;
-    let outflow = 0;
     for (const t of b.transactions || []) {
-      if (!Budget.isOnBudget(b, t.accountId)) continue;
+      if (!budget().isOnBudget(b, t.accountId) || t.payee === 'Starting balance') continue;
       const mo = monthOf(t.date);
       if (first === null || mo < first) first = mo;
-      if (!inWindow.has(mo)) continue;
-      if (t.payee === 'Starting balance' || t.adjustment) continue;
-      if (t.transferId && Budget.isOnBudget(b, t.toAccountId)) continue;
+    }
+    const counted = first === null ? [] : window.filter((mo) => mo > first);
+    const inWindow = new Set(counted);
+    let outflow = 0;
+    for (const t of b.transactions || []) {
+      if (!budget().isOnBudget(b, t.accountId) || !inWindow.has(monthOf(t.date))) continue;
+      if (t.payee === 'Starting balance' || t.adjustment || t.transferId) continue;
       outflow -= t.amount;
     }
-    const count = first === null ? 1 : Math.max(1, window.filter((mo) => mo >= first).length);
-    const avgMonthlyBurn = Math.round(outflow / count);
+    const avgMonthlyBurn = counted.length ? Math.round(outflow / counted.length) : 0;
     const months = avgMonthlyBurn > 0 ? Math.round((Math.max(0, cash) / avgMonthlyBurn) * 10) / 10 : null;
     return { cash, avgMonthlyBurn, months };
   }
 
-  // Daily projected balance for `days` days starting today. Open sales
-  // invoices arrive on their due date (overdue ones a week from today), open
-  // bills leave on their due date (overdue ones today, they are still owed).
-  function forecast(b, docs, { days = 90, today } = {}) {
+  // Daily projected balance for `days` days starting today. Scheduled items,
+  // transactions already entered with a future date, open sales invoices (on
+  // their due date, overdue ones a week from today) and open bills (on their
+  // due date, overdue ones today: they are still owed). Documents in
+  // `linkedDocIds` are already paid and left out.
+  function forecast(b, docs, { days = 90, today, linkedDocIds } = {}) {
     const end = addDays(today, days - 1);
     const delta = new Map();
     const put = (date, cents) => {
@@ -201,18 +281,21 @@
       if (date > end) return;
       delta.set(date, (delta.get(date) || 0) + cents);
     };
-    for (const u of Budget.upcoming(b, '0000-01-01', end)) {
+    for (const t of b.transactions || []) {
+      if (t.date > today && budget().isOnBudget(b, t.accountId)) put(t.date, t.amount);
+    }
+    for (const u of budget().upcoming(b, '0000-01-01', end)) {
       if (u.kind === 'transfer') {
-        const from = Budget.isOnBudget(b, u.accountId);
-        const to = Budget.isOnBudget(b, u.toAccountId);
+        const from = budget().isOnBudget(b, u.accountId);
+        const to = budget().isOnBudget(b, u.toAccountId);
         if (from && !to) put(u.date, u.amount);
         else if (!from && to) put(u.date, -u.amount);
-      } else if (Budget.isOnBudget(b, u.accountId)) {
+      } else if (budget().isOnBudget(b, u.accountId)) {
         put(u.date, u.amount);
       }
     }
-    for (const r of owedToYou(docs, today).rows) put(r.overdue ? addDays(today, 7) : r.due_date || r.date, r.outstanding);
-    for (const r of billsToPay(docs, today).rows) put(r.overdue ? today : r.due_date || r.date, -r.outstanding);
+    for (const r of owedToYou(docs, today, { linkedDocIds }).rows) put(r.overdue ? addDays(today, 7) : r.due_date || r.date, r.outstanding);
+    for (const r of billsToPay(docs, today, { linkedDocIds }).rows) put(r.overdue ? today : r.due_date || r.date, -r.outstanding);
     let balance = cashOnBudget(b, today);
     const points = [];
     let firstNegative = null;
@@ -238,32 +321,65 @@
     return tokens.every((t) => words.has(t));
   }
 
-  function matchInvoice(tx, docs, { windowDays = 10 } = {}) {
+  // "FT 26/101" matches "FT26/101" (spaces and separators are optional) but not
+  // inside a longer number such as "FT 26/1011".
+  function numberInText(number, lowerText) {
+    const chars = String(number || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (chars.length < 3) return false;
+    const re = new RegExp(`(^|[^a-z0-9])${chars.split('').join('[^a-z0-9]*')}($|[^a-z0-9])`);
+    return re.test(lowerText);
+  }
+
+  const hasNif = (raw, nif) => nif.length >= 5 && new RegExp(`(^|\\D)${nif}(\\D|$)`).test(raw);
+
+  // Suggest open invoices for a bank row. A suggestion needs identity evidence
+  // (NIF, client name or invoice number) or an amount no other candidate on
+  // that side shares. Another known party's NIF in the text counts against it,
+  // and a tie at the top suggests nothing.
+  function matchInvoice(tx, docs, { windowDays = 10, linkedDocIds } = {}) {
     const amount = Number(tx && tx.amount) || 0;
     if (!amount) return [];
     const kind = amount > 0 ? 'sale_invoice' : 'purchase_invoice';
     const raw = `${tx.payee || ''} ${tx.memo || ''}`;
     const text = norm(raw);
-    const padded = ` ${text} `;
-    const out = [];
+    const lower = raw.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+    const allNifs = new Set(live(docs).map((d) => String((d.party && d.party.nif) || '').replace(/\D/g, '')).filter((n) => n.length >= 5));
+    const candidates = [];
     for (const d of live(docs)) {
       if (d.kind !== kind || (d.status !== 'open' && d.status !== 'partial')) continue;
+      if (linkedDocIds && linkedDocIds.has(d.id)) continue;
       const outstanding = (d.total || 0) - (d.paid_amount || 0);
-      if (outstanding <= 0) continue;
+      if (outstanding > 0) candidates.push({ d, outstanding });
+    }
+    const sameAmount = candidates.filter((c) => c.outstanding === Math.abs(amount)).length;
+    const out = [];
+    for (const { d, outstanding } of candidates) {
       let score = 0;
       const why = [];
-      if (outstanding === Math.abs(amount)) { score += 50; why.push('exact amount'); }
-      const dist = Math.min(...[d.due_date, d.date].filter(Boolean).map((x) => Math.abs(diffDays(tx.date, x))));
-      if (Number.isFinite(dist) && dist <= windowDays) { score += 20; why.push(`${dist} day${dist === 1 ? '' : 's'} from the invoice date`); }
+      const exact = outstanding === Math.abs(amount);
+      if (exact) { score += 50; why.push('exact amount'); }
+      const dates = [['due date', d.due_date], ['invoice date', d.date]].filter((x) => x[1])
+        .map(([label, date]) => ({ label, date, dist: Math.abs(diffDays(tx.date, date)) }))
+        .sort((a, c) => a.dist - c.dist);
+      const near = dates[0];
+      if (near && near.dist <= windowDays) {
+        score += 20;
+        why.push(`${near.dist} day${near.dist === 1 ? '' : 's'} from the ${near.label} (${near.date})`);
+      }
       const party = d.party || {};
       const nif = String(party.nif || '').replace(/\D/g, '');
-      if (nif.length >= 5 && new RegExp(`(^|\\D)${nif}(\\D|$)`).test(raw)) { score += 40; why.push('NIF in the description'); }
-      else if (party.name && nameInText(party.name, text)) { score += 25; why.push('client name in the description'); }
-      const num = norm(d.number);
-      if (num.length >= 3 && padded.includes(` ${num} `)) { score += 30; why.push('invoice number in the description'); }
-      if (score >= 70) out.push({ id: d.id, number: d.number, party: d.party, score, reason: why.join(', '), _dist: Number.isFinite(dist) ? dist : 1e9 });
+      let identity = false;
+      if (hasNif(raw, nif)) { score += 40; identity = true; why.push('NIF in the description'); }
+      else if (party.name && nameInText(party.name, text)) { score += 25; identity = true; why.push('client name in the description'); }
+      if (numberInText(d.number, lower)) { score += 30; identity = true; why.push('invoice number in the description'); }
+      for (const other of allNifs) {
+        if (other !== nif && hasNif(raw, other)) { score -= 100; why.push('NIF of a different party in the description'); break; }
+      }
+      if (!identity && !(exact && sameAmount === 1)) continue;
+      if (score >= 70) out.push({ id: d.id, number: d.number, party: d.party, score, reason: why.join(', '), _dist: near ? near.dist : 1e9 });
     }
     out.sort((a, b) => b.score - a.score || a._dist - b._dist || String(a.number).localeCompare(String(b.number)));
+    if (out.length > 1 && out[0].score === out[1].score) return [];
     return out.map(({ _dist, ...m }) => m);
   }
 

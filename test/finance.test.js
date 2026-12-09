@@ -31,9 +31,9 @@ function q4Docs() {
     doc('sale_invoice', '2026-10-20', [{ rate: 13, base: 50000 }]),
     doc('sale_invoice', '2026-11-02', [{ rate: 6, base: 20000 }, { rate: 23, base: 10000 }]),
     doc('sale_invoice', '2026-12-01', [{ rate: 0, base: 30000, ex: 'M07' }]),
-    doc('credit_note', '2026-11-05', [{ rate: 23, base: 20000 }]),
+    doc('sale_credit_note', '2026-11-05', [{ rate: 23, base: 20000 }]),
     doc('sale_invoice', '2026-11-08', [{ rate: 23, base: 999900 }], { over: { status: 'void' } }),
-    doc('sale_invoice', '2026-09-30', [{ rate: 23, base: 1000000 }]), // Q3
+    doc('sale_invoice', '2026-06-30', [{ rate: 23, base: 1000000 }]), // Q2, long filed and paid
     doc('sale_invoice', '2027-01-02', [{ rate: 23, base: 1000000 }]), // Q1 2027
     doc('purchase_invoice', '2026-10-10', [{ rate: 23, base: 40000 }]),
     doc('purchase_invoice', '2026-11-03', [{ rate: 6, base: 10000 }]),
@@ -48,7 +48,9 @@ test('ivaPeriod: quarter totals by hand, mixed rates, credit note, exempt and vo
   assert.equal(r.charged, 28400);
   assert.equal(r.deductible, 9800);
   assert.equal(r.due, 18600);
-  assert.equal(r.deadline, '2027-02-20');
+  assert.equal(r.filingDeadline, '2027-02-22'); // 20 Feb is a Saturday
+  assert.equal(r.paymentDeadline, '2027-02-25');
+  assert.equal(r.deadline, r.filingDeadline);
   assert.deepEqual(r.byRate, [
     { rate: 23, charged: 20700, deductible: 9200 },
     { rate: 13, charged: 6500, deductible: 0 },
@@ -65,24 +67,108 @@ test('ivaPeriod: monthly period uses only that month', () => {
   assert.equal(r.charged, -1100);
   assert.equal(r.deductible, 600);
   assert.equal(r.due, -1700);
-  assert.equal(r.deadline, '2027-01-20');
+  assert.equal(r.filingDeadline, '2027-01-20');
+  assert.equal(r.paymentDeadline, '2027-01-25');
 });
 
-test('ivaPeriod: deadlines are the 20th of the second month after the period', () => {
-  const q = (today) => F.ivaPeriod([], { period: 'quarter', today }).deadline;
-  assert.equal(q('2026-02-10'), '2026-05-20'); // Q1 -> 20 May
-  assert.equal(q('2026-05-01'), '2026-08-20'); // Q2 -> 20 Aug
-  assert.equal(q('2026-09-30'), '2026-11-20'); // Q3 -> 20 Nov
-  assert.equal(q('2026-12-31'), '2027-02-20'); // Q4 -> 20 Feb next year
-  const m = (today) => F.ivaPeriod([], { period: 'month', today }).deadline;
-  assert.equal(m('2026-01-31'), '2026-03-20');
-  assert.equal(m('2026-11-01'), '2027-01-20');
-  assert.equal(m('2026-12-15'), '2027-02-20');
-  const feb = F.ivaPeriod([], { period: 'month', today: '2028-02-10' });
-  assert.equal(feb.end, '2028-02-29');
-  assert.deepEqual(F.ivaPeriod([], { period: 'quarter', today: '2026-02-10' }), {
-    start: '2026-01-01', end: '2026-03-31', charged: 0, deductible: 0, due: 0, deadline: '2026-05-20', byRate: [],
-  });
+test('ivaPeriod: filing on the 20th and payment on the 25th of the second month after, moved to a working day', () => {
+  const f = (period, today) => { const r = F.ivaPeriod([], { period, today }); return [r.filingDeadline, r.paymentDeadline]; };
+  assert.deepEqual(f('quarter', '2026-02-10'), ['2026-05-20', '2026-05-25']); // Q1
+  assert.deepEqual(f('quarter', '2026-05-01'), ['2026-09-21', '2026-09-25']); // Q2: 20 Sep 2026 is a Sunday
+  assert.deepEqual(f('quarter', '2026-09-30'), ['2026-11-20', '2026-11-25']); // Q3
+  assert.deepEqual(f('quarter', '2026-12-31'), ['2027-02-22', '2027-02-25']); // Q4: 20 Feb 2027 is a Saturday
+  assert.deepEqual(f('month', '2026-01-31'), ['2026-03-20', '2026-03-25']);
+  assert.deepEqual(f('month', '2026-06-10'), ['2026-09-21', '2026-09-25']); // June
+  assert.deepEqual(f('month', '2027-01-10'), ['2027-03-22', '2027-03-25']); // January 2027
+  assert.equal(F.ivaPeriod([], { period: 'month', today: '2028-02-10' }).end, '2028-02-29');
+  assert.equal(F.ivaPeriod([], { period: 'quarter', today: '2026-05-01' }).deadline, '2026-09-21');
+});
+
+test('ivaPeriod: deadlines skip Portuguese national holidays', () => {
+  // Easter 2026 is 5 Apr (Good Friday 3 Apr). Monthly April 2026 -> filing 20 Jun, a Saturday -> Mon 22 Jun.
+  assert.equal(F.ivaPeriod([], { period: 'month', today: '2026-04-10' }).filingDeadline, '2026-06-22');
+  // Monthly Feb 2027 -> payment 25 Apr 2027: a Sunday and a holiday -> Mon 26 Apr.
+  assert.equal(F.ivaPeriod([], { period: 'month', today: '2027-02-10' }).paymentDeadline, '2027-04-26');
+  // Monthly Oct 2026 -> payment 25 Dec 2026: a Friday and a holiday -> Mon 28 Dec.
+  assert.equal(F.ivaPeriod([], { period: 'month', today: '2026-10-10' }).paymentDeadline, '2026-12-28');
+  // Monthly Mar 2026 -> filing 20 May 2026 (Wed): working day; 25 May a Monday.
+  assert.deepEqual(['filingDeadline', 'paymentDeadline'].map((k) => F.ivaPeriod([], { period: 'month', today: '2026-03-10' })[k]), ['2026-05-20', '2026-05-25']);
+  // Monthly Mar 2028 -> 20 May 2028 is a Saturday -> Mon 22 May.
+  assert.equal(F.ivaPeriod([], { period: 'month', today: '2028-03-10' }).filingDeadline, '2028-05-22');
+  // Corpus Christi 2026 is 4 Jun: a monthly filing falling on it moves on. Quarter-less check on the helper via Easter 2027 (28 Mar): Good Friday 26 Mar.
+  // Monthly Jan 2027 -> 25 Mar 2027 is a Thursday: unchanged.
+  assert.equal(F.ivaPeriod([], { period: 'month', today: '2027-01-10' }).paymentDeadline, '2027-03-25');
+});
+
+test('ivaPeriod: earlier periods still to pay are listed and counted in totalDue', () => {
+  const docs = [
+    doc('sale_invoice', '2026-08-10', [{ rate: 23, base: 100000 }]), // Q3: 23000
+    doc('purchase_invoice', '2026-09-10', [{ rate: 23, base: 80000 }]), // Q3: -18400  => 4600
+    doc('sale_invoice', '2026-05-10', [{ rate: 23, base: 100000 }]), // Q2: payment 25 Sep has passed
+    doc('sale_invoice', '2026-11-02', [{ rate: 23, base: 10000 }]), // Q4: 2300
+  ];
+  const r = F.ivaPeriod(docs, { period: 'quarter', today: '2026-11-15' });
+  assert.equal(r.due, 2300);
+  assert.equal(r.previous.length, 1);
+  assert.deepEqual(r.previous[0], { start: '2026-07-01', end: '2026-09-30', due: 4600, filingDeadline: '2026-11-20', paymentDeadline: '2026-11-25' });
+  assert.equal(r.totalDue, 6900);
+  assert.deepEqual(F.ivaSetAside(r, 1000), { setAsideMore: 5900 });
+  // Once the payment deadline passes the period drops off.
+  assert.deepEqual(F.ivaPeriod(docs, { period: 'quarter', today: '2026-11-26' }).previous, []);
+});
+
+test('ivaPeriod: a monthly filer can have two earlier months unpaid', () => {
+  const docs = [
+    doc('sale_invoice', '2026-10-05', [{ rate: 23, base: 10000 }]), // Oct 2300, payment 28 Dec
+    doc('sale_invoice', '2026-11-05', [{ rate: 23, base: 20000 }]), // Nov 4600, payment 25 Jan
+    doc('sale_invoice', '2026-12-05', [{ rate: 23, base: 30000 }]), // Dec 6900
+    doc('sale_invoice', '2026-09-05', [{ rate: 23, base: 50000 }]), // Sep: paid by 25 Nov
+  ];
+  const r = F.ivaPeriod(docs, { period: 'month', today: '2026-12-10' });
+  assert.deepEqual(r.previous.map((p) => [p.start, p.due]), [['2026-10-01', 2300], ['2026-11-01', 4600]]);
+  assert.equal(r.totalDue, 6900 + 4600 + 2300);
+});
+
+test('ivaSetAside: plans against the total of all unpaid periods', () => {
+  const r = { due: 1860, totalDue: 6860 };
+  assert.deepEqual(F.ivaSetAside(r, 0), { setAsideMore: 6860 });
+  assert.deepEqual(F.ivaSetAside(r, 7000), { setAsideMore: 0 });
+});
+
+test('sale credit notes reduce revenue and IVA charged; purchase credit notes reduce costs and IVA deductible', () => {
+  const docs = [
+    doc('sale_invoice', '2026-11-02', [{ rate: 23, base: 100000 }]),
+    doc('purchase_invoice', '2026-11-03', [{ rate: 23, base: 50000 }]),
+    doc('sale_credit_note', '2026-11-05', [{ rate: 23, base: 10000 }]),
+    doc('purchase_credit_note', '2026-11-06', [{ rate: 23, base: 20000 }]),
+    doc('sale_credit_note', '2026-11-07', [{ rate: 23, base: 40000 }], { over: { status: 'void' } }),
+  ];
+  const r = F.ivaPeriod(docs, { period: 'month', today: '2026-11-15' });
+  assert.equal(r.charged, 23000 - 2300);
+  assert.equal(r.deductible, 11500 - 4600);
+  const p = F.profit(docs, { months: 1, today: '2026-11-15' }).months[0];
+  assert.equal(p.revenue, 100000 - 10000);
+  assert.equal(p.costs, 50000 - 20000);
+  // Amounts are non-negative; a negative one still reduces, never adds.
+  const neg = doc('sale_credit_note', '2026-11-08', [{ rate: 23, base: -5000 }]);
+  assert.equal(F.ivaPeriod([neg], { period: 'month', today: '2026-11-15' }).charged, -1150);
+  assert.equal(F.profit([neg], { months: 1, today: '2026-11-15' }).months[0].revenue, -5000);
+  // The old kind and side are no longer understood.
+  const old = doc('credit_note', '2026-11-08', [{ rate: 23, base: 5000 }]);
+  assert.equal(F.ivaPeriod([old], { period: 'month', today: '2026-11-15' }).charged, 0);
+});
+
+test('matchInvoice: a NIF with a country prefix matches with or without the prefix', () => {
+  const a = doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 10000 }], { due_date: '2026-11-10', party: { name: 'Alfa', nif: 'PT509123456', country: 'PT' } });
+  const c = doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 10000 }], { due_date: '2026-11-10', party: { name: 'Beta', nif: 'PT508000111', country: 'PT' } });
+  for (const memo of ['PT509123456', '509123456', 'pagamento nif 509123456 obrigado']) {
+    const r = F.matchInvoice({ date: '2026-11-10', amount: 12300, payee: '', memo }, [a, c]);
+    assert.deepEqual(r.map((m) => m.id), [a.id], memo);
+    assert.match(r[0].reason, /NIF/);
+  }
+  // Beta's NIF in the text counts against Alfa.
+  const other = doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 50000 }], { due_date: '2026-11-10', party: { name: 'Beta', nif: 'PT508000111', country: 'PT' } });
+  assert.deepEqual(F.matchInvoice({ date: '2026-11-10', amount: 12300, payee: 'PT508000111', memo: '' }, [a, other]), []);
 });
 
 test('ivaSetAside: how much more to put in the IVA envelope, never negative', () => {
@@ -103,7 +189,7 @@ test('owedToYou: outstanding, overdue flags, ordering and totals', () => {
   const paid = doc('sale_invoice', '2026-10-01', [{ rate: 23, base: 9000 }], { over: { status: 'paid', paid_amount: 11070 } });
   const voided = doc('sale_invoice', '2026-10-01', [{ rate: 23, base: 9000 }], { over: { status: 'void' } });
   const bill = doc('purchase_invoice', '2026-10-01', [{ rate: 23, base: 9000 }], { due_date: '2026-11-01' });
-  const note = doc('credit_note', '2026-10-01', [{ rate: 23, base: 9000 }]);
+  const note = doc('sale_credit_note', '2026-10-01', [{ rate: 23, base: 9000 }]);
   const r = F.owedToYou([future, dueToday, later, paid, voided, bill, note, late], today);
   assert.deepEqual(r.rows.map((x) => x.number), ['FT 1', 'FT 2', 'FT 3', 'FT 4']);
   assert.deepEqual(r.rows.map((x) => x.overdue), [true, true, false, false]);
@@ -152,22 +238,23 @@ test('profit: monthly and quarterly, net of IVA, accrual by document date', () =
   assert.deepEqual([q4.revenue, q4.costs, q4.profit], [190000, 50000, 140000]);
 });
 
-test('profit: Shopify payouts are sales, with fees and refunds broken out', () => {
+test('profit: only Moloni documents count; Shopify is a separate cash breakdown', () => {
   const shop = (kind, date, net) => ({ ...doc(kind, date, [{ rate: 0, base: net }]), source: 'shopify' });
   const docs = [
     shop('payout', '2026-11-10', 80000),
     shop('fee', '2026-11-10', 2500),
     shop('refund', '2026-11-12', 1000),
     shop('payout', '2026-10-30', 5000),
+    shop('payout', '2026-11-20', -3000), // a negative payout stays negative sales
     doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 40000 }]),
   ];
-  const p = F.profit(docs, { months: 2, today: '2026-11-20' });
+  const p = F.profit(docs, { months: 2, today: '2026-11-25' });
   const nov = p.months.find((m) => m.month === '2026-11');
-  assert.equal(nov.revenue, 40000 + 80000 - 1000);
-  assert.equal(nov.costs, 2500);
-  assert.equal(nov.profit, 119000 - 2500);
-  assert.deepEqual(p.shopify.months.find((m) => m.month === '2026-11'), { month: '2026-11', sales: 80000, fees: 2500, refunds: 1000, net: 76500 });
-  assert.deepEqual(p.shopify.total, { sales: 85000, fees: 2500, refunds: 1000, net: 81500 });
+  assert.equal(nov.revenue, 40000);
+  assert.equal(nov.costs, 0);
+  assert.equal(nov.profit, 40000);
+  assert.deepEqual(p.shopify.months.find((m) => m.month === '2026-11'), { month: '2026-11', sales: 77000, fees: 2500, refunds: 1000, net: 73500 });
+  assert.deepEqual(p.shopify.total, { sales: 82000, fees: 2500, refunds: 1000, net: 78500 });
 });
 
 // ---- Runway / forecast ----
@@ -196,11 +283,12 @@ test('runway: cash over the average net outflow of the last 3 complete months', 
 
 test('runway: income offsets burn, and zero or negative burn gives months = null', () => {
   const { b, chk } = cashBudget();
+  B.addTransaction(b, { kind: 'income', date: '2026-06-05', amount: 100, payee: 'Client', accountId: chk.id });
   B.addTransaction(b, { kind: 'income', date: '2026-09-05', amount: 90000, payee: 'Client', accountId: chk.id });
   const r = F.runway(b, '2026-11-15');
   assert.equal(r.avgMonthlyBurn, -30000);
   assert.equal(r.months, null);
-  assert.equal(r.cash, 690000);
+  assert.equal(r.cash, 690100);
   const empty = F.runway(cashBudget().b, '2026-11-15');
   assert.equal(empty.avgMonthlyBurn, 0);
   assert.equal(empty.months, null);
@@ -325,7 +413,7 @@ test('matchInvoice: the invoice number in the memo helps', () => {
   const a = doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 10000 }], { number: 'FT 26/284', due_date: '2026-11-10', party: { name: 'A', nif: '', country: 'PT' } });
   const c = doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 10000 }], { number: 'FT 26/290', due_date: '2026-11-10', party: { name: 'B', nif: '', country: 'PT' } });
   const r = F.matchInvoice({ date: '2026-11-10', amount: 12300, payee: '', memo: 'Pagamento FT 26/290' }, [a, c]);
-  assert.deepEqual(r.map((m) => m.id), [c.id, a.id]);
+  assert.deepEqual(r.map((m) => m.id), [c.id]); // same amount, but only c has identity evidence
 });
 
 // ---- Template ----
@@ -336,4 +424,96 @@ test('businessStarter lists the business groups and envelopes', () => {
   }
   assert.ok(F.businessStarter.length >= 3);
   for (const g of F.businessStarter) assert.ok(g.group && g.envelopes.length);
+});
+
+// ---- Fix round 1 ----
+test('matchInvoice: an unknown payer needs a unique amount; identity evidence otherwise', () => {
+  const a = doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 10000 }], { due_date: '2026-11-10', party: { name: 'Alfa', nif: '509123456', country: 'PT' } });
+  const c = doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 10000 }], { due_date: '2026-11-10', party: { name: 'Beta', nif: '508000111', country: 'PT' } });
+  const tx = { date: '2026-11-10', amount: 12300, payee: 'Unknown payer', memo: '' };
+  assert.deepEqual(F.matchInvoice(tx, [a, c]), []);
+  assert.equal(F.matchInvoice(tx, [a]).length, 1);
+});
+
+test('matchInvoice: a NIF of a different known party is a strong negative', () => {
+  const a = doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 10000 }], { due_date: '2026-11-10', party: { name: 'Alfa', nif: '509123456', country: 'PT' } });
+  const c = doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 50000 }], { due_date: '2026-11-10', party: { name: 'Beta', nif: '508000111', country: 'PT' } });
+  // Same amount as Alfa's invoice (unique), but the transfer carries Beta's NIF.
+  assert.deepEqual(F.matchInvoice({ date: '2026-11-10', amount: 12300, payee: 'NIF 508000111', memo: '' }, [a, c]), []);
+});
+
+test('matchInvoice: ties at the top score suggest nothing', () => {
+  const mk = (n) => doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 10000 }], { number: n, due_date: '2026-11-10', party: { name: 'Mesmo Cliente', nif: '509123456', country: 'PT' } });
+  assert.deepEqual(F.matchInvoice({ date: '2026-11-10', amount: 12300, payee: '509123456', memo: '' }, [mk('FT 1'), mk('FT 2')]), []);
+});
+
+test('matchInvoice: invoice numbers match ignoring spaces, but not as part of a longer number', () => {
+  const a = doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 10000 }], { number: 'FT 26/101', due_date: '2026-11-10', party: { name: 'A', nif: '', country: 'PT' } });
+  const c = doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 10000 }], { number: 'FT 26/10', due_date: '2026-11-10', party: { name: 'B', nif: '', country: 'PT' } });
+  const r = F.matchInvoice({ date: '2026-11-10', amount: 12300, payee: '', memo: 'FT26/101' }, [a, c]);
+  assert.deepEqual(r.map((m) => m.id), [a.id]);
+});
+
+test('matchInvoice: the reason names the date it measured from', () => {
+  const a = doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 10000 }], { due_date: '2026-11-10' });
+  const r = F.matchInvoice({ date: '2026-11-12', amount: 12300, payee: '', memo: '' }, [a]);
+  assert.match(r[0].reason, /2 days from the due date \(2026-11-10\)/);
+  const r2 = F.matchInvoice({ date: '2026-11-03', amount: 12300, payee: '', memo: '' }, [a]);
+  assert.match(r2[0].reason, /2 days from the invoice date \(2026-11-01\)/);
+});
+
+test('linked documents count as already paid in owed, bills and forecast', () => {
+  const inv = doc('sale_invoice', '2026-11-01', [{ rate: 0, base: 30000 }], { due_date: '2026-11-20' });
+  const bill = doc('purchase_invoice', '2026-11-01', [{ rate: 0, base: 10000 }], { due_date: '2026-11-20' });
+  const linked = new Set([inv.id, bill.id]);
+  assert.equal(F.owedToYou([inv], '2026-11-15', { linkedDocIds: linked }).rows.length, 0);
+  assert.equal(F.billsToPay([bill], '2026-11-15', { linkedDocIds: linked }).total, 0);
+  assert.equal(F.owedToYou([inv], '2026-11-15', { linkedDocIds: new Set() }).total, 30000);
+  const { b } = cashBudget();
+  const f = F.forecast(b, [inv, bill], { days: 10, today: '2026-11-15', linkedDocIds: linked });
+  assert.equal(f.points.at(-1).balance, 600000);
+  assert.equal(F.forecast(b, [inv, bill], { days: 10, today: '2026-11-15' }).points.at(-1).balance, 620000);
+});
+
+test('forecast includes transactions already entered with future dates', () => {
+  const { b, chk, food } = cashBudget();
+  spend(b, food, chk, '2026-11-18', 70000);
+  spend(b, food, chk, '2027-03-01', 99999); // beyond the horizon
+  const f = F.forecast(b, [], { days: 10, today: '2026-11-15' });
+  assert.equal(f.points[0].balance, 600000);
+  assert.equal(f.points.find((p) => p.date === '2026-11-18').balance, 530000);
+  assert.equal(f.points.at(-1).balance, 530000);
+});
+
+test('runway: a partial first month is not averaged in, and transfers are not burn', () => {
+  const { b, chk, food } = cashBudget();
+  spend(b, food, chk, '2026-08-20', 30000); // first activity: August is partial
+  spend(b, food, chk, '2026-09-10', 60000);
+  spend(b, food, chk, '2026-10-10', 60000);
+  const loan = B.addAccount(b, { name: 'Loan', balance: 0, offBudget: true });
+  B.addTransaction(b, { kind: 'transfer', date: '2026-10-15', amount: 500000, accountId: loan.id, toAccountId: chk.id });
+  const r = F.runway(b, '2026-11-15');
+  assert.equal(r.avgMonthlyBurn, 60000); // Sep and Oct only
+});
+
+test('runway: with no complete month of activity there is no burn yet', () => {
+  const { b, chk, food } = cashBudget();
+  spend(b, food, chk, '2026-11-02', 30000);
+  const r = F.runway(b, '2026-11-15');
+  assert.equal(r.avgMonthlyBurn, 0);
+  assert.equal(r.months, null);
+});
+
+test('finance.js can load before budget.js and looks Budget up when called', () => {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const ctx = vm.createContext({});
+  vm.runInContext(fs.readFileSync(require.resolve('../src/finance.js'), 'utf8'), ctx);
+  vm.runInContext(fs.readFileSync(require.resolve('../src/budget.js'), 'utf8'), ctx);
+  const out = vm.runInContext(`(() => {
+    const b = Budget.create();
+    Budget.addAccount(b, { name: 'Checking', balance: 12345, date: '2026-01-01' });
+    return Finance.runway(b, '2026-11-15').cash;
+  })()`, ctx);
+  assert.equal(out, 12345);
 });

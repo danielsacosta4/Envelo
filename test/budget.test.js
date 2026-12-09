@@ -1071,3 +1071,32 @@ test("envelopeInsight carries the percent target status", () => {
   assert.equal(s.underfunded, true);
   assert.equal(s.target.type, "percent");
 });
+
+test('percent target: no transfers count as income, even from an off-budget account', () => {
+  const { b, st } = withTarget({ type: 'percent', percent: 10 });
+  const chk = B.addAccount(b, { name: 'Checking', balance: 0 });
+  const loan = B.addAccount(b, { name: 'Loan', balance: 0, offBudget: true });
+  B.addTransaction(b, { kind: 'income', date: '2026-10-03', amount: 100000, payee: 'Client', accountId: chk.id });
+  B.addTransaction(b, { kind: 'transfer', date: '2026-10-04', amount: 500000, accountId: loan.id, toAccountId: chk.id });
+  assert.equal(st('2026-10').monthAmount, 10000);
+});
+
+test('percent target parsing: strings need d+(.dd)?, non-numbers are refused, 0.00 is not a percent', () => {
+  const b = B.create();
+  const e = B.addEnvelope(b, { name: 'X' });
+  for (const p of ['0.00', '0', ' 5', '5 ', '1e1', '12.345', '-1', '.5', '5.', true, [], {}, null, 0.004, 0.001]) {
+    assert.throws(() => B.setTarget(b, e.id, { type: 'percent', percent: p }), /percent/i, JSON.stringify(p));
+  }
+  B.setTarget(b, e.id, { type: 'percent', percent: '0.01' });
+  assert.equal(e.target.percent, 0.01);
+});
+
+test('validateBudget rejects string percents and values below 0.01', () => {
+  const b = B.create();
+  const e = B.addEnvelope(b, { name: 'X', target: { type: 'percent', percent: 23 } });
+  for (const p of ['23', 0.001, 0.004]) {
+    const copy = JSON.parse(JSON.stringify(b));
+    copy.envelopes.find((x) => x.id === e.id).target = { type: 'percent', percent: p };
+    assert.ok(B.validateBudget(copy).length, JSON.stringify(p));
+  }
+});

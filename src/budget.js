@@ -96,9 +96,12 @@
 
   // Percent as a number with at most 2 decimals, or null when it is not valid.
   function validPercent(v) {
-    const p = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
-    if (typeof p !== 'number' || !Number.isFinite(p) || p <= 0 || p > 100) return null;
-    return Math.abs(p * 100 - Math.round(p * 100)) < 1e-7 ? Math.round(p * 100) / 100 : null;
+    let p = v;
+    if (typeof v === 'string') p = /^\d+(\.\d{1,2})?$/.test(v) ? Number(v) : NaN;
+    if (typeof p !== 'number' || !Number.isFinite(p) || p > 100) return null;
+    const cents = Math.round(p * 100);
+    if (cents <= 0 || Math.abs(p * 100 - cents) > 1e-7) return null;
+    return cents / 100;
   }
 
   function normalizeTarget(t) {
@@ -164,12 +167,12 @@
 
   // Income the app counts for `month` (what the Reports page shows): money in
   // that is not a starting balance, a reconciliation adjustment or a transfer
-  // between on-budget accounts.
+  // of any kind (a loan drawdown from an off-budget account is not income).
   function monthIncome(b, month) {
     let sum = 0;
     for (const t of b.transactions) {
       if (monthOf(t.date) !== month || t.envelopeId) continue;
-      if (!countsAsIncome(b, t) || t.payee === 'Starting balance' || t.adjustment) continue;
+      if (t.transferId || !countsAsIncome(b, t) || t.payee === 'Starting balance' || t.adjustment) continue;
       sum += t.amount;
     }
     return sum;
@@ -1299,7 +1302,7 @@
     records('envelopes', (e, w) => {
       if (!text(e.name, 200) || !e.name) bad(`bad name in ${w}`);
       if (!text(e.group, 200)) bad(`bad group in ${w}`);
-      if (e.target && e.target.type === 'percent' && validPercent(e.target.percent) === null) bad(`bad percent target in ${w}`);
+      if (e.target && e.target.type === 'percent' && (typeof e.target.percent !== 'number' || validPercent(e.target.percent) === null)) bad(`bad percent target in ${w}`);
     });
     records('accounts', (a, w) => { if (!text(a.name, 200) || !a.name) bad(`bad name in ${w}`); });
     records('transactions', (t, w) => {
