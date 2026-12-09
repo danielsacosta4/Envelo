@@ -131,9 +131,42 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/danielsacosta4/Envelo/ma
 ```
 
 Both install Node.js, SQLite and the Envelo service, and add two commands:
-`update` (get the latest version; your data is backed up first) and `envelo`
-(admin: `envelo users`, `envelo reset-password <email>`,
-`envelo reset-2fa <email>`, `envelo delete-user <email>`).
+`update` and `envelo`.
+
+`update` gets the latest version of the branch in `REF`. It copies the
+database to `/var/lib/envelo/backups/` first and keeps the running version in
+`/opt/envelo.prev`; if the new version does not answer `/api/health` within
+30 seconds, it puts the previous version back and says the update was rolled
+back. Settings in `/etc/envelo/envelo.env` are kept: `update` only changes the
+keys it manages and leaves every other line alone. The data folder is always
+`/var/lib/envelo`.
+
+`envelo` runs admin commands on the server (as root):
+
+| Command | What it does |
+| --- | --- |
+| `envelo users` | list accounts |
+| `envelo invite <email>` | let someone create an account |
+| `envelo registration [open\|invite\|closed]` | show or set who may sign up |
+| `envelo reset-password <email>` | give someone a temporary password |
+| `envelo reset-2fa <email>` | turn off two-step sign-in for someone who lost their phone |
+| `envelo unlock <email>` | let someone sign in again after too many failed attempts |
+| `envelo delete-user <email>` | delete an account and its data |
+| `envelo backup [folder]` | save the database, receipts and encryption key to `envelo-backup-YYYYMMDD-HHMMSS.tar.gz` (default folder `/root`) |
+| `envelo restore <file>` | put such a backup back |
+
+`envelo backup` holds the encryption key, so it can be read by anyone who has
+it: copy it off the container to somewhere safe. `envelo restore` first checks
+that the backup is complete and that its database decrypts with its key, and
+changes nothing if not. Then it stops Envelo, moves the current data folder to
+`/var/lib/envelo.before-restore-<time>` (nothing is deleted), copies the backup
+in with the right owner, installs the backup's key if it is a different one
+(the old key is kept as `/etc/envelo/secret.key.before-restore-<time>`), and
+starts Envelo again.
+
+The installers never make a new encryption key when data already exists: if
+`/etc/envelo/secret.key` is lost, restore it from a backup
+(`envelo restore <file>`).
 
 To try an unreleased branch in a separate test container, set `REF`:
 
@@ -158,7 +191,8 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
 - All data is in one JSON file, `DATA_DIR/db.json`, written atomically and
   readable only by the server user.
 - The server keeps a daily copy in `DATA_DIR/backups/`, for the last 14 days.
-  To restore one, stop the service and copy it over `db.json`.
+  To restore one, stop the service and copy it over `db.json`. For a full
+  backup to keep elsewhere (database, receipts and key), use `envelo backup`.
 - Saves carry a revision number. If another device saved first, the save is
   refused and the app shows the latest version, so devices never silently
   overwrite each other. Open tabs keep an event stream (`/api/events`) and
