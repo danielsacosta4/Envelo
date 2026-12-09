@@ -1036,6 +1036,21 @@ check('core-no-overflow', async (page, ctx) => {
   if (bad.length) throw new Error(`overflow: ${bad.join('; ')}`);
 });
 
+check('studio-print-tokens', async (page, ctx) => {
+  if (ctx.style !== 'studio' || ctx.view !== 'budget') return;
+  await page.emulateMedia({ media: 'print' });
+  try {
+    const r = await page.evaluate(() => {
+      const c = (v) => { const p = document.createElement('i'); p.style.color = `var(${v})`; document.body.appendChild(p); const x = getComputedStyle(p).color; p.remove(); return x; };
+      const b = getComputedStyle(document.body);
+      return { edge: c('--edge'), rule: c('--rule'), color: b.color, bg: b.backgroundColor };
+    });
+    if (r.edge !== 'rgb(0, 0, 0)') throw new Error(`--edge is ${r.edge} in print`);
+    if (r.rule !== 'rgb(187, 187, 187)') throw new Error(`--rule is ${r.rule} in print`);
+    if (r.color !== 'rgb(0, 0, 0)' || r.bg !== 'rgb(255, 255, 255)') throw new Error(`print body ${r.color} on ${r.bg}`);
+  } finally { await page.emulateMedia({ media: 'screen' }); }
+});
+
 // no-page-errors is handled per page (errors are collected as they happen).
 
 // ---- Task 8: plans ----

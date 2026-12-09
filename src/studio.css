@@ -297,3 +297,16 @@
 }
 :root[data-style="studio"] .fab { background: var(--ink); color: var(--card); border: 1px solid var(--ink); border-radius: 999px; box-shadow: 0 4px 14px rgba(22, 23, 26, .22); font: 600 14px/1 var(--font-ui); letter-spacing: 0; text-transform: none; }
 :root[data-style="studio"] .fab:active { transform: none; }
+
+/* Target tick marks must stay visible now that --edge is a hairline grey. */
+:root[data-style="studio"] .bigbar b, :root[data-style="studio"] .goal-bar .tick { background: var(--ink); }
+/* Underfunded chip: amber tint with dark text in both themes. */
+:root[data-style="studio"] .chip.low { background: #f6c75a; color: #161616; }
+
+/* Print: a light, high-contrast palette whatever the screen theme (beats the Studio token blocks above). */
+@media print {
+  :root[data-style="studio"], :root[data-style="studio"][data-theme="dark"], :root[data-style="studio"]:not([data-theme="light"]) {
+    --paper: #fff; --card: #fff; --card-2: #fff; --field: #fff; --ink: #000; --muted: #444; --rule: #bbb; --edge: #000; --shadow: transparent;
+    color-scheme: light;
+  }
+}
