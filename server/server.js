@@ -8,6 +8,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
+const net = require('node:net');
 const path = require('node:path');
 const { importActualZip } = require('./actual-import.js');
 const Budget = require('../src/budget.js');
@@ -40,6 +41,9 @@ const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 // try waits 2^(n - 10) seconds, at most LOGIN_WINDOW_MS. Forgotten a day
 // after the last failure.
 const ACCT_BACKOFF_AFTER = 10;
+// ...and only for an address that has itself failed at the account this often,
+// so one typo by the owner never inherits a stranger's backoff.
+const ACCT_BACKOFF_OWN_MIN = 3;
 const ACCT_MEMORY_MS = 24 * 60 * 60 * 1000;
 const BACKUPS_KEPT = 14;
 // Live updates: tabs per person and in all; a tab over the limit is asked to
@@ -128,10 +132,48 @@ function table(obj) {
   return t;
 }
 
-// An IPv4 client on a dual-stack socket shows as ::ffff:1.2.3.4.
-function plainAddress(addr) {
-  const a = String(addr || '').trim();
-  return a.toLowerCase().startsWith('::ffff:') && a.includes('.') ? a.slice(7) : a;
+// One spelling per address, or null if it is not an IP address: IPv4 as
+// is (also when a dual-stack socket shows it as ::ffff:1.2.3.4), IPv6
+// lowercase with all eight groups written out in full.
+function canonicalIp(addr) {
+  let a = String(addr || '').trim().toLowerCase();
+  if (a.startsWith('[') && a.endsWith(']')) a = a.slice(1, -1);
+  const zone = a.indexOf('%');
+  if (zone >= 0) a = a.slice(0, zone);
+  if (net.isIPv4(a)) return a;
+  if (!net.isIPv6(a)) return null;
+  const dotted = a.match(/^(.*:)(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (dotted) {
+    const o = dotted.slice(2).map(Number);
+    a = `${dotted[1]}${((o[0] << 8) | o[1]).toString(16)}:${((o[2] << 8) | o[3]).toString(16)}`;
+  }
+  const [head, tail] = a.split('::');
+  const h = head ? head.split(':') : [];
+  const t = tail === undefined ? null : (tail ? tail.split(':') : []);
+  const groups = (t === null ? h : [...h, ...Array(8 - h.length - t.length).fill('0'), ...t]).map((g) => g.padStart(4, '0'));
+  if (groups.slice(0, 5).every((g) => g === '0000') && groups[5] === 'ffff') {
+    const n = parseInt(groups[6] + groups[7], 16);
+    return [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.');
+  }
+  return groups.join(':');
+}
+
+// Sign-in limits count an IPv6 client by its /64 (one home or one server
+// gets a whole /64), an IPv4 client by its address.
+function rateAddress(ip) {
+  return ip.includes(':') && /^[0-9a-f]{4}(:[0-9a-f]{4}){7}$/.test(ip) ? `${ip.split(':').slice(0, 4).join(':')}::/64` : ip;
+}
+
+function badTrustProxy(entry) {
+  return new Error(`TRUST_PROXY must be 0, 1 or a comma-separated list of the proxy's IP addresses; "${entry}" is not an IP address.`);
+}
+// Trusted proxy addresses, in canonical form; anything else stops startup.
+function trustedList(list) {
+  return list.map((entry) => {
+    const ip = canonicalIp(entry);
+    if (!ip) throw badTrustProxy(entry);
+    return ip;
+  });
 }
 
 // The PUBLIC_ORIGIN setting as an origin ("https://host[:port]"), or null.
@@ -151,7 +193,7 @@ function parseTrustProxy(value) {
   const v = String(value || '').trim();
   if (!v || v === '0') return false;
   if (v === '1') return true;
-  return v.split(',').map((x) => x.trim()).filter(Boolean);
+  return trustedList(v.split(',').map((x) => x.trim()).filter(Boolean));
 }
 
 function parseCookies(header) {
@@ -170,7 +212,9 @@ function parseCookies(header) {
 //     request whose Origin matches it passes the cross-site check even when a
 //     proxy rewrites Host.
 //   registration: 'open' | 'invite' | 'closed' (the first account can always register)
-function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustProxy = false, publicOrigin = null, registration = 'invite', receiptQuotaMb = 200 }) {
+function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustProxy = false, publicOrigin = null, registration = 'invite', receiptQuotaMb = 200, maxTracked = 20000 }) {
+  // Checked first: a bad setting is reported before anything is touched.
+  const trustedProxies = Array.isArray(trustProxy) ? new Set(trustedList(trustProxy)) : null;
   const ownOrigin = originOf(publicOrigin);
   if (publicOrigin && !ownOrigin) throw new Error(`PUBLIC_ORIGIN must look like https://envelo.example.com (got "${publicOrigin}").`);
   // Startup problems with the files get a message that says what to fix.
@@ -202,6 +246,30 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
   // The encryption key lives outside the data folder when the installer set
   // one up; otherwise it is created next to the data.
   const localKey = path.join(dataDir, 'secret.key');
+  // Without its key file, encrypted data can never be read again: a new key
+  // made now would only hide that (and the next save would bury the data).
+  const keyPath = keyFile || localKey;
+  if (!fs.existsSync(keyPath) && !(keyFile && fs.existsSync(localKey))) {
+    const encryptedFile = (file) => {
+      try {
+        const fd = fs.openSync(file, 'r');
+        try {
+          const head = Buffer.alloc(32);
+          return store.isEncrypted(head.subarray(0, fs.readSync(fd, head, 0, 32, 0)));
+        } finally { fs.closeSync(fd); }
+      } catch (err) {
+        return err.code !== 'ENOENT'; // unreadable: assume it holds data
+      }
+    };
+    const data = [];
+    if (encryptedMarked) data.push(encryptedMark);
+    if (encryptedFile(dbFile)) data.push(dbFile);
+    const backups = backupFiles().filter((b) => encryptedFile(b.file));
+    if (backups.length) data.push(`${backups.length} backup${backups.length === 1 ? '' : 's'} in ${backupsDir}`);
+    if (data.length) {
+      throw new Error(`Envelo's encryption key file missing at ${keyPath}, but encrypted data exists (${data.join(', ')}). Refusing to start, and no new key was made: a new key could not read that data. Put the key file back from your backup, or set KEY_FILE to where it is.`);
+    }
+  }
   let key;
   try {
     key = store.loadKey(keyFile || localKey, keyFile ? localKey : null);
@@ -283,32 +351,34 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
   //                         owner signing in from anywhere else is not
   //   acct:<email>          failures at one account from anywhere: after 10,
   //                         each further try waits 1, 2, 4 ... seconds (at
-  //                         most 15 minutes) since the last failure. It never
-  //                         blocks an address with no failures at the account,
-  //                         so a stranger cannot lock the owner out.
+  //                         most 15 minutes) since that address's own last
+  //                         failure. It applies only to an address with 3 or
+  //                         more failures of its own at the account, so a
+  //                         stranger cannot lock out or stall the owner.
+  // An IPv6 client counts by its /64.
   // A success clears that account's counts only, so signing in to an account
   // of your own never resets the count for guesses at someone else's.
   const attempts = new Map(); // key -> { count, since, last }
   const LIMIT = { ip: 30, acctip: 6 };
-  const MAX_TRACKED = 20000;
-  // trustProxy: true (any socket) or a list of proxy addresses.
-  const trustedProxies = Array.isArray(trustProxy) ? new Set(trustProxy.map(plainAddress)) : null;
+  const MAX_TRACKED = maxTracked; // how many counts are kept (tests use a small number)
+  // trustProxy: true (any socket) or a list of proxy addresses (trustedProxies).
   function viaTrustedProxy(req) {
-    if (trustedProxies) return trustedProxies.has(plainAddress(req.socket.remoteAddress));
+    if (trustedProxies) return trustedProxies.has(canonicalIp(req.socket.remoteAddress));
     return trustProxy === true;
   }
   function clientIp(req) {
+    let ip = req.socket.remoteAddress;
     if (viaTrustedProxy(req)) {
       const hops = String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean);
-      if (hops.length) return hops[hops.length - 1];
+      if (hops.length) ip = hops[hops.length - 1];
     }
-    return plainAddress(req.socket.remoteAddress) || 'unknown';
+    return canonicalIp(ip) || String(ip || 'unknown').trim().toLowerCase().slice(0, 100);
   }
   function isHttps(req) {
     return !!req.socket.encrypted || (viaTrustedProxy(req) && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https');
   }
   function limitKeys(req, email) {
-    const ip = clientIp(req);
+    const ip = rateAddress(clientIp(req));
     const keys = [`ip:${ip}`];
     if (email) keys.push(`acctip:${email}|${ip}`, `acct:${email}`);
     return keys;
@@ -333,9 +403,11 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
       if (!e) continue;
       const kind = k.slice(0, k.indexOf(':'));
       if (kind === 'acct') {
-        // Only an address that has itself failed at this account waits.
-        if (!acctipKey || !liveEntry(acctipKey, now)) continue;
-        const wait = e.last + acctDelay(e) - now;
+        // Only an address that has itself failed at this account a few
+        // times waits, counted from its own last failure.
+        const own = acctipKey && liveEntry(acctipKey, now);
+        if (!own || own.count < ACCT_BACKOFF_OWN_MIN) continue;
+        const wait = own.last + acctDelay(e) - now;
         if (wait > 0) {
           throw new HttpError(429, `Too many wrong attempts for this account. Wait ${wait < 60000 ? `${Math.ceil(wait / 1000)} seconds` : `${Math.ceil(wait / 60000)} minutes`} and try again.`);
         }
@@ -354,13 +426,20 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
       } else {
         e.count += 1;
         e.last = now;
+        // Moved to the end: the map is kept in order of last use.
+        attempts.delete(k);
+        attempts.set(k, e);
       }
     }
-    while (attempts.size > MAX_TRACKED) attempts.delete(attempts.keys().next().value);
+    if (attempts.size > MAX_TRACKED) {
+      // Expired counts go first, then the least recently used.
+      for (const k of [...attempts.keys()]) liveEntry(k, now);
+      while (attempts.size > MAX_TRACKED) attempts.delete(attempts.keys().next().value);
+    }
   }
   // A success: this account's count, and this address's count at it, start over.
   function clearFailures(req, email) {
-    attempts.delete(`acctip:${email}|${clientIp(req)}`);
+    attempts.delete(`acctip:${email}|${rateAddress(clientIp(req))}`);
     attempts.delete(`acct:${email}`);
   }
   // `envelo unlock`: every count for the account, from every address.
@@ -1422,4 +1501,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createApp, isBudget };
+module.exports = { createApp, isBudget, parseTrustProxy, canonicalIp };

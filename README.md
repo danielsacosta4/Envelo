@@ -113,7 +113,7 @@ Environment variables:
 | `HOST`           | `0.0.0.0`      | Interface to bind to                                 |
 | `DATA_DIR`       | `./data`       | Where accounts and budgets are stored                |
 | `SECURE_COOKIES` | unset          | Set to `1` to always add `Secure` to the session cookie |
-| `TRUST_PROXY`    | unset (`1` in the installers) | Behind a reverse proxy: take client addresses and HTTPS from `X-Forwarded-For` / `X-Forwarded-Proto` (secure cookies and HSTS then follow automatically). `1` trusts these headers from any connection; a comma-separated list of the proxy's addresses (`TRUST_PROXY=10.0.0.5`, e.g. the Nginx Proxy Manager container) trusts them only from those, which is safer. Leave unset when browsers reach Envelo directly |
+| `TRUST_PROXY`    | unset (`1` in the installers) | Behind a reverse proxy: take client addresses and HTTPS from `X-Forwarded-For` / `X-Forwarded-Proto` (secure cookies and HSTS then follow automatically). `1` trusts these headers from any connection; a comma-separated list of the proxy's addresses (`TRUST_PROXY=10.0.0.5`, e.g. the Nginx Proxy Manager container) trusts them only from those, which is safer. Anything else (`yes`, a range like `10.0.0.0/8`) stops the server with an error. Leave unset when browsers reach Envelo directly |
 | `PUBLIC_ORIGIN`  | unset          | The address people open Envelo at (`https://envelo.example.com`). Set it when the proxy rewrites `Host` and older browsers (Safari) get "This request did not come from Envelo" |
 | `REGISTRATION`   | `invite`       | Who may create an account after the first one: `open`, `invite` or `closed` |
 | `RECEIPT_QUOTA_MB` | `200`        | Space for photos and PDFs per person                 |
@@ -164,7 +164,9 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
   the data as it was before anything changed that day. To restore one, stop
   the service and copy it over `db.json`.
 - If `db.json` is missing but `DATA_DIR/.encrypted` or backups exist, the
-  server refuses to start instead of starting empty. If the data cannot be
+  server refuses to start instead of starting empty. Likewise, if the key file
+  is missing while encrypted data exists, it refuses to start and does not
+  make a new key. If the data cannot be
   read, the error says whether it is a permission problem, a file that was
   cut short (restore a backup) or a key that does not match (check `KEY_FILE`).
 - `GET /api/health` (no sign-in, nothing personal) reports the version, the
@@ -194,10 +196,11 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
 - **Sign-in limits** apply to sign-in, two-step codes and password checks
   inside the app: 30 failures per client address and 6 per account from one
   address in 15 minutes. After 10 failures at an account from anywhere, each
-  further try waits 1, 2, 4 ... seconds, up to 15 minutes. That wait never
-  applies to an address with no failures at the account, so a stranger cannot
-  lock the owner out: the right password (and code) from elsewhere still gets
-  in. `envelo unlock <email>` clears an account's counts.
+  further try from an address that has itself failed there 3 or more times
+  waits 1, 2, 4 ... seconds, up to 15 minutes. That wait never applies to an
+  address with fewer failures of its own, so a stranger cannot lock out or
+  stall the owner: the right password (and code) from elsewhere still gets
+  in. IPv6 clients count by their /64. `envelo unlock <email>` clears an account's counts.
 - **Two-step sign-in** changes need the password and sign out other devices.
   Settings has "Sign out everywhere else".
 - **Requests from other sites** are refused: writes must be `application/json`

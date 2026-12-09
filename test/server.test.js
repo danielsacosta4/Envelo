@@ -914,12 +914,14 @@ test('many failures from many addresses slow an account down, but never shut out
   const s = await start({ trustProxy: ['127.0.0.1'] });
   try {
     await client(s.base)('POST', '/api/register', { email: 'slow@example.com', password: 'longenough1' });
-    // 10 failures spread over 5 addresses: none of them hits its own limit.
+    // 10 failures spread over 6 addresses: none of them hits its own limit.
+    const from = ['10.0.0.3', '10.0.0.4', '10.0.0.5', '10.0.0.6', '10.0.0.2', '10.0.0.2', '10.0.0.2', '10.0.0.1', '10.0.0.1', '10.0.0.1'];
     for (let i = 0; i < 10; i++) {
-      const r = await loginFrom(s.base, `10.0.0.${1 + (i % 5)}`, { email: 'slow@example.com', password: `guess-${i}` });
+      const r = await loginFrom(s.base, from[i], { email: 'slow@example.com', password: `guess-${i}` });
       assert.equal(r.status, 401, `failure ${i + 1} is an ordinary wrong password`);
     }
-    // From an address that has failed before, the next try must wait.
+    // From an address that has failed 3 times itself, the next try must wait
+    // (1 second after 10 failures, counted from its own last failure).
     assert.equal((await loginFrom(s.base, '10.0.0.1', { email: 'slow@example.com', password: 'guess-x' })).status, 429);
     assert.equal((await loginFrom(s.base, '10.0.0.1', { email: 'slow@example.com', password: 'longenough1' })).status, 429);
     // After the backoff (1 second after 10 failures), it may try again...
@@ -1103,6 +1105,86 @@ test('a tab over the live-update limit is told to retry later, not given an erro
     assert.equal((await a('PUT', '/api/budget', sampleBudget())).status, 200);
     await reader.cancel();
     for (const r of open) await r.cancel();
+  } finally {
+    await s.close();
+  }
+});
+
+// ---- Fix round 1 ----
+
+test('IPv6 clients are limited per /64, however the address is written', async () => {
+  const s = await start({ trustProxy: ['127.0.0.1'] });
+  try {
+    await client(s.base)('POST', '/api/register', { email: 'v6@example.com', password: 'longenough1' });
+    const forms = (i) => [`2001:db8:1:2::${i.toString(16)}`, `2001:DB8:1:2:0:0:${i.toString(16)}:1`, `2001:0db8:0001:0002:abcd::${i.toString(16)}`][i % 3];
+    let blockedAt = 0;
+    for (let i = 1; i <= 25 && !blockedAt; i++) {
+      const r = await loginFrom(s.base, forms(i), { email: 'v6@example.com', password: `guess-${i}` });
+      if (r.status === 429) blockedAt = i;
+    }
+    assert.ok(blockedAt > 0 && blockedAt <= 7, `one /64 is one address (blocked at ${blockedAt})`);
+    // Another /64 with the right password is a clean address.
+    assert.equal((await loginFrom(s.base, '2001:db8:1:3::1', { email: 'v6@example.com', password: 'longenough1' })).status, 200);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a stranger cannot stall the owner: one typo does not inherit the account backoff', async () => {
+  const s = await start({ trustProxy: ['127.0.0.1'] });
+  try {
+    await client(s.base)('POST', '/api/register', { email: 'stall@example.com', password: 'longenough1' });
+    for (let i = 0; i < 25; i++) await loginFrom(s.base, `10.1.0.${i % 5}`, { email: 'stall@example.com', password: `guess-${i}` });
+    assert.equal((await loginFrom(s.base, '198.51.100.7', { email: 'stall@example.com', password: 'typo-typo' })).status, 401);
+    assert.equal((await loginFrom(s.base, '198.51.100.7', { email: 'stall@example.com', password: 'longenough1' })).status, 200);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a missing key file with existing data stops startup and no new key is made', async () => {
+  const s = await start();
+  await client(s.base)('POST', '/api/register', { email: 'nokey@example.com', password: 'longenough1' });
+  await s.close();
+  const localKey = path.join(s.dataDir, 'secret.key');
+  fs.rmSync(localKey);
+  assert.throws(() => createApp({ dataDir: s.dataDir, publicDir: ROOT }), (err) => err.message.includes(`encryption key file missing at ${localKey}`));
+  assert.equal(fs.existsSync(localKey), false);
+  // With KEY_FILE set elsewhere, that path is named and not created either.
+  const elsewhere = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-key-')), 'secret.key');
+  assert.throws(() => createApp({ dataDir: s.dataDir, publicDir: ROOT, keyFile: elsewhere }), (err) => err.message.includes(`encryption key file missing at ${elsewhere}`));
+  assert.equal(fs.existsSync(elsewhere), false);
+  assert.equal(fs.existsSync(localKey), false);
+});
+
+test('TRUST_PROXY entries must be addresses; addresses match in any spelling', () => {
+  const { parseTrustProxy, canonicalIp } = require('../server/server.js');
+  assert.equal(parseTrustProxy('1'), true);
+  assert.equal(parseTrustProxy('0'), false);
+  assert.equal(parseTrustProxy(''), false);
+  assert.deepEqual(parseTrustProxy('10.0.0.5, ::FFFF:10.0.0.6'), ['10.0.0.5', '10.0.0.6']);
+  for (const bad of ['true', 'yes', '10.0.0.0/8', '10.0.0.5,nope']) {
+    assert.throws(() => parseTrustProxy(bad), /TRUST_PROXY/, bad);
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-test-'));
+  assert.throws(() => createApp({ dataDir: dir, publicDir: ROOT, trustProxy: ['yes'] }), /TRUST_PROXY/);
+  assert.equal(canonicalIp('2001:DB8::1'), canonicalIp('2001:0db8:0:0:0:0:0:1'));
+  assert.equal(canonicalIp('::ffff:127.0.0.1'), '127.0.0.1');
+  assert.equal(canonicalIp('::1'), canonicalIp('0:0:0:0:0:0:0:1'));
+});
+
+test('failure counts that are still in use are not the first to be forgotten', async () => {
+  const s = await start({ trustProxy: ['127.0.0.1'], maxTracked: 6 });
+  try {
+    await client(s.base)('POST', '/api/register', { email: 'lru@example.com', password: 'longenough1' });
+    // A: one failure at the owner (3 entries), then B elsewhere (3 more).
+    await loginFrom(s.base, '203.0.113.1', { email: 'lru@example.com', password: 'guess-0' });
+    await loginFrom(s.base, '203.0.113.2', { email: 'x1@example.com', password: 'guess' });
+    // A keeps guessing: its entries are now the most recently used.
+    for (let i = 1; i < 6; i++) await loginFrom(s.base, '203.0.113.1', { email: 'lru@example.com', password: `guess-${i}` });
+    // C adds 3 entries: B's are dropped, not A's.
+    await loginFrom(s.base, '203.0.113.3', { email: 'x2@example.com', password: 'guess' });
+    assert.equal((await loginFrom(s.base, '203.0.113.1', { email: 'lru@example.com', password: 'longenough1' })).status, 429);
   } finally {
     await s.close();
   }
