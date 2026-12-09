@@ -296,6 +296,31 @@ check('row-actions-kept', async (page, ctx) => {
   for (const [k, v] of Object.entries(r)) if (!v) throw new Error(`missing ${k} in the envelope table`);
 });
 
+check('underfunded-status-one-line', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width < 900) return;
+  const r = await page.evaluate(() => {
+    const btn = document.querySelector('#envelope-rows .env-row .fund-cell .btn[data-action="fund"]');
+    if (!btn) return { missing: true };
+    const cell = btn.closest('.fund-cell');
+    return { cell: cell.getBoundingClientRect().height, btn: btn.getBoundingClientRect().height, over: btn.scrollWidth - btn.clientWidth, pill: !!cell.querySelector('.pill') };
+  });
+  if (r.missing) throw new Error('no underfunded row with an Assign button');
+  if (r.cell > r.btn + 4) throw new Error(`status cell is ${r.cell}px tall, button ${r.btn}px`);
+  if (r.over > 0) throw new Error(`Assign button overflows by ${r.over}px`);
+  if (r.pill) throw new Error('Underfunded pill should not sit beside the Assign button');
+});
+
+check('phone-values-aligned', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width !== 390) return;
+  const r = await page.evaluate(() => {
+    const row = document.querySelector('#envelope-rows .env-row');
+    const mid = (el) => { const b = el.getBoundingClientRect(); return b.top + b.height / 2; };
+    const textMid = (el) => { const g = document.createRange(); g.selectNodeContents(el); return mid(g); };
+    return [mid(row.querySelector('input[data-env]')), textMid(row.querySelector('.spent')), mid(row.querySelector('.avail'))];
+  });
+  if (Math.max(...r) - Math.min(...r) > 2) throw new Error(`values at different heights: ${r.map((n) => n.toFixed(1)).join(', ')}`);
+});
+
 // no-page-errors is handled per page (errors are collected as they happen).
 
 // ---- runner ----

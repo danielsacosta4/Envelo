@@ -89,7 +89,7 @@
 @media (max-width: 899px) {
   :root[data-style="studio"] #envelope-rows .gh { grid-template-columns: minmax(0, 1fr) auto auto; padding: 10px 14px; }
   :root[data-style="studio"] #envelope-rows .gh .tot:not(.tot-avail) { display: none; }
-  :root[data-style="studio"] #envelope-rows .env-row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; padding: 12px 14px; align-items: end; }
+  :root[data-style="studio"] #envelope-rows .env-row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; padding: 12px 14px; align-items: end; align-items: last baseline; }
   :root[data-style="studio"] #envelope-rows .env-row > .env-cell, :root[data-style="studio"] #envelope-rows .env-row > .fund-cell { grid-column: 1 / -1; }
   :root[data-style="studio"] #envelope-rows .env-row > .c { text-align: left; }
   :root[data-style="studio"] #envelope-rows .env-row > .c[data-label]::before { content: attr(data-label); display: block; font: 600 11px/1.7 var(--font-ui); color: var(--muted); }

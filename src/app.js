@@ -610,7 +610,7 @@
     const fund = isHiddenRow
       ? `<button type="button" class="btn sm" data-action="unhide-envelope" data-id="${esc(e.id)}">Unhide</button>`
       : e.underfunded
-        ? `<span class="stamp pill under">Underfunded</span> <button type="button" class="btn sm fund" data-action="fund" data-id="${esc(e.id)}" data-amount="${e.needed}">Assign ${esc(money(e.needed))}</button>`
+        ? `<button type="button" class="btn sm fund" data-action="fund" data-id="${esc(e.id)}" data-amount="${e.needed}">Assign ${esc(money(e.needed))}</button>`
         : e.target ? '<span class="stamp pill funded done">Funded ✓</span>' : '';
     const { text } = splitEmoji(e.name);
     const kids = e.kids || [];
