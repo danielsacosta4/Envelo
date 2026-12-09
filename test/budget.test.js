@@ -990,3 +990,84 @@ test('envelope insight counts refunds against spending', () => {
   refund.amount = 1000; // money back into the envelope
   assert.equal(B.envelopeInsight(b, food.id, '2026-10', '2026-10-31').history[5].spent, 4000);
 });
+
+// ---- "% of income" target ----
+
+test('percent target asks for its share of the month\'s income, rounded to the cent', () => {
+  const { b, id, st } = withTarget({ type: 'percent', percent: 23 });
+  B.addTransaction(b, { kind: 'income', date: '2026-10-05', amount: 100050, payee: 'Client' });
+  // 23% of 1000.50 = 230.115 -> 230.12
+  assert.equal(st('2026-10').monthAmount, 23012);
+  assert.equal(st('2026-10').needed, 23012);
+  assert.equal(st('2026-10').underfunded, true);
+  B.setAssigned(b, '2026-10', id, 10000);
+  assert.equal(st('2026-10').needed, 13012);
+  assert.ok(Math.abs(st('2026-10').progress - 10000 / 23012) < 1e-9);
+  B.setAssigned(b, '2026-10', id, 23012);
+  assert.equal(st('2026-10').needed, 0);
+  assert.equal(st('2026-10').underfunded, false);
+  // Another month with no income asks for nothing.
+  assert.equal(st('2026-11').needed, 0);
+  assert.equal(st('2026-11').monthAmount, 0);
+});
+
+test('percent target counts only real income: no starting balances, adjustments, transfers or other months', () => {
+  const { b, st } = withTarget({ type: 'percent', percent: 10.5 });
+  const chk = B.addAccount(b, { name: 'Checking', balance: 500000, date: '2026-10-01' });
+  const sav = B.addAccount(b, { name: 'Savings', balance: 0 });
+  B.addTransaction(b, { kind: 'income', date: '2026-10-03', amount: 200000, payee: 'Client', accountId: chk.id });
+  B.addTransaction(b, { kind: 'income', date: '2026-09-28', amount: 900000, payee: 'Old', accountId: chk.id });
+  B.addTransaction(b, { kind: 'transfer', date: '2026-10-04', amount: 50000, accountId: chk.id, toAccountId: sav.id });
+  B.reconcileAccount(b, chk.id, B.accountBalance(b, chk.id) + 7777, '2026-10-20');
+  assert.equal(st('2026-10').monthAmount, 21000); // 10.5% of 2000.00
+});
+
+test('percent target feeds Fund all targets and is capped by Ready to Assign', () => {
+  const b = B.create();
+  const iva = B.addEnvelope(b, { name: 'IVA', group: 'Impostos', target: { type: 'percent', percent: 23 } });
+  B.addTransaction(b, { kind: 'income', date: '2026-10-02', amount: 100000, payee: 'Client' });
+  assert.equal(B.fundAllTargets(b, '2026-10'), 23000);
+  assert.equal(B.assignedIn(b, '2026-10', iva.id), 23000);
+  assert.equal(B.fundAllTargets(b, '2026-10'), 0);
+});
+
+test('percent target validates: 0 < p <= 100 with at most 2 decimals', () => {
+  const b = B.create();
+  const e = B.addEnvelope(b, { name: 'X' });
+  for (const p of [0, -5, 100.01, 101, 12.345, NaN, 'abc', undefined]) {
+    assert.throws(() => B.setTarget(b, e.id, { type: 'percent', percent: p }), /percent/i, String(p));
+  }
+  B.setTarget(b, e.id, { type: 'percent', percent: 100 });
+  B.setTarget(b, e.id, { type: 'percent', percent: 0.01 });
+  B.setTarget(b, e.id, { type: 'percent', percent: '23.5' });
+  assert.deepEqual(e.target, { type: 'percent', percent: 23.5 });
+});
+
+test('validateBudget rejects a bad percent target', () => {
+  const b = B.create();
+  const e = B.addEnvelope(b, { name: 'X', target: { type: 'percent', percent: 23 } });
+  assert.deepEqual(B.validateBudget(JSON.parse(JSON.stringify(b))), []);
+  for (const p of [0, 150, 1.234, 'x', null]) {
+    const copy = JSON.parse(JSON.stringify(b));
+    copy.envelopes.find((x) => x.id === e.id).target = { type: 'percent', percent: p };
+    assert.ok(B.validateBudget(copy).length, `percent ${p}`);
+  }
+});
+
+test('targetText describes every target type, percent included', () => {
+  const money = (c) => `€${(c / 100).toFixed(2)}`;
+  assert.equal(B.targetText({ type: 'percent', percent: 23 }, { monthAmount: 23000, money }), '23% of income (€230.00 this month)');
+  assert.equal(B.targetText({ type: 'percent', percent: 12.5 }, { money }), '12.5% of income');
+  assert.equal(B.targetText({ type: 'monthly', amount: 5000 }, { money }), '€50.00 every month');
+});
+
+test("envelopeInsight carries the percent target status", () => {
+  const { b, id } = withTarget({ type: "percent", percent: 23 });
+  B.addTransaction(b, { kind: "income", date: "2026-10-05", amount: 100000, payee: "Client" });
+  B.setAssigned(b, "2026-10", id, 5000);
+  const s = B.envelopeInsight(b, id, "2026-10", "2026-10-10").status;
+  assert.equal(s.monthAmount, 23000);
+  assert.equal(s.needed, 18000);
+  assert.equal(s.underfunded, true);
+  assert.equal(s.target.type, "percent");
+});

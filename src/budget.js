@@ -89,12 +89,25 @@
   //   balance   { amount }              have `amount` in the envelope, no deadline
   //   byDate    { amount, date }        have `amount` by `date` (YYYY-MM), spread over the months left
   //   repeating { amount, every, next } a bill of `amount` due every `every` months, next due `next`
+  //   percent   { percent }             set aside `percent`% of the month's income (0 < p <= 100, 2 decimals)
   // Shortfalls from earlier months are spread over the months left, so a skipped
   // month raises what later months ask for.
-  const TARGET_TYPES = ['monthly', 'weekly', 'refill', 'balance', 'byDate', 'repeating'];
+  const TARGET_TYPES = ['monthly', 'weekly', 'refill', 'balance', 'byDate', 'repeating', 'percent'];
+
+  // Percent as a number with at most 2 decimals, or null when it is not valid.
+  function validPercent(v) {
+    const p = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+    if (typeof p !== 'number' || !Number.isFinite(p) || p <= 0 || p > 100) return null;
+    return Math.abs(p * 100 - Math.round(p * 100)) < 1e-7 ? Math.round(p * 100) / 100 : null;
+  }
 
   function normalizeTarget(t) {
     if (!t || !TARGET_TYPES.includes(t.type)) throw new Error('Pick a target type.');
+    if (t.type === 'percent') {
+      const percent = validPercent(t.percent);
+      if (percent === null) throw new Error('Percent must be above 0 and at most 100, with up to 2 decimals.');
+      return { type: 'percent', percent };
+    }
     const amount = Number(t.amount);
     if (!Number.isInteger(amount) || amount <= 0) throw new Error('Target amount must be greater than zero.');
     const out = { type: t.type, amount };
@@ -149,14 +162,53 @@
     return due;
   }
 
+  // Income the app counts for `month` (what the Reports page shows): money in
+  // that is not a starting balance, a reconciliation adjustment or a transfer
+  // between on-budget accounts.
+  function monthIncome(b, month) {
+    let sum = 0;
+    for (const t of b.transactions) {
+      if (monthOf(t.date) !== month || t.envelopeId) continue;
+      if (!countsAsIncome(b, t) || t.payee === 'Starting balance' || t.adjustment) continue;
+      sum += t.amount;
+    }
+    return sum;
+  }
+
+  // Plain-text description of a target. `opts`: money(cents) formatter,
+  // fmtMonth(YYYY-MM), weekdays[], plus monthAmount / due from envelopeStatus.
+  function targetText(t, opts = {}) {
+    const money = opts.money || ((c) => (c / 100).toFixed(2));
+    const fm = opts.fmtMonth || ((m) => m);
+    const days = opts.weekdays || ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    if (t.type === 'percent') {
+      return `${t.percent}% of income${opts.monthAmount != null ? ` (${money(opts.monthAmount)} this month)` : ''}`;
+    }
+    const amt = money(t.amount);
+    switch (t.type) {
+      case 'monthly': return `${amt} every month${t.until ? ` until ${fm(t.until)}` : ''}`;
+      case 'weekly': return `${amt} every ${days[t.weekday]}${opts.monthAmount != null ? ` (${money(opts.monthAmount)} this month)` : ''}`;
+      case 'refill': return `Refill up to ${amt}`;
+      case 'balance': return `Have ${amt}`;
+      case 'byDate': return `Have ${amt} by ${fm(t.date)}`;
+      case 'repeating': return `${amt} every ${t.every === 1 ? 'month' : `${t.every} months`}, due ${fm(opts.due || t.next)}`;
+      default: return '';
+    }
+  }
+
   // What the target asks for this month, given the envelope's balance at the
   // start of the month (carryover) and what is assigned this month.
-  function targetNeed(t, month, carryover, assigned) {
+  function targetNeed(t, month, carryover, assigned, income = 0) {
     const ceilDiv = (a, n) => Math.ceil(a / n);
     switch (t.type) {
       case 'monthly': {
         if (t.until && month > t.until) return { needed: 0, monthAmount: 0 };
         return { needed: Math.max(0, t.amount - assigned), monthAmount: t.amount };
+      }
+      case 'percent': {
+        // Integer maths on hundredths of a percent, rounded half up to the cent.
+        const monthAmount = Math.max(0, Math.round((income * Math.round(t.percent * 100)) / 10000));
+        return { needed: Math.max(0, monthAmount - assigned), monthAmount };
       }
       case 'weekly': {
         const monthAmount = t.amount * weekdaysInMonth(month, t.weekday);
@@ -1078,11 +1130,11 @@
 
     const { carryover, assigned, activity: activityThisMonth, available } = envelopeLedger(b, env, month);
     const target = envTarget(env);
-    const need = target ? targetNeed(target, month, carryover, assigned) : null;
+    const need = target ? targetNeed(target, month, carryover, assigned, target.type === 'percent' ? monthIncome(b, month) : 0) : null;
     let progress = null;
     if (target) {
-      const goalAmount = ['monthly', 'weekly'].includes(target.type) ? need.monthAmount : target.amount;
-      const have = ['monthly', 'weekly'].includes(target.type) ? assigned
+      const goalAmount = ['monthly', 'weekly', 'percent'].includes(target.type) ? need.monthAmount : target.amount;
+      const have = ['monthly', 'weekly', 'percent'].includes(target.type) ? assigned
         : target.type === 'refill' ? carryover + assigned
         : available;
       progress = goalAmount ? Math.max(0, Math.min(1, have / goalAmount)) : 1;
@@ -1247,6 +1299,7 @@
     records('envelopes', (e, w) => {
       if (!text(e.name, 200) || !e.name) bad(`bad name in ${w}`);
       if (!text(e.group, 200)) bad(`bad group in ${w}`);
+      if (e.target && e.target.type === 'percent' && validPercent(e.target.percent) === null) bad(`bad percent target in ${w}`);
     });
     records('accounts', (a, w) => { if (!text(a.name, 200) || !a.name) bad(`bad name in ${w}`); });
     records('transactions', (t, w) => {
@@ -1801,7 +1854,7 @@
     create, addEnvelope, removeEnvelope, addTransaction, removeTransaction,
     setAssigned, assignedIn, readyToAssign, envelopeStatus, envelopeInsight, monthView,
     shiftMonth, parseMoney, formatMoney, toInput, fromJSON,
-    setTarget, normalizeTarget, fundAllTargets, weekdaysInMonth,
+    setTarget, normalizeTarget, targetText, monthIncome, fundAllTargets, weekdaysInMonth,
     updateEnvelope, deleteEnvelope, updateTransaction, transactionKind,
     moveGroup, moveEnvelope, childrenOf, updateRecurring, upcoming,
     accountTransactionsToDelete, deleteAccountTransactions, isInbox,
