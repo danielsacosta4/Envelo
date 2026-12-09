@@ -162,7 +162,8 @@
   #envelope-rows .env, #envelope-rows .gh { padding-left: 12px; padding-right: 12px; }
   #envelope-rows .env-cell { gap: 8px; }
   :root #view-budget #envelope-rows input.amt { width: 100%; }
-  #envelope-rows .fund-cell .btn.sm { padding-left: 7px; padding-right: 7px; font-size: 12px; }
+  /* A long amount ("Assign CHF 123,456.78") wraps to two lines here instead of spilling out. */
+  #envelope-rows .fund-cell .btn.sm { padding-left: 7px; padding-right: 7px; font-size: 12px; line-height: 1.15; white-space: normal; overflow-wrap: anywhere; text-align: center; }
   :root[data-style="classic"] #envelope-rows .tile { width: 28px; height: 28px; font-size: 15px; }
 }
 

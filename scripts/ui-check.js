@@ -540,6 +540,114 @@ check('tab-with-inspector', async (page, ctx) => {
   await closeInspector(page);
 });
 
+// Fix round 1: a hidden envelope's Add transaction keeps it picked; closing Hidden closes its inspector.
+check('inspector-hidden-envelope', async (page, ctx) => {
+  if (ctx.view !== 'budget') return;
+  const toggle = page.locator('#envelope-rows [data-action="toggle-hidden"]');
+  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+  await selectEnv(page, 'Old gym membership');
+  const id = await page.evaluate(() => [...document.querySelectorAll('#envelope-rows .env-link')].find((b) => b.textContent === 'Old gym membership').dataset.id);
+  await page.click('#inspector-detail [data-action="new-tx"]');
+  await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+  const r = await page.evaluate(() => { const s = document.querySelector('#tx-form').envelopeId; return { value: s.value, index: s.selectedIndex }; });
+  await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+  if (r.value !== id || r.index < 0) throw new Error(`envelope select ${JSON.stringify(r)}, expected ${id}`);
+  if (ctx.width < 1200) await closeInspector(page);
+  // Closing Hidden removes the row: the inspector closes, and focus stays on the toggle.
+  if (ctx.width >= 1200) {
+    await page.locator('#envelope-rows [data-action="toggle-hidden"]').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.getElementById('inspector-detail').hidden, null, { timeout: 3000 })
+      .catch(() => { throw new Error('inspector stayed open after Hidden was closed'); });
+    const f = await page.evaluate(() => (document.activeElement || document.body).dataset.action || document.activeElement.tagName);
+    if (f !== 'toggle-hidden') throw new Error(`focus on ${f} after closing Hidden`);
+  } else {
+    await page.locator('#envelope-rows [data-action="toggle-hidden"]').click();
+  }
+});
+
+check('inspector-collapsed-group', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width < 1200) return;
+  await selectEnv(page, 'Groceries');
+  const t = page.locator('#envelope-rows [data-action="toggle-group"][data-group="Everyday"]');
+  await t.focus();
+  await page.keyboard.press('Enter');
+  try {
+    await page.waitForFunction(() => document.getElementById('inspector-detail').hidden, null, { timeout: 3000 })
+      .catch(() => { throw new Error('inspector stayed open after its group was collapsed'); });
+    const r = await page.evaluate(() => ({ f: document.activeElement.dataset.action || document.activeElement.tagName, sel: document.querySelectorAll('#envelope-rows .env-row.selected').length, open: document.getElementById('inspector').classList.contains('open') }));
+    if (r.f !== 'toggle-group' || r.sel || r.open) throw new Error(`after collapsing: ${JSON.stringify(r)}`);
+  } finally {
+    const again = page.locator('#envelope-rows [data-action="toggle-group"][data-group="Everyday"]');
+    if (await again.getAttribute('aria-expanded') === 'false') await again.click();
+  }
+});
+
+// The sheet is modal: no single-key shortcuts and an inert page behind it; edits from Recent hand focus back.
+check('inspector-sheet-modal', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width >= 1200) return;
+  await selectEnv(page, 'Groceries');
+  const inert = () => page.evaluate(() => ['#sidebar', '#kpis', '#view-budget .budget-main', '#budget-side', '.bottom-nav'].map((s) => document.querySelector(s)).filter(Boolean).map((el) => el.inert));
+  const on = await inert();
+  if (on.some((v) => !v)) throw new Error(`page behind the sheet is not inert: ${on}`);
+  await page.keyboard.press('n');
+  await page.waitForTimeout(150);
+  if (await page.locator('#tx-dialog[open]').count()) {
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    throw new Error('"n" opened a transaction behind the sheet');
+  }
+  await page.click('#inspector-detail .insp-recent [data-action="edit-tx"]');
+  await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+  await page.click('#tx-submit');
+  await page.waitForFunction(() => !document.querySelector('#tx-dialog[open]'), null, { timeout: 3000 });
+  await page.waitForTimeout(100);
+  const inside = await page.evaluate(() => { const a = document.activeElement; return a && document.getElementById('inspector-detail').contains(a) ? 'inside' : a ? a.tagName : 'none'; });
+  if (inside !== 'inside') throw new Error(`after editing a Recent transaction focus is on ${inside}`);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('inspector').classList.contains('open'), null, { timeout: 3000 });
+  const off = await inert();
+  if (off.some((v) => v)) throw new Error(`page still inert after closing: ${off}`);
+});
+
+// 1200-1399px: the Assign button never spills out of its 128px column, whatever the currency and amount.
+check('assign-button-fits-band', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width !== 1440) return;
+  const setCurrency = (c) => page.evaluate((v) => { const s = document.getElementById('currency'); s.value = v; s.dispatchEvent(new Event('change', { bubbles: true })); }, c);
+  await setCurrency('CHF');
+  let changed = 1;
+  try {
+    await selectEnv(page, 'Electricity');
+    await page.click('#inspector-detail [data-action="edit-target"]');
+    await page.waitForSelector('#target-dialog[open]', { timeout: 3000 });
+    await page.evaluate(() => { const f = document.getElementById('target-form'); f.type.value = 'monthly'; f.type.dispatchEvent(new Event('change')); f.amount.value = '123546.78'; f.requestSubmit(); });
+    await page.waitForFunction(() => !document.querySelector('#target-dialog[open]'), null, { timeout: 3000 });
+    changed = 2;
+    await closeInspector(page);
+    const label = await page.evaluate(() => [...document.querySelectorAll('#envelope-rows .fund-cell .btn[data-action="fund"]')].map((b) => b.textContent).find((t) => /123,456\.78/.test(t)));
+    if (!label || !/CHF/.test(label)) throw new Error(`no "Assign CHF 123,456.78" button (${label})`);
+    const bad = [];
+    for (const w of [1200, 1300, 1399]) {
+      await page.setViewportSize({ width: w, height: 900 });
+      await page.waitForTimeout(60);
+      const r = await page.evaluate(() => [...document.querySelectorAll('#envelope-rows .fund-cell .btn')].filter((b) => {
+        const cell = b.closest('.fund-cell').getBoundingClientRect(); const bb = b.getBoundingClientRect();
+        return b.scrollWidth > b.clientWidth || bb.left < cell.left - 1 || bb.right > cell.right + 1;
+      }).map((b) => `${b.textContent} ${b.scrollWidth}>${b.clientWidth}`));
+      if (r.length) bad.push(`${w}: ${r.join(', ')}`);
+    }
+    if (bad.length) throw new Error(bad.join('; '));
+  } finally {
+    await page.setViewportSize({ width: ctx.width, height: 900 });
+    await page.evaluate(() => { document.querySelectorAll('dialog[open]').forEach((d) => d.close()); document.activeElement && document.activeElement.blur(); });
+    if (changed === 2) {
+      await page.keyboard.press('Control+z');
+      await page.waitForFunction(() => ![...document.querySelectorAll('#envelope-rows .fund-cell .btn')].some((b) => /123,456/.test(b.textContent)), null, { timeout: 3000 });
+    }
+    await page.keyboard.press('Control+z');
+    await page.waitForFunction(() => document.getElementById('currency').value === 'EUR', null, { timeout: 3000 });
+  }
+});
+
 // With an envelope open, the column still leaves the name its 140px at every width from 1200.
 check('inspector-width-sweep', async (page, ctx) => {
   if (ctx.view !== 'budget' || ctx.width !== 1440) return;

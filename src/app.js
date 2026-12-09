@@ -903,8 +903,13 @@
     const ins = $('#inspector');
     const detail = $('#inspector-detail');
     if (!ins || !detail) return;
-    // The envelope may be gone (deleted, or a new budget loaded): fall back to the overview.
+    // The envelope may be gone (deleted, or a new budget loaded), or its row not shown
+    // (group collapsed, Hidden closed): fall back to the overview so focus always has a home.
     if (selectedEnv && !budget.envelopes.some((e) => e.id === selectedEnv)) selectedEnv = null;
+    if (selectedEnv && !$('#view-budget').hidden) {
+      const nameBtn = envNameButton(selectedEnv);
+      if (!nameBtn || !nameBtn.getClientRects().length) selectedEnv = null;
+    }
     document.querySelectorAll('#envelope-rows .env-row.selected').forEach((r) => { if (r.dataset.id !== selectedEnv) r.classList.remove('selected'); });
     if (selectedEnv) {
       const row = document.querySelector(`#envelope-rows .env-row[data-id="${CSS.escape(selectedEnv)}"]`);
@@ -915,6 +920,7 @@
     ins.classList.toggle('open', open);
     ins.classList.toggle('sheet', sheet);
     $('#inspector-backdrop').hidden = !(open && sheet);
+    setSheetInert(open && sheet);
     detail.hidden = !open;
     if (!open) {
       detail.innerHTML = '';
@@ -929,10 +935,48 @@
     const html = inspectorHtml(B.envelopeInsight(budget, selectedEnv, month, todayISO()));
     if (html === inspectorHtmlCache) return;
     const act = document.activeElement;
-    const keep = act && detail.contains(act) && act.dataset ? act.dataset.action : null;
+    const keep = act && detail.contains(act) ? focusKey(act) : null;
     detail.innerHTML = html;
     inspectorHtmlCache = html;
-    if (keep) { const again = detail.querySelector(`[data-action="${CSS.escape(keep)}"]`); if (again) again.focus(); }
+    if (keep) refocusInspector(keep);
+  }
+
+  // Inspector buttons are found again by data-action + data-id after a rebuild.
+  const focusKey = (el) => (el && el.dataset && el.dataset.action ? { action: el.dataset.action, id: el.dataset.id || null } : null);
+  function refocusInspector(key) {
+    const detail = $('#inspector-detail');
+    if (!detail || detail.hidden) return false;
+    const sel = `[data-action="${CSS.escape(key.action)}"]${key.id ? `[data-id="${CSS.escape(key.id)}"]` : ''}`;
+    const el = detail.querySelector(sel) || detail.querySelector('[data-action="close-inspector"]');
+    if (el) el.focus();
+    return !!el;
+  }
+  // A dialog opened from the inspector hands focus back to it on close, even if the
+  // inspector was rebuilt meanwhile (the opener the browser remembers is gone).
+  let inspectorOpener = null;
+  document.addEventListener('click', (ev) => {
+    const b = ev.target.closest && ev.target.closest('#inspector-detail [data-action]');
+    if (b) inspectorOpener = focusKey(b);
+  }, true);
+  document.addEventListener('close', (ev) => {
+    if (!(ev.target instanceof HTMLDialogElement) || !inspectorOpener) return;
+    const key = inspectorOpener;
+    setTimeout(() => {
+      if (document.querySelector('dialog[open]')) return;
+      inspectorOpener = null;
+      const a = document.activeElement;
+      if (!selectedEnv || (a && a !== document.body && a.isConnected)) return;
+      refocusInspector(key);
+    }, 0);
+  }, true);
+
+  // While the sheet is open the rest of the page is inert (dialogs and toasts stay usable).
+  const SHEET_INERT = ['#sidebar', '#page-head', '#kpis', '#error', '#view-budget .budget-main', '#budget-side', '.bottom-nav'];
+  function setSheetInert(on) {
+    for (const sel of SHEET_INERT) {
+      const el = document.querySelector(sel);
+      if (el) el.inert = on;
+    }
   }
   sheetMQ.addEventListener('change', () => { if (budget) renderInspector(); });
 
@@ -1962,8 +2006,20 @@
       case 'bulk-delete': openBulkDelete(); break;
       case 'move-group': if (attempt(() => B.moveGroup(budget, btn.dataset.group, Number(btn.dataset.dir)))) Sounds.play('tick'); break;
       case 'move-env': if (attempt(() => B.moveEnvelope(budget, btn.dataset.id, Number(btn.dataset.dir)))) Sounds.play('tick'); break;
-      case 'toggle-group': toggleCollapsed(btn.dataset.group); render(); break;
-      case 'toggle-hidden': showHidden = !showHidden; render(); break;
+      case 'toggle-group': {
+        toggleCollapsed(btn.dataset.group);
+        render();
+        const again = document.querySelector(`#envelope-rows [data-action="toggle-group"][data-group="${CSS.escape(btn.dataset.group)}"]`);
+        if (again) again.focus(); // the redraw replaced the button
+        break;
+      }
+      case 'toggle-hidden': {
+        showHidden = !showHidden;
+        render();
+        const again = document.querySelector('#envelope-rows [data-action="toggle-hidden"]');
+        if (again) again.focus();
+        break;
+      }
       case 'group-color': openColor(btn.dataset.group); break;
       case 'set-color':
         if (attempt(() => B.setGroupColor(budget, colorGroup, Number(btn.dataset.color)))) $('#color-dialog').close();
@@ -2288,6 +2344,7 @@
       return;
     }
     if (typing || ev.ctrlKey || ev.metaKey || ev.altKey || document.querySelector('dialog[open]')) return;
+    if (selectedEnv && sheetMQ.matches) return; // the inspector sheet is modal: no single-key shortcuts behind it
     const views = { 1: 'budget', 2: 'accounts', 3: 'reports', 4: 'goals', 5: 'loans' };
     const k = ev.key;
     if (k === 'n' || k === 'N') { ev.preventDefault(); openTx(); }
@@ -2321,7 +2378,7 @@
     receiptKeep = null;
     envTouched = !!envelopeId;
     f.date.value = todayISO();
-    renderEnvelopeOptions();
+    renderEnvelopeOptions({ include: envelopeId }); // a hidden envelope (opened from its inspector) stays pickable
     let acct = accountId || (currentView === 'account' ? openAccountId : null);
     if (!acct) { try { acct = localStorage.getItem(LAST_ACCOUNT); } catch { acct = null; } }
     if (acct && budget.accounts.some((a) => a.id === acct)) f.accountId.value = acct;
