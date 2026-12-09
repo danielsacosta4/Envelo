@@ -3,7 +3,7 @@
 @font-face { font-family: "Inter"; font-style: normal; font-weight: 600; font-display: swap; src: url(fonts/inter-latin-600-normal.woff2) format("woff2"); }
 @font-face { font-family: "Inter"; font-style: normal; font-weight: 700; font-display: swap; src: url(fonts/inter-latin-700-normal.woff2) format("woff2"); }
 
-/* Studio tokens. The skin itself arrives in later tasks. */
+/* Studio tokens: structure, then colour. Token names are shared with Classic; only the values change. */
 :root[data-style="studio"] {
   --bw: 1px; --bw-thin: 1px;
   --shadow-x: 0px; --shadow-y: 0px;
@@ -11,6 +11,35 @@
   --font-ui: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-num: var(--font-ui);
   --display-style: normal; --display-weight: 600; --display-track: -.01em;
+  --paper: #fbfaf7; --card: #ffffff; --card-2: #f6f4ee; --ink: #16171a; --muted: #62656b; --rule: #ebe8e1;
+  --edge: #d5d1c6; --shadow: transparent; --field: #ffffff;
+  --good: #17744a; --bad: #d02a1a; --amber: #e0a100;
+  --yellow: #fff1bd; --tile: #f6f4ee; --flash: #e3f5eb; --mint: #f1f8f4; --goal-card: #e3f5eb; --loan-card: #ece8fb;
+  --fund-full: #1f8a5b; --fund-partial: #e0a100; --fund-none: #d02a1a; --chip-ok-bg: #1f8a5b;
+  --pop-shadow: 0 12px 40px rgba(22, 23, 26, .16), 0 2px 8px rgba(22, 23, 26, .06);
+  --focus-ring: 2px solid var(--coral);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-style="studio"]:not([data-theme="light"]) {
+    --paper: #121314; --card: #1b1c1e; --card-2: #232528; --ink: #f1f0ec; --muted: #a0a3a9; --rule: #2b2d30;
+    --edge: #3b3e43; --shadow: transparent; --field: #151618;
+    --good: #46c98f; --bad: #ff6b5a; --amber: #ffc23d;
+    --yellow: #e9d68a; --tile: #232528; --flash: #1f4a37; --mint: #17251e; --goal-card: #1d4d3a; --loan-card: #2f2a55;
+    --fund-full: #3fc38a; --fund-partial: #ffc23d; --fund-none: #ff6b5a; --chip-ok-bg: #2a9d6c;
+    --series-1: #4a93ea; --series-2: #e26a37; --series-3: #26b182; --series-4: #d99a12;
+    --series-5: #e0638f; --series-6: #2a9d3a; --series-7: #9b91ec;
+    --pop-shadow: 0 12px 40px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .3);
+  }
+}
+:root[data-style="studio"][data-theme="dark"] {
+  --paper: #121314; --card: #1b1c1e; --card-2: #232528; --ink: #f1f0ec; --muted: #a0a3a9; --rule: #2b2d30;
+  --edge: #3b3e43; --shadow: transparent; --field: #151618;
+  --good: #46c98f; --bad: #ff6b5a; --amber: #ffc23d;
+  --yellow: #e9d68a; --tile: #232528; --flash: #1f4a37; --mint: #17251e; --goal-card: #1d4d3a; --loan-card: #2f2a55;
+  --fund-full: #3fc38a; --fund-partial: #ffc23d; --fund-none: #ff6b5a; --chip-ok-bg: #2a9d6c;
+  --series-1: #4a93ea; --series-2: #e26a37; --series-3: #26b182; --series-4: #d99a12;
+  --series-5: #e0638f; --series-6: #2a9d3a; --series-7: #9b91ec;
+  --pop-shadow: 0 12px 40px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .3);
 }
 
 /* Studio envelope table: one card per group, hairline rows, pills for state. Scoped to #envelope-rows so other pages keep their own rules. */
@@ -109,3 +138,162 @@
 :root[data-style="studio"] #inspector-detail .btn:not(.primary) { border-color: var(--rule); }
 :root[data-style="studio"] #inspector-detail .tbar { height: 4px; border: none; border-radius: 999px; background: var(--rule); overflow: hidden; }
 :root[data-style="studio"] #inspector-detail .tbar > i { border-radius: 999px; }
+
+/* ===== Studio global components (Task 8, core). Everything below is scoped to Studio so Classic is untouched. ===== */
+:root[data-style="studio"] body { font-weight: 400; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+:root[data-style="studio"] h2 { font: 600 14px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; margin: 0 0 12px; }
+:root[data-style="studio"] .sub-h { font: 600 12px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted); }
+:root[data-style="studio"] kbd { font: 600 12px/1 var(--font-ui); border: 1px solid var(--edge); border-radius: 5px; box-shadow: none; background: var(--card-2); padding: 3px 6px; }
+:root[data-style="studio"] .hint, :root[data-style="studio"] .optional { font-weight: 400; }
+:root[data-style="studio"] .error { margin-top: 16px; border: 1px solid var(--bad); border-radius: var(--radius); box-shadow: none; font-weight: 500; }
+
+/* Buttons */
+:root[data-style="studio"] .btn {
+  border: 1px solid var(--edge); border-radius: var(--radius); background: var(--card); color: var(--ink); box-shadow: none;
+  font: 600 14px/1.1 var(--font-ui); letter-spacing: 0; text-transform: none; padding: 9px 14px; transition: background .12s, border-color .12s, color .12s;
+}
+:root[data-style="studio"] .btn:hover { background: var(--card-2); border-color: var(--edge); }
+:root[data-style="studio"] .btn:active { transform: none; box-shadow: none; background: var(--rule); }
+:root[data-style="studio"] .btn.primary { background: var(--ink); color: var(--card); border-color: var(--ink); box-shadow: none; }
+:root[data-style="studio"] .btn.primary:hover { background: var(--ink); filter: opacity(.86); }
+:root[data-style="studio"] .btn.primary.big { box-shadow: none; }
+:root[data-style="studio"] .btn.yellow { background: var(--card); color: var(--ink); }
+:root[data-style="studio"] .btn.danger, :root[data-style="studio"] .btn.danger-outline { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--edge)); }
+:root[data-style="studio"] .btn.danger:hover, :root[data-style="studio"] .btn.danger-outline:hover { background: color-mix(in srgb, var(--bad) 8%, var(--card)); }
+:root[data-style="studio"] .btn.sm { padding: 6px 10px; font-size: 13px; border-width: 1px; box-shadow: none; }
+:root[data-style="studio"] .btn.big { padding: 12px 18px; font-size: 15px; }
+:root[data-style="studio"] .btn[disabled] { opacity: .5; }
+:root[data-style="studio"] .link { font: 600 14px/1.2 var(--font-ui); text-decoration: underline; text-decoration-thickness: 1px; text-decoration-color: currentColor; text-underline-offset: 3px; }
+:root[data-style="studio"] .link:hover { text-decoration-thickness: 2px; }
+:root[data-style="studio"] .link.back { text-decoration: none; color: var(--muted); }
+:root[data-style="studio"] .danger-link { color: var(--bad); text-decoration-color: var(--bad); }
+:root[data-style="studio"] .icon-text { font: 600 12px/1 var(--font-ui); letter-spacing: 0; text-transform: none; border-radius: var(--radius); }
+:root[data-style="studio"] .icon-text:hover { text-decoration: none; background: var(--card-2); }
+:root[data-style="studio"] .icon { border-radius: var(--radius); }
+:root[data-style="studio"] .icon:hover { background: var(--card-2); }
+:root[data-style="studio"] button:focus-visible, :root[data-style="studio"] .btn:focus-visible, :root[data-style="studio"] summary:focus-visible,
+:root[data-style="studio"] a:focus-visible, :root[data-style="studio"] .file-btn:focus-within { outline: var(--focus-ring); outline-offset: 2px; }
+
+/* Fields */
+:root[data-style="studio"] input, :root[data-style="studio"] select, :root[data-style="studio"] textarea {
+  border: 1px solid var(--edge); border-radius: var(--radius); background: var(--field); color: var(--ink); padding: 9px 11px; font-weight: 400;
+}
+:root[data-style="studio"] input::placeholder, :root[data-style="studio"] textarea::placeholder { color: var(--muted); opacity: .8; }
+:root[data-style="studio"] input:focus, :root[data-style="studio"] select:focus, :root[data-style="studio"] textarea:focus {
+  outline: 1px solid var(--coral); outline-offset: 0; box-shadow: none; border-color: var(--coral);
+}
+:root[data-style="studio"] input[type="checkbox"], :root[data-style="studio"] input[type="radio"] { accent-color: var(--ink); padding: 0; }
+:root[data-style="studio"] input[type="checkbox"] { width: 16px; height: 16px; border-radius: 4px; }
+:root[data-style="studio"] input[type="range"] { accent-color: var(--ink); border: none; }
+:root[data-style="studio"] input:focus-visible[type="checkbox"], :root[data-style="studio"] input:focus-visible[type="radio"] { outline: var(--focus-ring); outline-offset: 2px; }
+:root[data-style="studio"] .stack label, :root[data-style="studio"] .calc-grid label, :root[data-style="studio"] .shared-grid label,
+:root[data-style="studio"] .auth-card label, :root[data-style="studio"] .field-label {
+  font: 500 13px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted); gap: 6px;
+}
+:root[data-style="studio"] label.check { font: 400 14px/1.4 var(--font-ui) !important; color: var(--ink) !important; }
+:root[data-style="studio"] .amount-input { font: 600 26px/1.1 var(--font-ui) !important; letter-spacing: -.01em; font-variant-numeric: tabular-nums; padding: 10px 12px !important; }
+:root[data-style="studio"] .segmented { border: 1px solid var(--edge); border-radius: var(--radius); overflow: hidden; background: var(--card-2); }
+:root[data-style="studio"] .segmented span { font: 600 13px/1 var(--font-ui); letter-spacing: 0; text-transform: none; padding: 10px 6px; }
+:root[data-style="studio"] .segmented input:checked + span { background: var(--ink); color: var(--card); }
+:root[data-style="studio"] .segmented input:focus-visible + span { outline: var(--focus-ring); outline-offset: -2px; }
+:root[data-style="studio"] .split-box { border: 1px dashed var(--edge); border-radius: var(--radius); }
+:root[data-style="studio"] .split-head { font: 600 12px/1.2 var(--font-ui); letter-spacing: 0; text-transform: none; }
+:root[data-style="studio"] .pick-list { border: 1px solid var(--edge); border-radius: var(--radius); }
+:root[data-style="studio"] .pick-list legend { font: 600 12px/1 var(--font-ui); letter-spacing: 0; text-transform: none; }
+:root[data-style="studio"] .pick-group-head span { font-weight: 600; }
+:root[data-style="studio"] .future-hint { border-left: 3px solid var(--amber); border-radius: 0 var(--radius) var(--radius) 0; }
+:root[data-style="studio"] .receipt-preview img, :root[data-style="studio"] .receipt-thumb, :root[data-style="studio"] .pdf-chip {
+  border: 1px solid var(--edge); border-radius: var(--radius); box-shadow: none; font-weight: 600;
+}
+:root[data-style="studio"] .receipt-view img { border: 1px solid var(--edge); border-radius: var(--radius); }
+:root[data-style="studio"] .sticker-btn { border: 1px solid var(--edge); border-radius: var(--radius); box-shadow: none; background: var(--card-2); }
+:root[data-style="studio"] .sticker-grid { border: 1px solid var(--edge); border-radius: var(--radius); background: var(--card-2); }
+:root[data-style="studio"] .sticker-grid button { border: 1px solid transparent; border-radius: 6px; }
+:root[data-style="studio"] .sticker-grid button:hover, :root[data-style="studio"] .sticker-grid button:focus-visible { border-color: var(--edge); background: var(--card); }
+:root[data-style="studio"] .sticker-grid .none { font: 600 12px/1 var(--font-ui); border: 1px solid var(--edge); }
+:root[data-style="studio"] .swatches button { border: 1px solid rgba(22, 23, 26, .25); border-radius: 50%; box-shadow: none; }
+:root[data-style="studio"] .swatches button.on { outline: 2px solid var(--ink); outline-offset: 2px; }
+:root[data-style="studio"] .csv-steps span { font: 600 12px/1 var(--font-ui); letter-spacing: 0; text-transform: none; border: 1px solid var(--rule); border-radius: 999px; padding: 6px 10px; }
+:root[data-style="studio"] .csv-steps span.on { border-color: var(--ink); background: var(--ink); color: var(--card); }
+:root[data-style="studio"] .csv-summary, :root[data-style="studio"] .shared-form { border: 1px solid var(--rule); border-radius: var(--radius); }
+:root[data-style="studio"] .csv-warn { border-left: 3px solid var(--bad); }
+:root[data-style="studio"] .merge-bar { border: 1px solid var(--rule); border-radius: var(--radius); background: var(--yellow); color: var(--ink); font-weight: 600; }
+
+/* Messages */
+:root[data-style="studio"] .auth-message {
+  border: 1px solid var(--bad); border-radius: var(--radius); background: color-mix(in srgb, var(--bad) 7%, var(--card)); font-weight: 500; font-size: 14px;
+}
+:root[data-style="studio"] .auth-message.ok { border-color: var(--good); background: color-mix(in srgb, var(--good) 8%, var(--card)); }
+
+/* Dialogs: modal, drawer ("transaction"), bottom sheet ("More"). A soft blur shadow only. */
+:root[data-style="studio"] dialog::backdrop { background: rgba(18, 19, 20, .45); }
+:root[data-style="studio"] .modal {
+  border: 1px solid var(--rule); border-radius: var(--radius-lg); background: var(--card); color: var(--ink); box-shadow: var(--pop-shadow); padding: 24px;
+}
+:root[data-style="studio"] .modal h2, :root[data-style="studio"] .drawer-head h2 {
+  font: 600 20px/1.25 var(--font-ui); letter-spacing: -.01em; text-transform: none; margin: 0 0 6px;
+}
+:root[data-style="studio"] .drawer-head h2 { margin: 0; }
+:root[data-style="studio"] .drawer { max-width: 100vw; border: none; border-left: 1px solid var(--rule); border-radius: 0; background: var(--card); box-shadow: var(--pop-shadow); }
+:root[data-style="studio"] dialog.sheet {
+  border: none; border-top: 1px solid var(--rule); border-radius: var(--radius-lg) var(--radius-lg) 0 0; box-shadow: var(--pop-shadow); background: var(--card); color: var(--ink);
+}
+:root[data-style="studio"] .danger-zone { border-top: 1px dashed var(--edge); }
+:root[data-style="studio"] .danger-zone summary { font-weight: 600; }
+:root[data-style="studio"] .chart-tip { border: 1px solid var(--rule); border-radius: var(--radius); box-shadow: var(--pop-shadow); }
+
+/* Toast and update bar: ink pill, soft shadow. */
+:root[data-style="studio"] .toast, :root[data-style="studio"] .update-bar {
+  background: var(--ink); color: var(--paper); border: 1px solid var(--ink); border-radius: var(--radius-lg); box-shadow: var(--pop-shadow);
+  font: 500 14px/1.35 var(--font-ui); padding: 10px 12px 10px 16px;
+}
+:root[data-style="studio"] .toast button, :root[data-style="studio"] .update-bar button {
+  background: transparent; color: inherit; border: 1px solid color-mix(in srgb, var(--paper) 45%, transparent); border-radius: var(--radius);
+  font: 600 13px/1 var(--font-ui); letter-spacing: 0; text-transform: none; padding: 7px 11px;
+}
+:root[data-style="studio"] .toast button:hover, :root[data-style="studio"] .update-bar button:hover { background: color-mix(in srgb, var(--paper) 14%, transparent); }
+:root[data-style="studio"] .toast button:focus-visible, :root[data-style="studio"] .update-bar button:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+
+/* Auth / sign-in (including the 2FA code step): a quiet centred card on the ground. */
+:root[data-style="studio"] .auth { background: var(--paper); background-image: none; }
+:root[data-style="studio"] .auth-card { border: 1px solid var(--rule); border-radius: var(--radius-lg); box-shadow: var(--pop-shadow); padding: 28px; }
+:root[data-style="studio"] .auth-brand span { font-size: 36px; }
+:root[data-style="studio"] .auth-tabs { border: 1px solid var(--edge); border-radius: var(--radius); overflow: hidden; background: var(--card-2); }
+:root[data-style="studio"] .auth-tabs button { font: 600 13px/1 var(--font-ui); color: var(--muted); padding: 10px; }
+:root[data-style="studio"] .auth-tabs button.active { background: var(--ink); color: var(--card); }
+:root[data-style="studio"] .auth-tabs button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+
+/* Settings */
+:root[data-style="studio"] #view-settings .card {
+  background: var(--card); border: 1px solid var(--rule); border-radius: var(--radius-lg); box-shadow: none; padding: 20px;
+}
+:root[data-style="studio"] #view-settings .settings-col { gap: 20px; }
+:root[data-style="studio"] #view-settings h2 { font: 600 15px/1.3 var(--font-ui); margin-bottom: 14px; }
+:root[data-style="studio"] #view-settings .acct-email { font-weight: 600; }
+:root[data-style="studio"] #view-settings .font-preview { font: 600 28px/1.1 var(--font-ui); letter-spacing: -.01em; }
+:root[data-style="studio"] #view-settings .sync-error { font-weight: 500; }
+:root[data-style="studio"] .qr { border: 1px solid var(--edge); border-radius: var(--radius); }
+:root[data-style="studio"] .secret { font: 600 14px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; border: 1px dashed var(--edge); border-radius: var(--radius); }
+
+/* Welcome guide */
+:root[data-style="studio"] .template { border: 1px solid var(--rule); border-radius: var(--radius); box-shadow: none; background: var(--card); }
+:root[data-style="studio"] .template:has(input:checked) { border-color: var(--ink); }
+:root[data-style="studio"] .template .check { font-weight: 600 !important; }
+:root[data-style="studio"] .dots i { border: 1px solid var(--edge); border-radius: 50%; }
+:root[data-style="studio"] .dots i.on { background: var(--ink); border-color: var(--ink); }
+
+/* Coloured cards keep dark text in both themes (their fills are light tints), so muted hints must not go grey on them. */
+:root[data-style="studio"] .side-streak, :root[data-style="studio"] .recap-yellow, :root[data-style="studio"] .recap-banner { color: #161616; }
+:root[data-style="studio"] .side-streak .hint, :root[data-style="studio"] .recap-yellow .hint, :root[data-style="studio"] .recap-banner .hint { color: #3d3d3d; }
+
+/* Phone bottom bar */
+:root[data-style="studio"] .bottom-nav { border-top: 1px solid var(--rule); background: var(--card); }
+:root[data-style="studio"] .bottom-nav button { font: 500 12px/1 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted); }
+:root[data-style="studio"] .bottom-nav button b { font-weight: inherit; }
+:root[data-style="studio"] .bottom-nav button.active { color: var(--ink); font-weight: 600; }
+:root[data-style="studio"] .bottom-nav .plus {
+  width: 52px; height: 52px; margin-top: -26px; border-radius: 50%; background: var(--ink); color: var(--card); border: 1px solid var(--ink);
+  box-shadow: 0 4px 14px rgba(22, 23, 26, .22); font: 500 28px/1 var(--font-ui);
+}
+:root[data-style="studio"] .fab { background: var(--ink); color: var(--card); border: 1px solid var(--ink); border-radius: 999px; box-shadow: 0 4px 14px rgba(22, 23, 26, .22); font: 600 14px/1 var(--font-ui); letter-spacing: 0; text-transform: none; }
+:root[data-style="studio"] .fab:active { transform: none; }

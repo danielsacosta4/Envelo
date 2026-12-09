@@ -883,6 +883,159 @@ check('ledger-no-overflow', async (page, ctx) => {
   if (bad.length) throw new Error(bad.slice(0, 6).join('; '));
 });
 
+// ---- Task 8: core ----
+// Shared helpers for the global components: every <dialog>, the auth screen and Settings.
+const CORE_DIALOGS = ['tx-dialog', 'env-dialog', 'move-dialog', 'color-dialog', 'target-dialog', 'reconcile-dialog', 'conflict-dialog', 'share-dialog',
+  'goal-dialog', 'loan-dialog', 'rule-dialog', 'bulk-dialog', 'twofa-dialog', 'welcome-dialog', 'keys-dialog', 'more-dialog'];
+const CORE_TRIGGER = { 'tx-dialog': '[data-action="new-tx"]', 'move-dialog': '[data-action="move-money"]', 'env-dialog': '[data-action="new-envelope"]' };
+const closeCoreDialogs = (page) => page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+const openCoreDialog = async (page, id) => {
+  await closeCoreDialogs(page);
+  await page.evaluate(([i, trig]) => {
+    const d = document.getElementById(i);
+    if (trig) { const el = [...document.querySelectorAll(trig)].find((e) => e.offsetParent !== null); if (el) el.click(); }
+    if (!d.open) d.showModal();
+  }, [id, CORE_TRIGGER[id] || '']);
+  await page.waitForTimeout(280); // the drawer slides in
+};
+// Opens each core dialog in turn and collects fn(id)'s messages.
+const eachCoreDialog = async (page, fn) => {
+  const out = [];
+  for (const id of CORE_DIALOGS) {
+    await openCoreDialog(page, id);
+    try { out.push(...(await fn(id)).map((m) => `#${id}: ${m}`)); } finally { await closeCoreDialogs(page); }
+  }
+  return out;
+};
+// An unauthenticated page (the sign-in screen), optionally showing the 2FA code step.
+const authPage = async (page, ctx, step) => {
+  const base = new URL(page.url()).origin;
+  const context = await page.context().browser().newContext({ viewport: { width: ctx.width, height: 900 } });
+  await context.addInitScript(([s, t]) => { try { localStorage.setItem('envelo.style', s); localStorage.setItem('envelo.theme', t); } catch { /* ignore */ } }, [ctx.style, ctx.theme]);
+  const p = await context.newPage();
+  await p.goto(base + '/');
+  await p.waitForSelector('#auth:not([hidden])', { timeout: 5000 });
+  if (step === '2fa') await p.evaluate(() => { document.getElementById('auth-code-field').hidden = false; const m = document.getElementById('auth-message'); m.hidden = false; m.textContent = 'That code is not right.'; });
+  await p.waitForTimeout(150);
+  return { p, context };
+};
+
+const shadowScan = () => {
+  const bad = [];
+  for (const el of document.querySelectorAll('#app *, dialog[open], dialog[open] *, #auth, #auth *, .toast, .update-bar')) {
+    if (!el.getClientRects().length) continue;
+    const bs = getComputedStyle(el).boxShadow;
+    if (!bs || bs === 'none') continue;
+    for (const part of bs.split(/,(?![^(]*\))/)) { // computed form: "rgb(..) 4px 4px 0px 0px"
+      const nums = part.replace(/rgba?\([^)]*\)/g, '').match(/-?[\d.]+px/g) || [];
+      const [x, , blur] = nums.map(parseFloat);
+      if (x !== 0 && blur === 0) bad.push(`${el.id ? '#' + el.id : el.tagName.toLowerCase() + '.' + String(el.className).split(' ')[0]} ${part.trim()}`);
+    }
+  }
+  return [...new Set(bad)].slice(0, 8);
+};
+
+check('studio-no-offset-shadows', async (page, ctx) => {
+  if (ctx.style !== 'studio') return;
+  const bad = await page.evaluate(`(${shadowScan})()`);
+  if (ctx.view === 'budget') {
+    bad.push(...await eachCoreDialog(page, () => page.evaluate(`(${shadowScan})()`)));
+    const a = await authPage(page, ctx);
+    try { bad.push(...(await a.p.evaluate(`(${shadowScan})()`)).map((m) => `auth: ${m}`)); } finally { await a.context.close(); }
+  }
+  if (bad.length) throw new Error(`offset shadows: ${bad.join('; ')}`);
+});
+
+const contrastScan = (scopeSel) => {
+  const parse = (c) => { const m = c.match(/[\d.]+/g).map(Number); return { r: m[0], g: m[1], b: m[2], a: m.length > 3 ? m[3] : 1 }; };
+  const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  const lum = (c) => 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+  const over = (top, bot) => ({ r: top.r * top.a + bot.r * (1 - top.a), g: top.g * top.a + bot.g * (1 - top.a), b: top.b * top.a + bot.b * (1 - top.a), a: 1 });
+  const bgOf = (el) => { // composite translucent layers up to the first opaque one
+    const layers = [];
+    for (let e = el; e; e = e.parentElement) {
+      const c = parse(getComputedStyle(e).backgroundColor);
+      if (c.a > 0) { layers.push(c); if (c.a >= 0.99) break; }
+    }
+    let acc = parse(getComputedStyle(document.body).backgroundColor);
+    if (acc.a < 0.99) acc = { r: 255, g: 255, b: 255, a: 1 };
+    if (layers.length && layers[layers.length - 1].a >= 0.99) acc = layers.pop();
+    while (layers.length) acc = over(layers.pop(), acc);
+    return acc;
+  };
+  const out = [];
+  for (const root of document.querySelectorAll(scopeSel)) {
+    if (!root.getClientRects().length) continue;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!n.nodeValue.trim()) continue;
+      const el = n.parentElement;
+      if (!el || !el.getClientRects().length || el.closest('[hidden], script, style, option')) continue;
+      const cs = getComputedStyle(el);
+      if (cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0 || el.closest('[disabled]')) continue;
+      const bg = bgOf(el);
+      const f = over(parse(cs.color), bg);
+      const [a, b] = [lum(f), lum(bg)].sort((p, q) => q - p);
+      const ratio = (a + 0.05) / (b + 0.05);
+      const need = parseFloat(cs.fontSize) >= 18 ? 3 : 4.5;
+      if (ratio < need) out.push(`${el.tagName.toLowerCase()}${el.className && typeof el.className === 'string' ? '.' + el.className.split(' ')[0] : ''} "${n.nodeValue.trim().slice(0, 24)}" ${ratio.toFixed(2)}`);
+    }
+  }
+  return [...new Set(out)].slice(0, 8);
+};
+
+check('dark-contrast', async (page, ctx) => {
+  if (ctx.style !== 'studio' || ctx.theme !== 'dark') return;
+  const bad = [];
+  if (ctx.view === 'budget') {
+    bad.push(...await page.evaluate(`(${contrastScan})("#sidebar, #kpis, #inspector, .env-row")`));
+    bad.push(...await eachCoreDialog(page, () => page.evaluate(`(${contrastScan})("dialog[open]")`)));
+    for (const step of ['signin', '2fa']) {
+      const a = await authPage(page, ctx, step);
+      try { bad.push(...(await a.p.evaluate(`(${contrastScan})("#auth")`)).map((m) => `auth ${step}: ${m}`)); } finally { await a.context.close(); }
+    }
+  }
+  if (ctx.view === 'settings') bad.push(...await page.evaluate(`(${contrastScan})("#view-settings")`));
+  if (bad.length) throw new Error(`low contrast: ${bad.join('; ')}`);
+});
+
+// Classic dark contrast is informational here (Task 9 owns Classic): it prints, never fails.
+check('dark-contrast-classic-info', async (page, ctx) => {
+  if (ctx.style !== 'classic' || ctx.theme !== 'dark' || ctx.view !== 'budget') return;
+  const bad = await page.evaluate(`(${contrastScan})("#sidebar, #kpis, #inspector, .env-row")`);
+  if (bad.length) console.log(`     (info) classic dark contrast: ${bad.join('; ')}`);
+});
+
+const overflowScan = (scopeSel) => {
+  const out = [];
+  const iw = window.innerWidth;
+  if (document.documentElement.scrollWidth > iw) out.push(`page scrolls ${document.documentElement.scrollWidth} > ${iw}`);
+  for (const root of document.querySelectorAll(scopeSel)) {
+    if (!root.getClientRects().length) continue;
+    for (const el of [root, ...root.querySelectorAll('*')]) {
+      if (!el.getClientRects().length || el.closest('[hidden]') || el.closest('svg') || /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) continue;
+      const cs = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      const name = `${el.tagName.toLowerCase()}${el.id ? '#' + el.id : el.className && typeof el.className === 'string' ? '.' + el.className.split(' ')[0] : ''}`;
+      if (r.width && r.right > iw + 1 && !el.closest('.table-wrap')) out.push(`${name} right edge ${Math.round(r.right)} > ${iw}`);
+      if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1 && cs.overflowX === 'visible' && cs.display !== 'inline') out.push(`${name} overflows ${el.scrollWidth} > ${el.clientWidth}`);
+      if (el === root && root.matches('dialog') && el.scrollWidth > el.clientWidth + 1) out.push(`${name} scrolls sideways`);
+    }
+  }
+  return [...new Set(out)].slice(0, 8);
+};
+
+check('core-no-overflow', async (page, ctx) => {
+  const bad = [];
+  if (ctx.view === 'settings') bad.push(...await page.evaluate(`(${overflowScan})("#view-settings")`));
+  if (ctx.view === 'budget') {
+    bad.push(...await eachCoreDialog(page, () => page.evaluate(`(${overflowScan})("dialog[open]")`)));
+    const a = await authPage(page, ctx, '2fa');
+    try { bad.push(...(await a.p.evaluate(`(${overflowScan})("#auth")`)).map((m) => `auth: ${m}`)); } finally { await a.context.close(); }
+  }
+  if (bad.length) throw new Error(`overflow: ${bad.join('; ')}`);
+});
+
 // no-page-errors is handled per page (errors are collected as they happen).
 
 // ---- Task 8: plans ----
