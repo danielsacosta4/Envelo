@@ -63,6 +63,23 @@ test('backup writes a private tarball with the data, receipts and key', async ()
   assert.ok(!list.includes('admin.token'));
 });
 
+test('backup leaves out the CRM documents cache, and restore does not trip over it', async () => {
+  const s = makeInstall('WithFinance');
+  fs.mkdirSync(path.join(s.dataDir, 'finance'), { mode: 0o700 });
+  fs.writeFileSync(path.join(s.dataDir, 'finance', 'ab12.json'), store.encrypt(s.key, Buffer.from('{}'), 'envelo:finance:a@example.com'), { mode: 0o600 });
+  const b = await run(['backup', s.out], s.env);
+  assert.equal(b.code, 0, b.stderr);
+  const file = path.join(s.out, fs.readdirSync(s.out)[0]);
+  const { execFileSync } = require('node:child_process');
+  const list = execFileSync('tar', ['-tzf', file], { encoding: 'utf8' });
+  assert.ok(!list.includes('finance'), list);
+  // The documents are pulled from the CRM again after a restore.
+  const r = await run(['restore', file], s.env);
+  assert.equal(r.code, 0, r.stderr + r.stdout);
+  assert.equal(readDb(s.dataDir, s.keyFile).budgets.u1.name, 'WithFinance');
+  assert.ok(!fs.existsSync(path.join(s.dataDir, 'finance')));
+});
+
 test('backup fails clearly without a database or key', async () => {
   const s = makeInstall();
   fs.rmSync(s.keyFile);

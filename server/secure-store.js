@@ -82,7 +82,9 @@ function sealText(key, text, context) {
   return encrypt(key, Buffer.from(String(text), 'utf8'), context).toString('base64');
 }
 function openText(key, sealed, context) {
-  return decrypt(key, Buffer.from(String(sealed), 'base64'), { context, allowPlain: false }).toString('utf8');
+  const buf = Buffer.from(String(sealed), 'base64');
+  if (buf.length < 32 || !buf.subarray(0, 4).equals(MAGIC2)) throw new Error('This secret is not sealed as ENV2 with a context.');
+  return decrypt(key, buf, { context, allowPlain: false }).toString('utf8');
 }
 
 module.exports = { loadKey, encrypt, decrypt, isEncrypted, sealText, openText };

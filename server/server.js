@@ -64,31 +64,43 @@ function realDate(v) {
 }
 
 // CRM connection: business documents (Moloni invoices, Shopify payouts)
-// pulled from the owner's own CRM, kept per user in db.finance[email], never
-// in the budget.
+// pulled from the owner's own CRM. The connection lives in db.finance[email];
+// the documents, a cache that can always be pulled again, live in their own
+// encrypted file per user (DATA_DIR/finance/), never in the budget.
 const CRM_PAGE_LIMIT = 500;
-const CRM_MAX_PAGES = 1000; // 500,000 documents in one sync
+const CRM_PAGES_PER_RUN = 50; // the next run goes on from the saved cursor
+const CRM_SAVE_EVERY_PAGES = 10;
 const CRM_TIMEOUT_MS = 15 * 1000; // per request
 const CRM_MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
+const CRM_MAX_HEALTH_BYTES = 4 * 1024;
 const CRM_SYNC_EVERY_MS = 15 * 60 * 1000;
 const CRM_FIRST_SYNC_MS = 60 * 1000;
+const CRM_SYNC_WAIT_MS = 45 * 1000; // "Sync now" answers 202 after this
 const CRM_MAX_TOKEN = 512;
+const FINANCE_MAX_DOCS = 50000; // per user
+const FINANCE_MAX_BYTES = 32 * 1024 * 1024; // per user, as saved
 const DOC_ID_RE = /^[A-Za-z0-9_.:/ -]{1,120}$/; // the budget's ID rule, plus "/" and spaces
 const DOC_SOURCES = ['moloni', 'shopify'];
-const DOC_KINDS = ['sale_invoice', 'purchase_invoice', 'credit_note', 'receipt', 'payout', 'fee', 'refund'];
+const DOC_KINDS = ['sale_invoice', 'sale_credit_note', 'purchase_invoice', 'purchase_credit_note', 'receipt', 'payout', 'fee', 'refund'];
 const DOC_STATUSES = ['open', 'partial', 'paid', 'void'];
 const MAX_DOC_CENTS = 1e13; // the budget's own limit (src/budget.js)
 const FORBIDDEN_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 
-// The CRM address as an origin: http(s), no user or password, nothing after
-// the host but "/".
+// The CRM address: http(s), no user or password, nothing after the host but "/".
 function crmUrl(value) {
   let u;
   try { u = new URL(String(value || '').trim()); } catch { u = null; }
   if (!u || !['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.pathname !== '/' || u.search || u.hash || String(value).length > 300) {
     throw new HttpError(400, 'The CRM address must look like http://192.168.1.65:8080 (no path, no user name or password).');
   }
-  return u.origin;
+  return u.href;
+}
+
+// A date, or a date and time (ISO 8601), or null when it is not one.
+function crmStamp(v) {
+  if (typeof v !== 'string' || v.length > 40 || !realDate(v.slice(0, 10)) || v < '1900' || v > '2200') return null;
+  if (v.length > 10 && (!/^T\d{2}:\d{2}/.test(v.slice(10)) || Number.isNaN(Date.parse(v)))) return null;
+  return v;
 }
 
 // One document from the feed, checked field by field and copied with only
@@ -103,21 +115,18 @@ function cleanDocument(d) {
     if (typeof v !== 'string' || v.length > max) fail(`bad ${what}`);
     return v;
   };
+  // Never negative: the kind says which way the money goes.
   const cents = (v, what) => {
-    if (!Number.isInteger(v) || Math.abs(v) > MAX_DOC_CENTS) fail(`bad ${what}`);
+    if (!Number.isInteger(v) || v < 0 || v > MAX_DOC_CENTS) fail(`bad ${what}`);
     return v;
   };
   const date = (v, what) => {
     if (!realDate(v) || v < '1900' || v > '2200') fail(`bad ${what}`);
     return v;
   };
-  // A date, or a date and time (ISO 8601).
   const stamp = (v, what) => {
     if (absent(v)) return null;
-    if (typeof v !== 'string' || v.length > 40) fail(`bad ${what}`);
-    date(v.slice(0, 10), what);
-    if (v.length > 10 && (!/^T\d{2}:\d{2}/.test(v.slice(10)) || Number.isNaN(Date.parse(v)))) fail(`bad ${what}`);
-    return v;
+    return crmStamp(v) || fail(`bad ${what}`);
   };
   if (!DOC_SOURCES.includes(d.source)) fail('bad source');
   if (!DOC_KINDS.includes(d.kind)) fail('bad kind');
@@ -164,6 +173,7 @@ function cleanDocument(d) {
 
 // One page of the feed. A bad document refuses the whole page, naming it.
 function cleanFeedPage(body) {
+  const absent = (v) => v === undefined || v === null;
   if (!body || typeof body !== 'object' || !Array.isArray(body.documents)) throw new Error('The CRM answer is not a page of documents.');
   if (body.documents.length > CRM_PAGE_LIMIT) throw new Error('The CRM sent more documents than asked for.');
   const hasMore = body.has_more === true;
@@ -180,52 +190,71 @@ function cleanFeedPage(body) {
     }
   });
   return { documents, cursor, hasMore };
-  function absent(v) { return v === undefined || v === null; }
 }
 
-// What the CRM's health check says, kept small and plain (shown in Settings).
-function cleanHealth(v, depth = 0) {
-  if (v === null || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) return v;
-  if (typeof v === 'string') return v.slice(0, 200);
-  if (depth >= 3 || typeof v !== 'object') return null;
-  if (Array.isArray(v)) return v.slice(0, 20).map((x) => cleanHealth(x, depth + 1));
+// The CRM's health check, kept to the known fields (shown in Settings):
+// { moloni: { ok, last_sync, error }, shopify: { ... }, documents }.
+function cleanHealth(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('The CRM health answer is not an object.');
   const out = {};
-  for (const k of Object.keys(v).slice(0, 20)) if (!FORBIDDEN_NAMES.has(k) && k.length <= 60) out[k] = cleanHealth(v[k], depth + 1);
+  for (const source of DOC_SOURCES) {
+    const h = v[source];
+    out[source] = h && typeof h === 'object' && !Array.isArray(h) ? {
+      ok: typeof h.ok === 'boolean' ? h.ok : null,
+      last_sync: crmStamp(h.last_sync),
+      error: typeof h.error === 'string' ? h.error.slice(0, 200) : null,
+    } : null;
+  }
+  out.documents = Number.isSafeInteger(v.documents) && v.documents >= 0 ? v.documents : null;
   return out;
 }
 
 // GET a JSON answer from the CRM. The token goes only in the header; error
-// messages are short and never include it. Redirects are not followed.
-function crmGet(base, pathAndQuery, token, timeoutMs) {
+// messages are short and never include it. Redirects are not followed (the
+// token would go wherever they point). An abort through `signal` rejects
+// with an error marked `aborted`.
+function crmGet(base, pathAndQuery, token, { timeoutMs, maxBytes, signal }) {
   return new Promise((resolve, reject) => {
     const u = new URL(pathAndQuery, base);
     let done = false;
     let req = null;
+    let timer = null;
+    const onAbort = () => {
+      const err = new Error('The sync was stopped.');
+      err.aborted = true;
+      finish(err);
+    };
     const finish = (err, value) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
       if (err) {
         if (req) req.destroy();
         reject(err);
       } else resolve(value);
     };
-    const timer = setTimeout(() => finish(new Error(`The CRM did not answer within ${timeoutMs / 1000} seconds.`)), timeoutMs);
-    const tooLarge = () => new Error(`The CRM answer is too large (over ${CRM_MAX_RESPONSE_BYTES / 1048576} MB).`);
+    if (signal && signal.aborted) { onAbort(); return; }
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    timer = setTimeout(() => finish(new Error(`The CRM did not answer within ${timeoutMs / 1000} seconds.`)), timeoutMs);
+    const limit = maxBytes >= 1048576 ? `${maxBytes / 1048576} MB` : `${maxBytes / 1024} KB`;
+    const tooLarge = () => new Error(`The CRM answer is too large (over ${limit}).`);
     try {
       req = (u.protocol === 'https:' ? https : http).request(u, { method: 'GET', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } }, (res) => {
         if (res.statusCode !== 200) {
           res.resume();
-          const refused = res.statusCode === 401 || res.statusCode === 403;
-          finish(new Error(refused ? `The CRM refused the token (${res.statusCode}). Check the token in Settings.` : `The CRM answered with an error (${res.statusCode}).`));
+          const code = res.statusCode;
+          finish(new Error(code === 401 || code === 403 ? `The CRM refused the token (${code}). Check the token in Settings.`
+            : code >= 300 && code < 400 ? `The CRM answered with a redirect (${code}), which Envelo does not follow. Enter the address it redirects to.`
+              : `The CRM answered with an error (${code}).`));
           return;
         }
-        if (Number(res.headers['content-length']) > CRM_MAX_RESPONSE_BYTES) { finish(tooLarge()); return; }
+        if (Number(res.headers['content-length']) > maxBytes) { finish(tooLarge()); return; }
         const chunks = [];
         let size = 0;
         res.on('data', (chunk) => {
           size += chunk.length;
-          if (size > CRM_MAX_RESPONSE_BYTES) finish(tooLarge());
+          if (size > maxBytes) finish(tooLarge());
           else chunks.push(chunk);
         });
         res.on('end', () => {
@@ -396,8 +425,13 @@ function parseCookies(header) {
 //     request whose Origin matches it passes the cross-site check even when a
 //     proxy rewrites Host.
 //   registration: 'open' | 'invite' | 'closed' (the first account can always register)
-//   crmTimeoutMs: how long one request to a CRM may take (tests use less)
-function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustProxy = false, publicOrigin = null, registration = 'invite', receiptQuotaMb = 200, maxTracked = 20000, crmTimeoutMs = CRM_TIMEOUT_MS }) {
+//   crm*, financeMax*: CRM sync timings and per-user document limits (the
+//     defaults above; tests use smaller ones)
+function createApp({
+  dataDir, publicDir, secureCookies = false, keyFile, trustProxy = false, publicOrigin = null, registration = 'invite', receiptQuotaMb = 200, maxTracked = 20000,
+  crmTimeoutMs = CRM_TIMEOUT_MS, crmFirstSyncMs = CRM_FIRST_SYNC_MS, crmSyncEveryMs = CRM_SYNC_EVERY_MS, crmSyncWaitMs = CRM_SYNC_WAIT_MS,
+  financeMaxDocs = FINANCE_MAX_DOCS, financeMaxBytes = FINANCE_MAX_BYTES,
+}) {
   // Checked first: a bad setting is reported before anything is touched.
   const trustedProxies = Array.isArray(trustProxy) ? new Set(trustedList(trustProxy)) : null;
   const ownOrigin = originOf(publicOrigin);
@@ -500,10 +534,11 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
     loaded.users = table(loaded.users);
     loaded.budgets = table(loaded.budgets);
     loaded.sessions = table(loaded.sessions);
+    // CRM connections; the documents themselves are in DATA_DIR/finance/.
     loaded.finance = table(loaded.finance);
     for (const [email, f] of Object.entries(loaded.finance)) {
       if (!f || typeof f !== 'object') delete loaded.finance[email];
-      else f.documents = table(f.documents);
+      else { delete f.documents; delete f.cursor; }
     }
     return loaded;
   }
@@ -732,11 +767,34 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
     return revision;
   }
 
-  // Write the database: to a temporary file first, flushed to the disk, then
-  // renamed over the old one, so a crash or full disk never leaves a half
-  // written file. If the write fails, the change made in memory is undone
-  // (the last good copy is read back) and the request gets a 503, so the
-  // server never says "saved" about something that is not on disk.
+  // Write a file whole or not at all: to a temporary file first, flushed to
+  // the disk, then renamed over the old one, so a crash or full disk never
+  // leaves a half written file. Throws, leaving the old file, on failure.
+  function writeAtomic(file, buf) {
+    const tmp = `${file}.tmp`;
+    try {
+      const fd = fs.openSync(tmp, 'w', 0o600);
+      try {
+        fs.writeFileSync(fd, buf);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(tmp, file);
+    } catch (err) {
+      try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+      throw err;
+    }
+    try {
+      const dirFd = fs.openSync(path.dirname(file), 'r');
+      try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
+    } catch { /* some filesystems cannot sync a folder */ }
+  }
+
+  // Write the database with writeAtomic. If the write fails, the change made
+  // in memory is undone (the last good copy is read back) and the request
+  // gets a 503, so the server never says "saved" about something that is not
+  // on disk.
   function persist() {
     const now = Date.now();
     for (const [k, s2] of Object.entries(db.sessions)) {
@@ -745,23 +803,10 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
     // Today's copy is made before the day's first write, so it holds the data
     // as it was before anything changed today.
     backupDaily();
-    const tmp = `${dbFile}.tmp`;
     try {
-      const fd = fs.openSync(tmp, 'w', 0o600);
-      try {
-        fs.writeSync(fd, store.encrypt(key, Buffer.from(JSON.stringify(db)), 'envelo:db'));
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-      fs.renameSync(tmp, dbFile);
-      try {
-        const dirFd = fs.openSync(dataDir, 'r');
-        try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
-      } catch { /* some filesystems cannot sync a folder */ }
+      writeAtomic(dbFile, store.encrypt(key, Buffer.from(JSON.stringify(db)), 'envelo:db'));
     } catch (err) {
       console.error('Could not save the data file:', err.message);
-      try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
       db = readDb();
       throw new HttpError(503, 'Envelo could not save to its disk (is it full?). Nothing was changed; try again shortly.');
     }
@@ -997,14 +1042,109 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
     }
   }
 
-  // CRM connection and business documents, per user:
-  //   db.finance[email] = { crm: { url, token }, documents: { id: doc },
-  //                         cursor, lastSyncAt, lastError, lastHealth }
+  // CRM connection, per user, in the database:
+  //   db.finance[email] = { crm: { url, token }, lastSyncAt, lastError,
+  //                         lastHealth, healthAt, healthError }
   // The token is sealed with its own context, so it stays encrypted even in a
   // decrypted copy of the data, and is never sent to the browser.
+  // The documents are a cache of the CRM, kept out of db.json and its
+  // backups: one encrypted file per user, DATA_DIR/finance/<sha256>.json,
+  // holding { url, cursor, documents }, loaded when first needed. A missing
+  // or unreadable file is pulled again from the start.
   const crmContext = (email) => `envelo:crm:${email}`;
+  const financeDir = path.join(dataDir, 'finance');
+  const financeFile = (email) => path.join(financeDir, `${sha256(email)}.json`);
+  const financeContext = (email) => `envelo:finance:${email}`;
+  const financeCache = new Map(); // email -> state
+  // A state: { url, cursor, documents, sizes: id -> saved bytes, bytes }.
+  const docBytes = (id, doc) => Buffer.byteLength(JSON.stringify(id)) + Buffer.byteLength(JSON.stringify(doc)) + 2;
+  function setDoc(state, id, doc) {
+    const old = state.sizes.get(id);
+    if (old !== undefined) {
+      state.bytes -= old;
+      state.sizes.delete(id);
+      delete state.documents[id];
+    }
+    if (doc !== undefined) {
+      const size = docBytes(id, doc);
+      state.documents[id] = doc;
+      state.sizes.set(id, size);
+      state.bytes += size;
+    }
+  }
+  function newState(url = null, cursor = null, documents = null) {
+    const state = { url, cursor, documents: table(), sizes: new Map(), bytes: 0 };
+    if (documents) for (const [id, doc] of Object.entries(documents)) setDoc(state, id, doc);
+    return state;
+  }
+  // Documents are never changed in place, so a shallow copy is a full one.
+  const copyState = (st) => ({ url: st.url, cursor: st.cursor, documents: Object.assign(table(), st.documents), sizes: new Map(st.sizes), bytes: st.bytes });
+  function loadFinance(email) {
+    let state = financeCache.get(email);
+    if (state) return state;
+    const again = 'they will be pulled from the CRM again';
+    let buf = null;
+    try {
+      buf = fs.readFileSync(financeFile(email));
+    } catch (err) {
+      if (err.code !== 'ENOENT') console.warn(`Cannot read the business documents of ${email} (${err.code}); ${again}.`);
+      else if (db.finance[email] && db.finance[email].lastSyncAt) console.warn(`The business documents of ${email} are missing; ${again}.`);
+    }
+    if (buf) {
+      try {
+        const data = JSON.parse(store.decrypt(key, buf, { context: financeContext(email), allowPlain: false }).toString('utf8'));
+        if (!data || typeof data !== 'object' || !data.documents || typeof data.documents !== 'object') throw new Error('not documents');
+        state = newState(typeof data.url === 'string' ? data.url : null, typeof data.cursor === 'string' ? data.cursor : null, data.documents);
+      } catch {
+        console.warn(`The business documents of ${email} cannot be read (damaged, or saved with another key); ${again}.`);
+      }
+    }
+    state = state || newState();
+    financeCache.set(email, state);
+    return state;
+  }
+  function saveFinance(email, state) {
+    try {
+      fs.mkdirSync(financeDir, { recursive: true, mode: 0o700 });
+      const plain = Buffer.from(JSON.stringify({ url: state.url, cursor: state.cursor, documents: state.documents }));
+      writeAtomic(financeFile(email), store.encrypt(key, plain, financeContext(email)));
+    } catch (err) {
+      console.error(`Could not save the business documents of ${email}:`, err.message);
+      throw new Error('Envelo could not save the documents to its disk (is it full?).');
+    }
+    financeCache.set(email, state);
+  }
+  function deleteFinance(email) {
+    financeCache.delete(email);
+    fs.rmSync(financeFile(email), { force: true });
+  }
+  // Adds a page of documents. Over a limit, paid and void documents go
+  // first, oldest first; if only open ones are left, the page is undone and
+  // refused.
+  const byDate = (a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  function addDocuments(state, docs) {
+    const undo = [];
+    const set = (id, doc) => {
+      undo.push([id, state.documents[id]]);
+      setDoc(state, id, doc);
+    };
+    const over = () => state.sizes.size > financeMaxDocs || state.bytes > financeMaxBytes;
+    for (const d of docs) set(d.id, d);
+    if (over()) {
+      const done = Object.values(state.documents).filter((d) => d.status === 'paid' || d.status === 'void').sort(byDate);
+      for (const d of done) {
+        if (!over()) break;
+        set(d.id, undefined);
+      }
+    }
+    if (!over()) return;
+    const limit = state.sizes.size > financeMaxDocs ? financeMaxDocs.toLocaleString('en-US') : `${Math.round(financeMaxBytes / 104857.6) / 10} MB`;
+    for (const [id, prev] of undo.reverse()) setDoc(state, id, prev);
+    throw new Error(`The CRM sent more documents than Envelo keeps (limit ${limit}).`);
+  }
+
   function financeFor(email) {
-    if (!db.finance[email]) db.finance[email] = { documents: table(), cursor: null, lastSyncAt: null, lastError: null, lastHealth: null };
+    if (!db.finance[email]) db.finance[email] = { lastSyncAt: null, lastError: null, lastHealth: null, healthAt: null, healthError: null };
     return db.finance[email];
   }
   function crmStatus(email) {
@@ -1014,32 +1154,70 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
       url: f && f.crm ? f.crm.url : null,
       lastSyncAt: (f && f.lastSyncAt) || null,
       lastError: (f && f.lastError) || null,
-      documentCount: f ? Object.keys(f.documents).length : 0,
-      health: f && f.lastHealth !== undefined ? f.lastHealth : null,
+      documentCount: loadFinance(email).sizes.size,
+      health: (f && f.lastHealth) || null,
+      healthAt: (f && f.healthAt) || null,
+      healthError: (f && f.healthError) || null,
+      running: crmRuns.has(email),
     };
   }
-  // One sync per user at a time: a second request waits for the running one.
-  const crmSyncs = new Map(); // email -> promise
-  function syncCrm(email) {
-    if (crmSyncs.has(email)) return crmSyncs.get(email);
-    const run = runCrmSync(email)
-      .catch((err) => console.error(`CRM sync for ${email} failed unexpectedly:`, err && err.message))
-      .finally(() => crmSyncs.delete(email));
-    crmSyncs.set(email, run);
-    return run;
+
+  // Each connection has a generation, raised when it is changed or removed;
+  // a run belongs to the generation it started with and stops (storing
+  // nothing more) as soon as that is no longer the current one.
+  const crmGens = new Map(); // email -> number
+  const genOf = (email) => crmGens.get(email) || 0;
+  const crmRuns = new Map(); // email -> { gen, controller, promise }
+  function stopCrm(email) {
+    crmGens.set(email, genOf(email) + 1);
+    const run = crmRuns.get(email);
+    if (run) run.controller.abort();
   }
-  // Pages are read until has_more is false. Each good page is upserted by id
-  // and moves the cursor; a bad page or a failed request stops there, keeps
-  // everything already stored and sets lastError.
-  async function runCrmSync(email) {
-    const start = db.finance[email];
-    if (!start || !start.crm) return;
-    const conn = { url: start.crm.url, token: start.crm.token };
-    const documents = Object.assign(table(), start.documents);
-    let cursor = start.cursor === undefined ? null : start.cursor;
-    let moved = false;
+  // One run per user: asking again joins the running one, unless that one
+  // belongs to an older connection; then it is stopped and, once it has let
+  // go, a new run starts.
+  function syncCrm(email) {
+    const gen = genOf(email);
+    const older = crmRuns.get(email);
+    if (older && older.gen === gen) return older.promise;
+    if (older) older.controller.abort();
+    const run = { gen, controller: new AbortController() };
+    run.promise = (async () => {
+      if (older) await older.promise;
+      await runCrmSync(email, gen, run.controller.signal);
+    })()
+      .catch((err) => console.error(`CRM sync for ${email} failed unexpectedly:`, err && err.message))
+      .finally(() => { if (crmRuns.get(email) === run) crmRuns.delete(email); });
+    crmRuns.set(email, run);
+    return run.promise;
+  }
+  // Reads pages while has_more says so, at most CRM_PAGES_PER_RUN; the next
+  // run goes on from the saved cursor. Pages are added to a copy, which is
+  // saved every CRM_SAVE_EVERY_PAGES pages and at the end. A bad page or a
+  // failed request stops the run: the pages before it are kept, and
+  // lastError says what went wrong.
+  async function runCrmSync(email, gen, signal) {
+    const current = () => genOf(email) === gen && !signal.aborted;
+    const f = db.finance[email];
+    const conn = f && f.crm;
+    if (!conn || !current()) return;
+    let work = copyState(loadFinance(email));
+    if (work.url !== conn.url) {
+      // Another CRM: start from its beginning.
+      work.url = conn.url;
+      work.cursor = null;
+    }
+    let unsaved = 0;
+    const save = () => {
+      if (!unsaved || !current()) return;
+      saveFinance(email, work);
+      work = copyState(work);
+      unsaved = 0;
+    };
+    const opts = { timeoutMs: crmTimeoutMs, maxBytes: CRM_MAX_RESPONSE_BYTES, signal };
     let error = null;
     let health;
+    let healthError = null;
     try {
       let token;
       try {
@@ -1047,35 +1225,43 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
       } catch {
         throw new Error('The stored CRM token cannot be read; enter it again in Settings.');
       }
-      for (let page = 0; ; page++) {
-        if (page >= CRM_MAX_PAGES) throw new Error('The CRM kept sending more pages; the sync stopped and goes on next time.');
-        const body = await crmGet(conn.url, `/api/finance/feed?since=${encodeURIComponent(cursor === null ? '' : cursor)}&limit=${CRM_PAGE_LIMIT}`, token, crmTimeoutMs);
+      for (let page = 0; page < CRM_PAGES_PER_RUN; page++) {
+        const query = `${work.cursor === null ? '' : `since=${encodeURIComponent(work.cursor)}&`}limit=${CRM_PAGE_LIMIT}`;
+        const body = await crmGet(conn.url, `/api/finance/feed?${query}`, token, opts);
+        if (!current()) return;
         const pageData = cleanFeedPage(body);
-        if (pageData.hasMore && pageData.cursor === cursor) throw new Error('The CRM sent the same cursor twice.');
-        for (const d of pageData.documents) documents[d.id] = d;
-        if (pageData.cursor !== null) cursor = pageData.cursor;
-        moved = true;
+        if (pageData.hasMore && pageData.cursor === work.cursor) throw new Error('The CRM sent the same cursor twice.');
+        addDocuments(work, pageData.documents);
+        if (pageData.cursor !== null) work.cursor = pageData.cursor;
+        unsaved += 1;
         if (!pageData.hasMore) break;
+        if (unsaved >= CRM_SAVE_EVERY_PAGES) save();
       }
       try {
-        health = cleanHealth(await crmGet(conn.url, '/api/finance/health', token, crmTimeoutMs));
+        health = cleanHealth(await crmGet(conn.url, '/api/finance/health', token, { ...opts, maxBytes: CRM_MAX_HEALTH_BYTES }));
       } catch (err) {
-        // The documents came through; the health check is only informative.
-        console.warn(`CRM health check for ${email} failed: ${err.message}`);
+        if (err.aborted) throw err;
+        // Only informative: the documents came through.
+        healthError = String(err.message).slice(0, 300);
       }
     } catch (err) {
+      if (err && err.aborted) return;
       error = String((err && err.message) || 'The sync failed.').slice(0, 300);
     }
-    // Disconnected or changed while this ran: what was read is dropped.
-    const now = db.finance[email];
-    if (!now || !now.crm || now.crm.url !== conn.url || now.crm.token !== conn.token) return;
-    if (moved) {
-      now.documents = documents;
-      now.cursor = cursor;
+    if (!current() || db.finance[email] !== f) return;
+    try {
+      save();
+    } catch (err) {
+      error = error || err.message;
     }
-    now.lastError = error;
-    if (!error) now.lastSyncAt = new Date().toISOString();
-    if (health !== undefined) now.lastHealth = health;
+    const now = new Date().toISOString();
+    f.lastError = error;
+    if (!error) f.lastSyncAt = now;
+    if (health) {
+      f.lastHealth = health;
+      f.healthAt = now;
+      f.healthError = null;
+    } else if (healthError) f.healthError = healthError;
     if (error) console.warn(`CRM sync for ${email} failed: ${error}`);
     try { persist(); } catch { /* reported by persist; the next sync tries again */ }
   }
@@ -1085,15 +1271,17 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
   let crmInterval = null;
   const crmFirst = setTimeout(() => {
     syncAllCrm();
-    crmInterval = setInterval(syncAllCrm, CRM_SYNC_EVERY_MS);
+    crmInterval = setInterval(syncAllCrm, crmSyncEveryMs);
     crmInterval.unref();
-  }, CRM_FIRST_SYNC_MS);
+  }, crmFirstSyncMs);
   crmFirst.unref();
 
   function removeUser(email) {
     delete db.users[email];
     delete db.budgets[email];
+    stopCrm(email);
     delete db.finance[email];
+    deleteFinance(email);
     endSessions(email);
     db.shares = db.shares.filter((sh) => sh.owner !== email && sh.member !== email);
     fs.rmSync(receiptDir(email), { recursive: true, force: true });
@@ -1290,9 +1478,10 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
         if (!token || token.length > CRM_MAX_TOKEN || !/^[\x21-\x7e]+$/.test(token)) {
           throw new HttpError(400, `The CRM token must be 1 to ${CRM_MAX_TOKEN} characters, without spaces.`);
         }
+        // A sync for the old connection stops here. Another URL starts
+        // reading from the beginning (the documents file knows its URL).
+        stopCrm(user.email);
         const f = financeFor(user.email);
-        // Another CRM starts reading from the beginning.
-        if (!f.crm || f.crm.url !== url) f.cursor = null;
         f.crm = { url, token: store.sealText(key, token, crmContext(user.email)) };
         f.lastError = null;
         persist();
@@ -1300,8 +1489,16 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
       }
       if (req.method === 'DELETE') {
         const purge = new URL(req.url, 'http://localhost').searchParams.get('purge') === '1';
-        if (purge) delete db.finance[user.email];
-        else if (db.finance[user.email]) {
+        stopCrm(user.email);
+        if (purge) {
+          delete db.finance[user.email];
+          try {
+            deleteFinance(user.email);
+          } catch (err) {
+            console.error('Could not delete the business documents:', err.message);
+            throw new HttpError(503, 'Envelo could not delete the documents from its disk. Try again shortly.');
+          }
+        } else if (db.finance[user.email]) {
           delete db.finance[user.email].crm;
           db.finance[user.email].lastError = null;
         }
@@ -1310,20 +1507,25 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
       }
     }
 
+    // Sync now. A long first sync answers 202 { running: true } after
+    // crmSyncWaitMs and goes on; GET /api/crm says when it is done.
     if (req.method === 'POST' && pathname === '/api/crm/sync') {
       const user = requireUser(req);
       if (!crmStatus(user.email).configured) throw new HttpError(400, 'Connect the CRM first.');
-      await syncCrm(user.email);
+      let timer;
+      const finished = await Promise.race([
+        syncCrm(user.email).then(() => true),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(false), crmSyncWaitMs); timer.unref(); }),
+      ]);
+      clearTimeout(timer);
+      if (!finished) return sendJson(res, 202, { ...crmStatus(user.email), running: true });
       return sendJson(res, 200, crmStatus(user.email));
     }
 
     // Business documents, by date, for the Company page to work from.
     if (req.method === 'GET' && pathname === '/api/finance') {
       const user = requireUser(req);
-      const f = db.finance[user.email];
-      const documents = f ? Object.values(f.documents) : [];
-      documents.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-      return sendJson(res, 200, { documents });
+      return sendJson(res, 200, { documents: Object.values(loadFinance(user.email).documents).sort(byDate) });
     }
 
     if (req.method === 'POST' && pathname === '/api/password') {
@@ -1813,6 +2015,7 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
     clearInterval(heartbeat);
     clearTimeout(crmFirst);
     clearInterval(crmInterval);
+    for (const email of [...crmRuns.keys()]) stopCrm(email);
   });
   return server;
 }

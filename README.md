@@ -198,6 +198,8 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
   the data as it was before anything changed that day. To restore one, stop
   the service and copy it over `db.json`. For a full
   backup to keep elsewhere (database, receipts and key), use `envelo backup`.
+  CRM business documents (`DATA_DIR/finance/`) are not backed up: they are
+  pulled from the CRM again.
 - If `db.json` is missing but `DATA_DIR/.encrypted` or backups exist, the
   server refuses to start instead of starting empty. Likewise, if the key file
   is missing while encrypted data exists, it refuses to start and does not
@@ -217,30 +219,42 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
 
 ## CRM connection (business documents)
 
-A company login can pull its business documents (Moloni invoices, credit
-notes, Shopify payouts and fees) from the owner's CRM. The CRM must offer
-`GET /api/finance/feed?since=<cursor>&limit=500` and `GET /api/finance/health`,
-read with a token of scope `finance:read`.
+A company login can pull its business documents (Moloni invoices and credit
+notes, Shopify payouts, fees and refunds) from the owner's CRM. The CRM must
+offer `GET /api/finance/feed?limit=500[&since=<cursor>]` (no `since` on the
+first call) and `GET /api/finance/health`, read with a token of scope
+`finance:read`.
 
 - `GET /api/crm`: `{ configured, url, lastSyncAt, lastError, documentCount,
-  health }`. The token is never sent back.
+  health, healthAt, healthError, running }`. The token is never sent back.
 - `PUT /api/crm` with `{ url, token }`: the URL is `http(s)://host[:port]`
   (no path, no user name or password, e.g. `http://192.168.1.65:8080`); the
   token is 1 to 512 characters. A different URL starts reading from the
-  beginning.
-- `DELETE /api/crm`: disconnects and keeps the documents; `?purge=1` also
-  deletes them.
-- `POST /api/crm/sync`: syncs now and returns the status above.
+  beginning. A sync still running for the old settings stops.
+- `DELETE /api/crm`: disconnects (stopping a running sync) and keeps the
+  documents; `?purge=1` also deletes them.
+- `POST /api/crm/sync`: syncs now and returns the status above. A sync that
+  takes longer than 45 seconds answers `202 { running: true, ... }` and goes
+  on; poll `GET /api/crm` until `running` is false.
 - `GET /api/finance`: `{ documents }`, sorted by date.
 
 The server also syncs every connected user every 15 minutes (the first a
 minute after it starts), one sync per user at a time. Each request has 15
-seconds and at most 10 MB. Documents are checked strictly (ids, sources,
-kinds, statuses, real dates, whole cents within the budget's limits, EUR
-only); one bad document refuses its whole page, keeps what was stored and
-names the document in `lastError`. Voided documents stay, with status `void`.
-Documents are kept per user in `db.json` (encrypted with the rest), never in
-the budget. The token is sealed again with its own key context
+seconds and at most 10 MB (4 KB for the health check); redirects are not
+followed. A run reads at most 50 pages and saves its progress every 10 pages;
+the next run goes on from there. Documents are checked strictly (ids,
+sources, kinds, statuses, real dates, whole non-negative cents within the
+budget's limits, EUR only); one bad document refuses its whole page, keeps
+what was stored and names the document in `lastError`. Voided documents stay,
+with status `void`. Each user keeps at most 50,000 documents and 32 MB: past
+that the oldest paid and void documents are dropped first, and if only open
+ones are left the sync stops with an error.
+
+Documents are a cache of the CRM: they are kept per user in their own
+encrypted file, `DATA_DIR/finance/<sha256 of the email>.json`, never in the
+budget or `db.json`, and are left out of backups. After a restore, or if the
+file is missing or cannot be read, they are pulled from the CRM again. The
+token is in `db.json`, sealed again with its own key context
 (`envelo:crm:<email>`), so it stays encrypted even in a decrypted copy of the
 data, and it never appears in answers or logs.
 
@@ -275,6 +289,12 @@ data, and it never appears in answers or logs.
 - **Data at rest** is encrypted with AES-256-GCM; each file is bound to what it
   is, so encrypted files cannot be swapped between people. Back up
   `/etc/envelo/secret.key` separately: without it the data cannot be read.
+- **CRM token**: it is encrypted with the server key, so anyone with a backup
+  that includes `secret.key` (as `envelo backup` does) can open it. When you
+  disconnect the CRM, also revoke the token in the CRM.
+- **CRM address**: any signed-in user can make the server call an address on
+  your network (only `GET` to the two finance paths). Keep sign-up closed or
+  invite-only (`REGISTRATION`), as it is by default.
 - `update` installs the newest code of the branch in `REF`, so only trust a
   repository you control. Settings are read as plain values (never run), and a
   GitHub token for a private repository is only visible to root.
