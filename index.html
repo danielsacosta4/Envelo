@@ -11,6 +11,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="stylesheet" href="src/styles.css">
+  <link rel="stylesheet" href="src/layout.css">
+  <link rel="stylesheet" href="src/studio.css">
 </head>
 <body>
   <section id="auth" class="auth" hidden>
@@ -340,7 +342,13 @@
               <option value="dark">Dark</option>
             </select>
           </label>
-          <label>Font for numbers and titles
+          <label>Style
+            <select id="style">
+              <option value="studio">Studio</option>
+              <option value="classic">Classic</option>
+            </select>
+          </label>
+          <label id="font-field">Font for numbers and titles
             <select id="font">
               <option value="poster">Poster</option>
               <option value="classic">Classic</option>

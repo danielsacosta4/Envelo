@@ -69,6 +69,23 @@
   }
   applyTheme(readTheme());
 
+  // Style: Studio (default) or Classic. Per device.
+  const STYLE_KEY = 'envelo.style';
+  function readStyle() {
+    try { return localStorage.getItem(STYLE_KEY) === 'classic' ? 'classic' : 'studio'; } catch { return 'studio'; }
+  }
+  function applyStyle(style) {
+    document.documentElement.dataset.style = style;
+    const field = document.getElementById('font-field');
+    if (field) {
+      field.hidden = style !== 'classic';
+      const preview = document.getElementById('font-preview');
+      if (preview) preview.hidden = style !== 'classic';
+    }
+    try { localStorage.setItem(STYLE_KEY, style); } catch { /* applies until reload */ }
+  }
+  applyStyle(readStyle());
+
   // Row size: a per-device preference, like the theme.
   const DENSITY_KEY = 'envelo.density';
   function readDensity() {
@@ -1267,6 +1284,8 @@
     else if (!invitesShown) { invitesShown = true; renderInvites(); }
     $('#theme').value = readTheme();
     $('#density').value = readDensity();
+    $('#style').value = readStyle();
+    applyStyle(readStyle());
     $('#font').value = readFont();
     $('#font-preview').textContent = money(123456);
     $('#sound-on').checked = Sounds.on;
@@ -2032,6 +2051,8 @@
       applyDensity(t.value);
     } else if (t.id === 'theme') {
       applyTheme(t.value);
+    } else if (t.id === 'style') {
+      applyStyle(t.value);
     } else if (t.id === 'font') {
       applyFont(t.value);
       render();

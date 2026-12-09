@@ -31,6 +31,44 @@ check('no-horizontal-scroll', async (page) => {
   if (sw > iw) throw new Error(`scrollWidth ${sw} > innerWidth ${iw}`);
 });
 
+// Classic must look exactly as it did before the redesign. Run once with BASELINE=1 on the
+// untouched styles to record $SHOTS/baseline/classic-light-1440-budget.png; later runs compare to it.
+const BASELINE_FILE = path.join(SHOTS, 'baseline', 'classic-light-1440-budget.png');
+check('classic-unchanged', async (page, ctx) => {
+  if (ctx.style !== 'classic' || ctx.theme !== 'light' || ctx.width !== 1440 || ctx.view !== 'budget') return;
+  const current = path.join(SHOTS, 'classic-light-1440-budget.png');
+  if (process.env.BASELINE) {
+    fs.mkdirSync(path.dirname(BASELINE_FILE), { recursive: true });
+    fs.copyFileSync(current, BASELINE_FILE);
+    console.log(`note baseline saved to ${BASELINE_FILE}`);
+    return;
+  }
+  if (!fs.existsSync(BASELINE_FILE)) { console.log('note classic-unchanged skipped: no baseline (run once with BASELINE=1)'); return; }
+  const uri = (f) => `data:image/png;base64,${fs.readFileSync(f).toString('base64')}`;
+  const { diff, total } = await page.evaluate(async ([a, b]) => {
+    const load = (src) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
+    const px = (img) => { const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; const g = c.getContext('2d'); g.drawImage(img, 0, 0); return g.getImageData(0, 0, c.width, c.height); };
+    const [ia, ib] = await Promise.all([load(a), load(b)]);
+    if (ia.width !== ib.width || ia.height !== ib.height) return { diff: 1, total: 1 };
+    const da = px(ia).data, db = px(ib).data;
+    let n = 0;
+    for (let i = 0; i < da.length; i += 4) if (da[i] !== db[i] || da[i + 1] !== db[i + 1] || da[i + 2] !== db[i + 2]) n++;
+    return { diff: n, total: da.length / 4 };
+  }, [uri(BASELINE_FILE), uri(current)]);
+  if (diff / total >= 0.005) throw new Error(`${(100 * diff / total).toFixed(2)}% of pixels differ from baseline`);
+});
+
+check('studio-fonts', async (page, ctx) => {
+  if (ctx.view !== 'budget') return;
+  const { style, family } = await page.evaluate(() => ({
+    style: document.documentElement.dataset.style,
+    family: getComputedStyle(document.body).fontFamily,
+  }));
+  if (style !== ctx.style) throw new Error(`data-style is ${style}, expected ${ctx.style}`);
+  if (ctx.style === 'studio' && !/^"?Inter/.test(family)) throw new Error(`body font-family is ${family}`);
+  if (ctx.style === 'classic' && /Inter/.test(family)) throw new Error(`classic body font-family is ${family}`);
+});
+
 // no-page-errors is handled per page (errors are collected as they happen).
 
 // ---- runner ----

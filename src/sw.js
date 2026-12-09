@@ -6,11 +6,13 @@
 const CACHE = 'envelo-0.3.1';
 const SHELL = [
   '/', '/manifest.webmanifest',
-  '/src/styles.css', '/src/app.js', '/src/budget.js', '/src/loans.js', '/src/bank-csv.js', '/src/charts.js',
+  '/src/styles.css', '/src/layout.css', '/src/studio.css', '/src/app.js', '/src/budget.js', '/src/loans.js', '/src/bank-csv.js', '/src/charts.js',
   '/src/sounds.js', '/src/vendor/qrcode.js',
   '/src/brand/logo.svg', '/src/brand/favicon.svg', '/src/brand/icon-192.png',
   '/src/fonts/dm-serif-display-latin-400-normal.woff2', '/src/fonts/dm-serif-display-latin-400-italic.woff2',
   '/src/fonts/space-grotesk-latin-500-normal.woff2', '/src/fonts/space-grotesk-latin-700-normal.woff2',
+  '/src/fonts/inter-latin-400-normal.woff2', '/src/fonts/inter-latin-500-normal.woff2',
+  '/src/fonts/inter-latin-600-normal.woff2', '/src/fonts/inter-latin-700-normal.woff2',
 ];
 // API reads that are useful offline. Never the live event stream.
 const CACHED_API = ['/api/me', '/api/budget', '/api/version', '/api/shares'];

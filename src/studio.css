@@ -1,0 +1,14 @@
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 400; font-display: swap; src: url(fonts/inter-latin-400-normal.woff2) format("woff2"); }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 500; font-display: swap; src: url(fonts/inter-latin-500-normal.woff2) format("woff2"); }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 600; font-display: swap; src: url(fonts/inter-latin-600-normal.woff2) format("woff2"); }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 700; font-display: swap; src: url(fonts/inter-latin-700-normal.woff2) format("woff2"); }
+
+/* Studio tokens. The skin itself arrives in later tasks. */
+:root[data-style="studio"] {
+  --bw: 1px; --bw-thin: 1px;
+  --shadow-x: 0px; --shadow-y: 0px;
+  --radius: 8px; --radius-lg: 10px;
+  --font-ui: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-num: var(--font-ui);
+  --display-style: normal; --display-weight: 600; --display-track: -.01em;
+}
