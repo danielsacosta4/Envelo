@@ -133,6 +133,59 @@ check('kpis-no-collision', async (page, ctx) => {
   if (id === 'report-kpis' && ctx.width >= 1101 && r.cols !== 4) throw new Error(`#report-kpis has ${r.cols} columns, expected 4`);
 });
 
+// WCAG contrast of computed colours (small text needs 4.5:1).
+const contrastFn = () => {
+  const rgb = (c) => c.match(/[\d.]+/g).slice(0, 3).map(Number);
+  const lum = ([r, g, b]) => [r, g, b].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0);
+  return (a, b) => { const [x, y] = [lum(rgb(a)), lum(rgb(b))].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+};
+
+check('rta-contrast', async (page, ctx) => {
+  if (ctx.view !== 'budget') return;
+  const res = await page.evaluate((fn) => {
+    const ratio = new Function(`return (${fn})()`)();
+    const card = document.querySelector('#kpis .kpi.rta');
+    const bg = getComputedStyle(card).backgroundColor;
+    const out = [];
+    for (const sel of ['.label', '.amount', '.under-line']) {
+      const el = card.querySelector(sel);
+      if (el) out.push([sel, ratio(getComputedStyle(el).color, bg)]);
+    }
+    const ov = card.querySelector('.over-line');
+    if (ov) { const s = getComputedStyle(ov); out.push(['.over-line', ratio(s.color, s.backgroundColor)]); }
+    return out;
+  }, contrastFn.toString());
+  for (const [sel, r] of res) if (r < 4.5) throw new Error(`${sel} contrast ${r.toFixed(2)} < 4.5`);
+});
+
+check('rta-classic-yellow', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.style !== 'classic') return;
+  const r = await page.evaluate(() => {
+    const p = document.createElement('i'); p.style.color = 'var(--yellow)'; document.body.appendChild(p);
+    const y = getComputedStyle(p).color; p.remove();
+    return { bg: getComputedStyle(document.querySelector('#kpis .kpi.rta')).backgroundColor, y };
+  });
+  if (r.bg !== r.y) throw new Error(`Classic RTA background ${r.bg}, expected yellow ${r.y}`);
+});
+
+check('rta-live-region', async (page, ctx) => {
+  if (ctx.view !== 'budget') return;
+  const live = () => page.evaluate(() => { const el = document.getElementById('rta-live'); window.__liveEl = window.__liveEl || el; return { same: el === window.__liveEl, text: el.textContent, inKpis: !!el.closest('#kpis'), live: el.getAttribute('aria-live') }; });
+  const before = await live();
+  if (before.inKpis || before.live !== 'polite') throw new Error('#rta-live must sit outside #kpis with aria-live=polite');
+  const input = page.locator('#envelope-rows input[data-env]').first();
+  const old = await input.inputValue();
+  await input.fill(String(Number(old) + 7));
+  await input.press('Enter');
+  await page.waitForFunction((t) => document.getElementById('rta-live').textContent !== t, before.text, { timeout: 3000 });
+  const after = await live();
+  if (!after.same) throw new Error('#rta-live node was replaced by a render');
+  if (!/Ready to Assign/.test(after.text)) throw new Error(`live text: ${after.text}`);
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await page.keyboard.press('Control+z');
+  await page.waitForFunction((t) => document.getElementById('rta-live').textContent === t, before.text, { timeout: 3000 });
+});
+
 check('rta-negative-red', async (page, ctx) => {
   if (ctx.view !== 'budget') return;
   const input = page.locator('#envelope-rows input[data-env]').first();

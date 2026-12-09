@@ -88,6 +88,8 @@
   .page-actions { justify-content: flex-start; }
 }
 
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
 /* KPI row (budget page only; scoped by id so Reports and Calculator tiles keep their own .kpis/.kpi rules). */
 #kpis.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 16px 32px 0; max-width: 1320px; margin: 0 auto; }
 #kpis.kpis[hidden] { display: none; }
@@ -100,17 +102,19 @@
 #kpis .amount.neg { color: var(--bad); }
 #kpis small { color: var(--muted); font: 500 12px/1.3 var(--font-ui); }
 /* Ready to Assign: coral in Studio, the yellow poster card in Classic; red when negative, green at zero. */
-#kpis .kpi.rta { background: var(--coral); color: #fff; border-color: var(--coral); }
-#kpis .kpi.rta .label { color: inherit; opacity: .9; }
+#kpis .kpi.rta { --on-coral: #161616; background: var(--coral); color: var(--on-coral); border-color: var(--coral); }
+#kpis .kpi.rta .label { color: inherit; }
 #kpis .kpi.rta .amount { font-size: 34px; }
 :root[data-style="classic"] #kpis .kpi.rta { background: var(--yellow); color: #161616; border-color: var(--edge); box-shadow: calc(var(--shadow-x) * 0.75) calc(var(--shadow-y) * 0.75) 0 var(--shadow); }
 #kpis .kpi.rta.neg, :root[data-style="classic"] #kpis .kpi.rta.neg { background: var(--card); color: var(--bad); border-color: var(--bad); }
 #kpis .kpi.rta.neg .label, #kpis .kpi.rta.neg .amount { color: var(--bad); opacity: 1; }
 #kpis .kpi.rta.zero-done, :root[data-style="classic"] #kpis .kpi.rta.zero-done { background: var(--good); color: #fff; border-color: var(--good); }
+:root[data-theme="dark"] #kpis .kpi.rta.zero-done { color: #161616; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) #kpis .kpi.rta.zero-done { color: #161616; } }
 #kpis .under-line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font: 600 12.5px/1.3 var(--font-ui); min-height: 0; }
 #kpis .under-line:empty { display: none; }
-#kpis .over-line { margin-top: 6px; font: 600 12px/1.35 var(--font-ui); color: inherit; }
-#kpis .over-line .link { color: inherit; }
+#kpis .over-line { display: inline-block; margin-top: 6px; padding: 3px 8px; border-radius: var(--radius); background: var(--card); color: var(--bad); border: var(--bw-thin) solid var(--bad); font: 600 12px/1.35 var(--font-ui); }
+#kpis .over-line .link { color: var(--ink); }
 #kpis .zero-stamp {
   position: absolute; right: 10px; top: -12px; transform: rotate(-6deg); background: var(--ink); color: var(--card);
   border: none; box-shadow: none; border-radius: var(--radius); padding: 5px 9px; font: 700 11px/1.1 var(--font-ui);
