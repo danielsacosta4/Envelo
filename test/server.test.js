@@ -880,3 +880,230 @@ test('a failed disk write is undone in memory and answered with 503', async () =
     await s.close();
   }
 });
+
+// ---- Operations and lockout safety (0.3.2) ----
+
+// A sign-in from a given client address, through a trusted proxy on 127.0.0.1.
+const loginFrom = (base, ip, body) => fetch(`${base}/api/login`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip }, body: JSON.stringify(body),
+});
+const adminCall = (s) => {
+  const token = fs.readFileSync(path.join(s.dataDir, 'admin.token'), 'utf8');
+  return (cmd, body) => fetch(`${s.base}/api/admin/${cmd}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Token': token }, body: JSON.stringify(body),
+  }).then(async (r) => ({ status: r.status, body: await r.json() }));
+};
+
+test('a stranger cannot lock the owner out: guesses from one address do not block another', async () => {
+  const s = await start({ trustProxy: ['127.0.0.1'] });
+  try {
+    await client(s.base)('POST', '/api/register', { email: 'owner@example.com', password: 'longenough1' });
+    let last;
+    for (let i = 0; i < 7; i++) last = await loginFrom(s.base, '203.0.113.1', { email: 'owner@example.com', password: `guess-${i}` });
+    assert.equal(last.status, 429, 'the guessing address is stopped');
+    // Even the right password waits on the guessing address.
+    assert.equal((await loginFrom(s.base, '203.0.113.1', { email: 'owner@example.com', password: 'longenough1' })).status, 429);
+    // The owner, elsewhere, gets in.
+    assert.equal((await loginFrom(s.base, '198.51.100.2', { email: 'owner@example.com', password: 'longenough1' })).status, 200);
+  } finally {
+    await s.close();
+  }
+});
+
+test('many failures from many addresses slow an account down, but never shut out a clean address', async () => {
+  const s = await start({ trustProxy: ['127.0.0.1'] });
+  try {
+    await client(s.base)('POST', '/api/register', { email: 'slow@example.com', password: 'longenough1' });
+    // 10 failures spread over 5 addresses: none of them hits its own limit.
+    for (let i = 0; i < 10; i++) {
+      const r = await loginFrom(s.base, `10.0.0.${1 + (i % 5)}`, { email: 'slow@example.com', password: `guess-${i}` });
+      assert.equal(r.status, 401, `failure ${i + 1} is an ordinary wrong password`);
+    }
+    // From an address that has failed before, the next try must wait.
+    assert.equal((await loginFrom(s.base, '10.0.0.1', { email: 'slow@example.com', password: 'guess-x' })).status, 429);
+    assert.equal((await loginFrom(s.base, '10.0.0.1', { email: 'slow@example.com', password: 'longenough1' })).status, 429);
+    // After the backoff (1 second after 10 failures), it may try again...
+    await new Promise((r) => setTimeout(r, 1100));
+    assert.equal((await loginFrom(s.base, '10.0.0.2', { email: 'slow@example.com', password: 'guess-y' })).status, 401);
+    // ...and then waits longer.
+    assert.equal((await loginFrom(s.base, '10.0.0.2', { email: 'slow@example.com', password: 'guess-z' })).status, 429);
+    // An address with no failures for this account and the right password gets in.
+    assert.equal((await loginFrom(s.base, '10.0.0.99', { email: 'slow@example.com', password: 'longenough1' })).status, 200);
+    // Which also ends the backoff for the account.
+    assert.equal((await loginFrom(s.base, '10.0.0.3', { email: 'slow@example.com', password: 'longenough1' })).status, 200);
+  } finally {
+    await s.close();
+  }
+});
+
+test('the unlock admin command clears every failed-attempt record for an account', async () => {
+  const s = await start();
+  try {
+    await client(s.base)('POST', '/api/register', { email: 'lk@example.com', password: 'longenough1' });
+    const c = client(s.base);
+    for (let i = 0; i < 7; i++) await c('POST', '/api/login', { email: 'lk@example.com', password: `guess-${i}` });
+    assert.equal((await c('POST', '/api/login', { email: 'lk@example.com', password: 'longenough1' })).status, 429);
+    const admin = adminCall(s);
+    assert.equal((await admin('unlock', { email: 'nobody@example.com' })).status, 404);
+    const r = await admin('unlock', { email: 'LK@example.com' });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body, { email: 'lk@example.com' });
+    assert.equal((await c('POST', '/api/login', { email: 'lk@example.com', password: 'longenough1' })).status, 200);
+  } finally {
+    await s.close();
+  }
+});
+
+test('TRUST_PROXY as a list: forwarded headers count only from a listed proxy', async () => {
+  const listed = await start({ trustProxy: ['::ffff:127.0.0.1', '10.0.0.5'] });
+  const unlisted = await start({ trustProxy: ['10.0.0.5'] });
+  try {
+    const reg = (s) => fetch(`${s.base}/api/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.9', 'X-Forwarded-Proto': 'https' },
+      body: JSON.stringify({ email: 'tp@example.com', password: 'longenough1' }),
+    });
+    const a = await reg(listed);
+    assert.match(a.headers.get('set-cookie'), /; Secure/);
+    const b = await reg(unlisted);
+    assert.doesNotMatch(b.headers.get('set-cookie'), /; Secure/);
+    assert.equal(b.headers.get('strict-transport-security'), null);
+    // From an unlisted socket, a changing X-Forwarded-For does not dodge the limit.
+    for (let i = 0; i < 6; i++) await loginFrom(unlisted.base, `203.0.113.${i}`, { email: 'tp@example.com', password: `guess-${i}` });
+    assert.equal((await loginFrom(unlisted.base, '203.0.113.200', { email: 'tp@example.com', password: 'longenough1' })).status, 429);
+  } finally {
+    await listed.close();
+    await unlisted.close();
+  }
+});
+
+test('PUBLIC_ORIGIN lets the app through when a proxy rewrites Host', async () => {
+  const s = await start({ publicOrigin: 'https://envelo.example.com/' });
+  try {
+    const a = client(s.base);
+    await a('POST', '/api/register', { email: 'po@example.com', password: 'longenough1' });
+    const put = (origin) => fetch(`${s.base}/api/budget`, {
+      method: 'PUT', headers: { Cookie: a.cookie(), 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify(sampleBudget()),
+    });
+    assert.equal((await put('https://envelo.example.com')).status, 200);
+    assert.equal((await put('https://evil.example')).status, 403);
+    assert.equal((await put('http://envelo.example.com')).status, 403);
+  } finally {
+    await s.close();
+  }
+});
+
+test('/api/health reports the last write, the backup age and free disk space', async () => {
+  const s = await start();
+  try {
+    const before = await (await fetch(`${s.base}/api/health`)).json();
+    assert.equal(before.ok, true);
+    assert.equal(before.lastWriteAt, null);
+    await client(s.base)('POST', '/api/register', { email: 'h@example.com', password: 'longenough1' });
+    const res = await fetch(`${s.base}/api/health`);
+    assert.equal(res.status, 200);
+    const h = await res.json();
+    assert.deepEqual(Object.keys(h).sort(), ['backupAgeHours', 'freeDiskBytes', 'lastBackupAt', 'lastWriteAt', 'ok', 'version']);
+    assert.equal(h.ok, true);
+    assert.equal(typeof h.version, 'string');
+    assert.ok(Date.now() - Date.parse(h.lastWriteAt) < 60000);
+    assert.ok(Date.now() - Date.parse(h.lastBackupAt) < 60000);
+    assert.ok(h.backupAgeHours >= 0 && h.backupAgeHours < 1);
+    assert.ok(h.freeDiskBytes === null || h.freeDiskBytes > 0);
+    assert.doesNotMatch(JSON.stringify(h), /h@example\.com/);
+  } finally {
+    await s.close();
+  }
+});
+
+test('the server refuses to start empty when data existed before', async () => {
+  const s = await start();
+  await client(s.base)('POST', '/api/register', { email: 'e@example.com', password: 'longenough1' });
+  await s.close();
+  fs.rmSync(path.join(s.dataDir, 'db.json'));
+  assert.throws(() => createApp({ dataDir: s.dataDir, publicDir: ROOT }), /db\.json is missing/);
+  // Backups alone are enough to refuse.
+  fs.rmSync(path.join(s.dataDir, '.encrypted'));
+  assert.throws(() => createApp({ dataDir: s.dataDir, publicDir: ROOT }), /backups/);
+  // A truly new data folder still starts.
+  fs.rmSync(path.join(s.dataDir, 'backups'), { recursive: true });
+  createApp({ dataDir: s.dataDir, publicDir: ROOT }).close();
+});
+
+test('the daily backup is taken before the first write of the day', async () => {
+  const s = await start();
+  await client(s.base)('POST', '/api/register', { email: 'bk@example.com', password: 'longenough1' });
+  await s.close();
+  // As if the data were from yesterday: no backup yet today.
+  fs.rmSync(path.join(s.dataDir, 'backups'), { recursive: true });
+  const preWrite = fs.readFileSync(path.join(s.dataDir, 'db.json'));
+  const s2 = await start({ dataDir: s.dataDir });
+  try {
+    assert.equal((await client(s2.base)('POST', '/api/login', { email: 'bk@example.com', password: 'longenough1' })).status, 200);
+    const today = new Date().toISOString().slice(0, 10);
+    const backup = fs.readFileSync(path.join(s.dataDir, 'backups', `db-${today}.json`));
+    assert.ok(backup.equals(preWrite), 'the backup holds the data from before the write');
+    assert.ok(!fs.readFileSync(path.join(s.dataDir, 'db.json')).equals(preWrite));
+  } finally {
+    await s2.close();
+  }
+});
+
+test('startup errors say whether the file is cut short, the key is wrong or access is denied', async () => {
+  const crypto = require('node:crypto');
+  const s = await start();
+  await client(s.base)('POST', '/api/register', { email: 'se@example.com', password: 'longenough1' });
+  await s.close();
+  const open = () => createApp({ dataDir: s.dataDir, publicDir: ROOT });
+  const dbFile = path.join(s.dataDir, 'db.json');
+  const good = fs.readFileSync(dbFile);
+  // Cut off in the header, or empty.
+  fs.writeFileSync(dbFile, good.subarray(0, 20));
+  assert.throws(open, /cut short/);
+  fs.writeFileSync(dbFile, Buffer.alloc(0));
+  assert.throws(open, /cut short/);
+  // Cut off in the body: the key still opens the backup, so it is the file.
+  fs.writeFileSync(dbFile, good.subarray(0, good.length - 10));
+  assert.throws(open, (err) => /damaged or cut short/.test(err.message) && !/key does not match/.test(err.message));
+  // Another key opens neither.
+  fs.writeFileSync(dbFile, good);
+  const keyFile = path.join(s.dataDir, 'secret.key');
+  fs.writeFileSync(keyFile, `${crypto.randomBytes(32).toString('base64')}\n`);
+  assert.throws(open, /key does not match/);
+  // Unreadable (root can read anything, so only checked as another user).
+  if (process.getuid && process.getuid() !== 0) {
+    fs.chmodSync(dbFile, 0o000);
+    assert.throws(open, /permission/i);
+  }
+});
+
+test('a tab over the live-update limit is told to retry later, not given an error', async () => {
+  const s = await start();
+  try {
+    const a = client(s.base);
+    await a('POST', '/api/register', { email: 'tabs@example.com', password: 'longenough1' });
+    const open = [];
+    for (let i = 0; i < 8; i++) {
+      const r = await fetch(`${s.base}/api/events`, { headers: { Cookie: a.cookie() } });
+      const reader = r.body.getReader();
+      await reader.read();
+      open.push(reader);
+    }
+    const extra = await fetch(`${s.base}/api/events`, { headers: { Cookie: a.cookie() } });
+    assert.equal(extra.status, 200);
+    assert.match(extra.headers.get('content-type'), /text\/event-stream/);
+    assert.match(await extra.text(), /^retry: \d+/m);
+    // A closed tab frees its place.
+    await open.pop().cancel();
+    await new Promise((r) => setTimeout(r, 100));
+    const again = await fetch(`${s.base}/api/events`, { headers: { Cookie: a.cookie() } });
+    const reader = again.body.getReader();
+    assert.match(new TextDecoder().decode((await reader.read()).value), /retry: 3000/);
+    // Saving still announces to every open stream without trouble.
+    assert.equal((await a('PUT', '/api/budget', sampleBudget())).status, 200);
+    await reader.cancel();
+    for (const r of open) await r.cancel();
+  } finally {
+    await s.close();
+  }
+});

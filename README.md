@@ -113,7 +113,8 @@ Environment variables:
 | `HOST`           | `0.0.0.0`      | Interface to bind to                                 |
 | `DATA_DIR`       | `./data`       | Where accounts and budgets are stored                |
 | `SECURE_COOKIES` | unset          | Set to `1` to always add `Secure` to the session cookie |
-| `TRUST_PROXY`    | unset (`1` in the installers) | Behind a reverse proxy: take client addresses and HTTPS from `X-Forwarded-For` / `X-Forwarded-Proto` (secure cookies and HSTS then follow automatically). Leave unset when browsers reach Envelo directly |
+| `TRUST_PROXY`    | unset (`1` in the installers) | Behind a reverse proxy: take client addresses and HTTPS from `X-Forwarded-For` / `X-Forwarded-Proto` (secure cookies and HSTS then follow automatically). `1` trusts these headers from any connection; a comma-separated list of the proxy's addresses (`TRUST_PROXY=10.0.0.5`, e.g. the Nginx Proxy Manager container) trusts them only from those, which is safer. Leave unset when browsers reach Envelo directly |
+| `PUBLIC_ORIGIN`  | unset          | The address people open Envelo at (`https://envelo.example.com`). Set it when the proxy rewrites `Host` and older browsers (Safari) get "This request did not come from Envelo" |
 | `REGISTRATION`   | `invite`       | Who may create an account after the first one: `open`, `invite` or `closed` |
 | `RECEIPT_QUOTA_MB` | `200`        | Space for photos and PDFs per person                 |
 | `KEY_FILE`       | `DATA_DIR/secret.key` | Encryption key for the data (the installers use `/etc/envelo/secret.key`) |
@@ -147,7 +148,8 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
 - Passwords are hashed with scrypt and never stored in plain text.
 - Sessions last 30 days and are sent as an HttpOnly cookie.
 - Each account only ever reads and writes its own budget.
-- Repeated failed sign-ins are rate limited per IP.
+- Repeated failed sign-ins are limited per address, per account and address,
+  and with a growing wait per account (see Security notes).
 - Data at rest is encrypted with AES-256-GCM using a key kept outside the
   data folder (`/etc/envelo/secret.key` with the installers), so copies of the
   data folder and its backups are unreadable without it. Keep the key with
@@ -158,7 +160,16 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
 - All data is in one JSON file, `DATA_DIR/db.json`, written atomically and
   readable only by the server user.
 - The server keeps a daily copy in `DATA_DIR/backups/`, for the last 14 days.
-  To restore one, stop the service and copy it over `db.json`.
+  Each day's copy is taken just before that day's first change, so it holds
+  the data as it was before anything changed that day. To restore one, stop
+  the service and copy it over `db.json`.
+- If `db.json` is missing but `DATA_DIR/.encrypted` or backups exist, the
+  server refuses to start instead of starting empty. If the data cannot be
+  read, the error says whether it is a permission problem, a file that was
+  cut short (restore a backup) or a key that does not match (check `KEY_FILE`).
+- `GET /api/health` (no sign-in, nothing personal) reports the version, the
+  last successful save (`lastWriteAt`), the newest backup (`lastBackupAt`,
+  `backupAgeHours`) and free disk space (`freeDiskBytes`).
 - Saves carry a revision number. If another device saved first, the save is
   refused and the app shows the latest version, so devices never silently
   overwrite each other. Open tabs keep an event stream (`/api/events`) and
@@ -171,19 +182,27 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
 
 - Serve Envelo over **HTTPS** before using it outside your home network. The
   server speaks plain HTTP. Put a reverse proxy with a certificate in front and
-  set `TRUST_PROXY=1` (the installers do). Let the proxy pass request bodies of
+  set `TRUST_PROXY=1` (the installers do), or better, the proxy's own address
+  (`TRUST_PROXY=10.0.0.5`), so no one who reaches the port directly can fake
+  their address. Let the proxy pass request bodies of
   up to 50 MB, or large budgets can't be saved (nginx:
   `client_max_body_size 50m;`, which Nginx Proxy Manager takes under the
   host's Advanced tab).
 - **Sign-up is invite-only** after the first account. Invite people in
   Settings, by sharing envelopes with them, or with `envelo invite <email>`;
   `envelo registration open|invite|closed` changes the mode.
-- **Sign-in limits** apply per account and per client address, also to
-  two-step codes and to password checks inside the app.
+- **Sign-in limits** apply to sign-in, two-step codes and password checks
+  inside the app: 30 failures per client address and 6 per account from one
+  address in 15 minutes. After 10 failures at an account from anywhere, each
+  further try waits 1, 2, 4 ... seconds, up to 15 minutes. That wait never
+  applies to an address with no failures at the account, so a stranger cannot
+  lock the owner out: the right password (and code) from elsewhere still gets
+  in. `envelo unlock <email>` clears an account's counts.
 - **Two-step sign-in** changes need the password and sign out other devices.
   Settings has "Sign out everywhere else".
 - **Requests from other sites** are refused: writes must be `application/json`
-  and come from Envelo's own pages (`Origin` check).
+  and come from Envelo's own pages (`Origin` check; set `PUBLIC_ORIGIN` if a
+  proxy rewrites `Host`).
 - **Every budget** the server receives, and every backup or shared budget the
   app opens, is checked for unsafe data before it is used.
 - **Data at rest** is encrypted with AES-256-GCM; each file is bound to what it

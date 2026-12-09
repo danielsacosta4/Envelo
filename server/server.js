@@ -36,8 +36,17 @@ const MAX_PDF_BYTES = 10 * 1024 * 1024;
 const RECEIPT_TYPES = { 'image/webp': 'webp', 'image/jpeg': 'jpg', 'image/png': 'png', 'application/pdf': 'pdf' };
 const RECOVERY_CODES = 10;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-const LOGIN_MAX_FAILURES = 10;
+// Per-account backoff: after this many failures from anywhere, each further
+// try waits 2^(n - 10) seconds, at most LOGIN_WINDOW_MS. Forgotten a day
+// after the last failure.
+const ACCT_BACKOFF_AFTER = 10;
+const ACCT_MEMORY_MS = 24 * 60 * 60 * 1000;
 const BACKUPS_KEPT = 14;
+// Live updates: tabs per person and in all; a tab over the limit is asked to
+// reconnect after STREAM_BUSY_RETRY_MS.
+const STREAMS_PER_USER = 8;
+const STREAMS_TOTAL = 1000;
+const STREAM_BUSY_RETRY_MS = 60 * 1000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const HEARTBEAT_MS = 25 * 1000;
 const SHARE_ROLES = ['view', 'edit'];
@@ -119,6 +128,32 @@ function table(obj) {
   return t;
 }
 
+// An IPv4 client on a dual-stack socket shows as ::ffff:1.2.3.4.
+function plainAddress(addr) {
+  const a = String(addr || '').trim();
+  return a.toLowerCase().startsWith('::ffff:') && a.includes('.') ? a.slice(7) : a;
+}
+
+// The PUBLIC_ORIGIN setting as an origin ("https://host[:port]"), or null.
+function originOf(value) {
+  if (!value) return null;
+  try {
+    const u = new URL(value);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+// TRUST_PROXY from the environment: "1" trusts any socket (the old setting),
+// a comma-separated list trusts only those proxy addresses.
+function parseTrustProxy(value) {
+  const v = String(value || '').trim();
+  if (!v || v === '0') return false;
+  if (v === '1') return true;
+  return v.split(',').map((x) => x.trim()).filter(Boolean);
+}
+
 function parseCookies(header) {
   const out = {};
   for (const part of (header || '').split(';')) {
@@ -128,38 +163,104 @@ function parseCookies(header) {
   return out;
 }
 
-//   trustProxy: requests come through a reverse proxy on this machine; take
-//     the client address from X-Forwarded-For and HTTPS from X-Forwarded-Proto
+//   trustProxy: requests come through a reverse proxy; take the client
+//     address from X-Forwarded-For and HTTPS from X-Forwarded-Proto. true
+//     trusts any socket; a list of addresses trusts only those proxies.
+//   publicOrigin: the address browsers use (https://envelo.example.com); a
+//     request whose Origin matches it passes the cross-site check even when a
+//     proxy rewrites Host.
 //   registration: 'open' | 'invite' | 'closed' (the first account can always register)
-function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustProxy = false, registration = 'invite', receiptQuotaMb = 200 }) {
-  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-  // Leftovers from an import that crashed half way (they can hold a budget).
-  fs.rmSync(path.join(dataDir, 'tmp'), { recursive: true, force: true });
+function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustProxy = false, publicOrigin = null, registration = 'invite', receiptQuotaMb = 200 }) {
+  const ownOrigin = originOf(publicOrigin);
+  if (publicOrigin && !ownOrigin) throw new Error(`PUBLIC_ORIGIN must look like https://envelo.example.com (got "${publicOrigin}").`);
+  // Startup problems with the files get a message that says what to fix.
+  const denied = (err) => err && (err.code === 'EACCES' || err.code === 'EPERM');
+  const deniedMessage = (file) => `Envelo cannot read ${file}: permission denied (a permission problem, not damaged data). The user Envelo runs as must own it (as root: chown envelo:envelo ${file}, or for the whole data folder: chown -R envelo:envelo ${dataDir}).`;
+  try {
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    // Leftovers from an import that crashed half way (they can hold a budget).
+    fs.rmSync(path.join(dataDir, 'tmp'), { recursive: true, force: true });
+  } catch (err) {
+    if (denied(err)) throw new Error(deniedMessage(dataDir));
+    throw err;
+  }
   // Written once the data has been saved encrypted. From then on a plain-text
   // db.json is refused: it would mean someone put it there.
   const encryptedMark = path.join(dataDir, '.encrypted');
   let encryptedMarked = fs.existsSync(encryptedMark);
   const dbFile = path.join(dataDir, 'db.json');
+  const backupsDir = path.join(dataDir, 'backups');
+  // Backup copies of the data file, newest first.
+  function backupFiles() {
+    let names = [];
+    try { names = fs.readdirSync(backupsDir); } catch { return []; }
+    return names.filter((f) => f.endsWith('.json')).map((f) => {
+      const file = path.join(backupsDir, f);
+      try { return { file, mtimeMs: fs.statSync(file).mtimeMs }; } catch { return null; }
+    }).filter(Boolean).sort((a, b) => b.mtimeMs - a.mtimeMs);
+  }
   // The encryption key lives outside the data folder when the installer set
   // one up; otherwise it is created next to the data.
   const localKey = path.join(dataDir, 'secret.key');
-  const key = store.loadKey(keyFile || localKey, keyFile ? localKey : null);
+  let key;
+  try {
+    key = store.loadKey(keyFile || localKey, keyFile ? localKey : null);
+  } catch (err) {
+    if (denied(err)) throw new Error(deniedMessage(err.path || keyFile || localKey));
+    throw err;
+  }
+  const keyName = keyFile || localKey;
+  const decryptDb = (buf, allowPlain) => store.decrypt(key, buf, { context: 'envelo:db', allowPlain });
+  // A header (4 + 12 + 16 bytes) and at least "{}" make the smallest file.
+  const cutShort = (buf) => buf.length === 0 || (buf.length <= 34 && 'ENV'.startsWith(buf.subarray(0, 3).toString('latin1')));
+  const restoreHint = `Restore it from a backup in ${backupsDir} (envelo restore <file>).`;
   function readDb() {
-    if (!fs.existsSync(dbFile)) return { users: table(), budgets: table(), sessions: table() };
+    let buf;
+    try {
+      buf = fs.readFileSync(dbFile);
+    } catch (err) {
+      if (err.code === 'ENOENT') return { users: table(), budgets: table(), sessions: table() };
+      if (denied(err)) throw new Error(deniedMessage(dbFile));
+      throw err;
+    }
+    if (cutShort(buf)) throw new Error(`${dbFile} is cut short (${buf.length} bytes): it was not written completely. ${restoreHint}`);
     let text;
     try {
-      text = store.decrypt(key, fs.readFileSync(dbFile), { context: 'envelo:db', allowPlain: !fs.existsSync(encryptedMark) }).toString('utf8');
+      text = decryptDb(buf, !fs.existsSync(encryptedMark)).toString('utf8');
     } catch (err) {
-      if (/not encrypted/.test(err.message)) throw new Error(`${dbFile} is not encrypted, but this Envelo has saved encrypted data before. Restore it from a backup in ${path.join(dataDir, 'backups')}.`);
-      throw new Error(`Cannot decrypt ${dbFile}: the encryption key does not match. Check KEY_FILE (${keyFile || localKey}).`);
+      if (/not encrypted/.test(err.message)) throw new Error(`${dbFile} is not encrypted, but this Envelo has saved encrypted data before. ${restoreHint}`);
+      // Wrong key or a damaged file look the same; a backup that this key
+      // opens tells them apart.
+      const opens = backupFiles().find((b) => {
+        try { decryptDb(fs.readFileSync(b.file), false); return true; } catch { return false; }
+      });
+      if (opens) throw new Error(`${dbFile} is damaged or cut short: the encryption key is right (it opens ${opens.file}), but this file does not decrypt. ${restoreHint}`);
+      throw new Error(`Cannot decrypt ${dbFile}: the encryption key does not match (or the file is damaged). Check KEY_FILE (${keyName}).`);
     }
-    const loaded = JSON.parse(text);
+    let loaded;
+    try {
+      loaded = JSON.parse(text);
+    } catch {
+      throw new Error(`${dbFile} is damaged or cut short: it decrypts but is not complete data. ${restoreHint}`);
+    }
+    if (!loaded || typeof loaded !== 'object') throw new Error(`${dbFile} is damaged: it holds no data. ${restoreHint}`);
     loaded.users = table(loaded.users);
     loaded.budgets = table(loaded.budgets);
     loaded.sessions = table(loaded.sessions);
     return loaded;
   }
+  // No data file, but signs that there was one: starting empty would look
+  // like every account had gone, and the next save would bury the old data.
+  if (!fs.existsSync(dbFile)) {
+    const backups = backupFiles();
+    if (encryptedMarked || backups.length) {
+      throw new Error(`${dbFile} is missing, but this Envelo has saved data before (${encryptedMarked ? `${encryptedMark} exists` : ''}${encryptedMarked && backups.length ? ' and ' : ''}${backups.length ? `${backupsDir} holds ${backups.length} backup${backups.length === 1 ? '' : 's'}` : ''}). Refusing to start with an empty database. ${restoreHint} To really start over, move ${backupsDir} and ${encryptedMark} away first.`);
+    }
+  }
   let db = readDb();
+  // When the data was last saved: this run's last save, else the file's age.
+  let lastWriteAt = null;
+  try { lastWriteAt = fs.statSync(dbFile).mtime.toISOString(); } catch { /* no data yet */ }
   const receiptsDir = path.join(dataDir, 'receipts');
   // Local admin commands (`envelo reset-password ...`) prove themselves with
   // this token, which only root and the service can read.
@@ -175,34 +276,70 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
   if (!Array.isArray(db.invites)) db.invites = [];
   if (!['open', 'invite', 'closed'].includes(db.registration)) db.registration = registration;
 
-  // Failed sign-ins and password checks, counted per client address and per
-  // account. A success clears only that account's count, so signing in to an
-  // account of your own never resets the count for guesses at someone else's.
-  const attempts = new Map(); // 'ip:…' or 'acct:…' -> { count, since }
-  const LIMIT = { ip: 30, acct: 6 };
+  // Failed sign-ins and password checks. Three counts:
+  //   ip:<addr>             any failure from an address (30 per 15 minutes)
+  //   acctip:<email>|<addr> failures at one account from one address (6 per
+  //                         15 minutes): a guesser is stopped there, while the
+  //                         owner signing in from anywhere else is not
+  //   acct:<email>          failures at one account from anywhere: after 10,
+  //                         each further try waits 1, 2, 4 ... seconds (at
+  //                         most 15 minutes) since the last failure. It never
+  //                         blocks an address with no failures at the account,
+  //                         so a stranger cannot lock the owner out.
+  // A success clears that account's counts only, so signing in to an account
+  // of your own never resets the count for guesses at someone else's.
+  const attempts = new Map(); // key -> { count, since, last }
+  const LIMIT = { ip: 30, acctip: 6 };
   const MAX_TRACKED = 20000;
+  // trustProxy: true (any socket) or a list of proxy addresses.
+  const trustedProxies = Array.isArray(trustProxy) ? new Set(trustProxy.map(plainAddress)) : null;
+  function viaTrustedProxy(req) {
+    if (trustedProxies) return trustedProxies.has(plainAddress(req.socket.remoteAddress));
+    return trustProxy === true;
+  }
   function clientIp(req) {
-    if (trustProxy) {
+    if (viaTrustedProxy(req)) {
       const hops = String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean);
       if (hops.length) return hops[hops.length - 1];
     }
-    return req.socket.remoteAddress || 'unknown';
+    return plainAddress(req.socket.remoteAddress) || 'unknown';
   }
   function isHttps(req) {
-    return !!req.socket.encrypted || (trustProxy && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https');
+    return !!req.socket.encrypted || (viaTrustedProxy(req) && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https');
   }
   function limitKeys(req, email) {
-    const keys = [`ip:${clientIp(req)}`];
-    if (email) keys.push(`acct:${email}`);
+    const ip = clientIp(req);
+    const keys = [`ip:${ip}`];
+    if (email) keys.push(`acctip:${email}|${ip}`, `acct:${email}`);
     return keys;
+  }
+  // The entry for a key, or null once it has expired.
+  function liveEntry(k, now) {
+    const e = attempts.get(k);
+    if (!e) return null;
+    const expired = k.startsWith('acct:') ? now - e.last > ACCT_MEMORY_MS : now - e.since > LOGIN_WINDOW_MS;
+    if (expired) { attempts.delete(k); return null; }
+    return e;
+  }
+  function acctDelay(e) {
+    if (!e || e.count < ACCT_BACKOFF_AFTER) return 0;
+    return Math.min(1000 * 2 ** (e.count - ACCT_BACKOFF_AFTER), LOGIN_WINDOW_MS);
   }
   function checkLimit(keys) {
     const now = Date.now();
+    const acctipKey = keys.find((k) => k.startsWith('acctip:'));
     for (const k of keys) {
-      const e = attempts.get(k);
+      const e = liveEntry(k, now);
       if (!e) continue;
-      if (now - e.since > LOGIN_WINDOW_MS) attempts.delete(k);
-      else if (e.count >= LIMIT[k.slice(0, k.indexOf(':'))]) {
+      const kind = k.slice(0, k.indexOf(':'));
+      if (kind === 'acct') {
+        // Only an address that has itself failed at this account waits.
+        if (!acctipKey || !liveEntry(acctipKey, now)) continue;
+        const wait = e.last + acctDelay(e) - now;
+        if (wait > 0) {
+          throw new HttpError(429, `Too many wrong attempts for this account. Wait ${wait < 60000 ? `${Math.ceil(wait / 1000)} seconds` : `${Math.ceil(wait / 60000)} minutes`} and try again.`);
+        }
+      } else if (e.count >= LIMIT[kind]) {
         throw new HttpError(429, 'Too many attempts. Wait 15 minutes and try again.');
       }
     }
@@ -210,13 +347,27 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
   function recordFailure(keys) {
     const now = Date.now();
     for (const k of keys) {
-      const e = attempts.get(k);
-      if (!e || now - e.since > LOGIN_WINDOW_MS) {
+      const e = liveEntry(k, now);
+      if (!e) {
         attempts.delete(k);
-        attempts.set(k, { count: 1, since: now });
-      } else e.count += 1;
+        attempts.set(k, { count: 1, since: now, last: now });
+      } else {
+        e.count += 1;
+        e.last = now;
+      }
     }
     while (attempts.size > MAX_TRACKED) attempts.delete(attempts.keys().next().value);
+  }
+  // A success: this account's count, and this address's count at it, start over.
+  function clearFailures(req, email) {
+    attempts.delete(`acctip:${email}|${clientIp(req)}`);
+    attempts.delete(`acct:${email}`);
+  }
+  // `envelo unlock`: every count for the account, from every address.
+  function unlockAccount(email) {
+    attempts.delete(`acct:${email}`);
+    const prefix = `acctip:${email}|`;
+    for (const k of [...attempts.keys()]) if (k.startsWith(prefix)) attempts.delete(k);
   }
   // A password check on a signed-in request (change password, delete
   // account, two-step changes): limited like sign-in.
@@ -232,15 +383,30 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
   // Live updates: every open tab keeps an event stream; a save is announced
   // to the owner's other tabs and to everyone the budget is shared with.
   const streams = new Map(); // email -> Set of responses
+  function dropStream(email, res) {
+    const set = streams.get(email);
+    if (!set) return;
+    set.delete(res);
+    if (!set.size) streams.delete(email);
+  }
+  // A tab can go away at any moment; writing to its ended stream must never
+  // take the server down.
+  function sendTo(res, text) {
+    if (res.writableEnded || res.destroyed) {
+      dropStream(res.streamEmail, res);
+      return;
+    }
+    try { res.write(text); } catch { dropStream(res.streamEmail, res); }
+  }
   function notify(email, event, data) {
-    for (const res of streams.get(email) || []) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    for (const res of [...(streams.get(email) || [])]) sendTo(res, `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   }
   function announceBudget(owner, revision, clientId) {
     notify(owner, 'budget', { revision, clientId: clientId || null });
     for (const sh of db.shares) if (sh.owner === owner) notify(sh.member, 'shared', { shareId: sh.id });
   }
   const heartbeat = setInterval(() => {
-    for (const set of streams.values()) for (const res of set) res.write(': keep-alive\n\n');
+    for (const set of [...streams.values()]) for (const res of [...set]) sendTo(res, ': keep-alive\n\n');
   }, HEARTBEAT_MS);
   heartbeat.unref();
 
@@ -307,6 +473,9 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
     for (const [k, s2] of Object.entries(db.sessions)) {
       if (s2.expires < now) delete db.sessions[k];
     }
+    // Today's copy is made before the day's first write, so it holds the data
+    // as it was before anything changed today.
+    backupDaily();
     const tmp = `${dbFile}.tmp`;
     try {
       const fd = fs.openSync(tmp, 'w', 0o600);
@@ -327,24 +496,34 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
       db = readDb();
       throw new HttpError(503, 'Envelo could not save to its disk (is it full?). Nothing was changed; try again shortly.');
     }
+    lastWriteAt = new Date().toISOString();
     if (!encryptedMarked) {
       try { fs.writeFileSync(encryptedMark, '', { mode: 0o600 }); } catch { /* read-only data dir */ }
       encryptedMarked = true;
     }
+    // The very first save has nothing to copy beforehand; copy it now.
     backupDaily();
   }
 
   // Keep one copy of the data file per day, for the last BACKUPS_KEPT days.
+  // Does nothing once today's copy exists.
+  let backedUpDay = null;
   function backupDaily() {
-    const dir = path.join(dataDir, 'backups');
+    const dir = backupsDir;
     const today = new Date().toISOString().slice(0, 10);
+    if (backedUpDay === today) return;
     const file = path.join(dir, `db-${today}.json`);
     try {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       if (!fs.existsSync(file) && fs.existsSync(dbFile)) {
-        fs.copyFileSync(dbFile, file);
-        fs.chmodSync(file, 0o600);
+        // Copied under another name first, so a crash never leaves a half
+        // copy that would stand in for today's backup.
+        const part = `${file}.part`;
+        fs.copyFileSync(dbFile, part);
+        fs.chmodSync(part, 0o600);
+        fs.renameSync(part, file);
       }
+      if (fs.existsSync(file)) backedUpDay = today;
       const all = fs.readdirSync(dir).filter((f) => /^db-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort();
       for (const old of all.slice(0, Math.max(0, all.length - BACKUPS_KEPT))) {
         fs.unlinkSync(path.join(dir, old));
@@ -456,7 +635,11 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
   }
   // Live-update streams belong to a session and end with it.
   function closeStreams(email, which = () => true) {
-    for (const res of [...(streams.get(email) || [])]) if (which(res)) res.end();
+    for (const res of [...(streams.get(email) || [])]) {
+      if (!which(res)) continue;
+      dropStream(email, res);
+      if (!res.writableEnded && !res.destroyed) res.end();
+    }
   }
 
   function validPassword(password) {
@@ -467,8 +650,12 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
 
   async function setPassword(user, password) {
     validPassword(password);
-    user.salt = crypto.randomBytes(16).toString('hex');
-    user.hash = await hashPassword(password, user.salt);
+    // Worked out first and stored together: a sign-in checked during the
+    // await must never see a new salt with the old hash.
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hash = await hashPassword(password, salt);
+    user.salt = salt;
+    user.hash = hash;
     user.kdf = { ...KDF };
     delete user.mustChangePassword;
   }
@@ -587,7 +774,10 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
       }
       if (db.users[email]) throw new HttpError(409, 'This email cannot be used. If it is yours, sign in instead.');
       const salt = crypto.randomBytes(16).toString('hex');
-      db.users[email] = { email, salt, hash: await hashPassword(password, salt), kdf: { ...KDF }, createdAt: new Date().toISOString() };
+      const hash = await hashPassword(password, salt);
+      // Two sign-ups for one email at once: the second must not replace the first.
+      if (db.users[email]) throw new HttpError(409, 'This email cannot be used. If it is yours, sign in instead.');
+      db.users[email] = { email, salt, hash, kdf: { ...KDF }, createdAt: new Date().toISOString() };
       db.invites = db.invites.filter((i) => i.email !== email);
       const cookie = startSession(req, email);
       persist();
@@ -625,11 +815,16 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
       }
       if (user.mustChangePassword) await setPassword(user, body.newPassword);
       else if (!user.kdf) {
-        // Upgrade an older, cheaper hash now that the password is known.
-        user.hash = await hashPassword(password, user.salt);
-        user.kdf = { ...KDF };
+        // Upgrade an older, cheaper hash now that the password is known,
+        // unless the password changed meanwhile (the salt says so).
+        const salt = user.salt;
+        const hash = await hashPassword(password, salt);
+        if (user.salt === salt && !user.kdf) {
+          user.hash = hash;
+          user.kdf = { ...KDF };
+        }
       }
-      attempts.delete(`acct:${email}`);
+      clearFailures(req, email);
       const cookie = startSession(req, email);
       persist();
       return sendJson(res, 200, { user: userOut(user) }, { 'Set-Cookie': cookie });
@@ -657,6 +852,26 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
 
     if (req.method === 'GET' && pathname === '/api/version') {
       return sendJson(res, 200, { version: VERSION });
+    }
+
+    // For the installer and monitoring: no sign-in, and nothing personal.
+    if (req.method === 'GET' && pathname === '/api/health') {
+      const newest = backupFiles()[0];
+      let freeDiskBytes = null;
+      if (typeof fs.statfsSync === 'function') {
+        try {
+          const st = fs.statfsSync(dataDir);
+          freeDiskBytes = Number(st.bavail) * Number(st.bsize);
+        } catch { /* not supported here */ }
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        version: VERSION,
+        lastWriteAt,
+        lastBackupAt: newest ? new Date(newest.mtimeMs).toISOString() : null,
+        backupAgeHours: newest ? Math.round((Date.now() - newest.mtimeMs) / 36e3) / 100 : null,
+        freeDiskBytes,
+      });
     }
 
     if (req.method === 'GET' && pathname === '/api/me') {
@@ -862,6 +1077,10 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
         persist();
         return sendJson(res, 200, { email, temporaryPassword: temp });
       }
+      if (pathname === '/api/admin/unlock') {
+        unlockAccount(email);
+        return sendJson(res, 200, { email });
+      }
       if (pathname === '/api/admin/reset-2fa') {
         delete user.totp;
         delete user.totpLastStep;
@@ -884,25 +1103,30 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
       const mine = streams.get(user.email);
       let total = 0;
       for (const set of streams.values()) total += set.size;
-      if ((mine && mine.size >= 8) || total >= 1000) throw new HttpError(429, 'Too many open windows.');
-      res.sessionKey = currentToken(req);
-      res.writeHead(200, {
+      const streamHeaders = {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-store',
         Connection: 'keep-alive',
         'X-Accel-Buffering': 'no',
         ...SECURITY_HEADERS,
-      });
+      };
+      // Too many tabs: this one is asked to come back later, which the
+      // browser does by itself (an error would stop it reconnecting).
+      if ((mine && mine.size >= STREAMS_PER_USER) || total >= STREAMS_TOTAL) {
+        res.writeHead(200, streamHeaders);
+        return res.end(`retry: ${STREAM_BUSY_RETRY_MS}\n\n`);
+      }
+      res.sessionKey = currentToken(req);
+      res.streamEmail = user.email;
+      res.writeHead(200, streamHeaders);
       res.write('retry: 3000\n\n');
       if (!streams.has(user.email)) streams.set(user.email, new Set());
       streams.get(user.email).add(res);
-      req.on('close', () => {
-        const set = streams.get(user.email);
-        if (set) {
-          set.delete(res);
-          if (!set.size) streams.delete(user.email);
-        }
-      });
+      const drop = () => dropStream(user.email, res);
+      res.on('close', drop);
+      res.on('finish', drop);
+      res.on('error', drop);
+      req.on('close', drop);
       return undefined;
     }
 
@@ -1143,10 +1367,14 @@ function createApp({ dataDir, publicDir, secureCookies = false, keyFile, trustPr
           if (site !== undefined) {
             if (site !== 'same-origin' && site !== 'none') throw new HttpError(403, 'This request did not come from Envelo.');
           } else if (req.headers.origin !== undefined) {
-            let host = '';
-            try { host = new URL(req.headers.origin).host; } catch { /* not a URL */ }
-            const expected = (trustProxy && req.headers['x-forwarded-host']) || req.headers.host;
-            if (!host || host !== expected) throw new HttpError(403, 'This request did not come from Envelo.');
+            // PUBLIC_ORIGIN, when set, is the site's own address whatever Host
+            // a proxy passes on.
+            if (!ownOrigin || originOf(req.headers.origin) !== ownOrigin) {
+              let host = '';
+              try { host = new URL(req.headers.origin).host; } catch { /* not a URL */ }
+              const expected = (viaTrustedProxy(req) && req.headers['x-forwarded-host']) || req.headers.host;
+              if (!host || host !== expected) throw new HttpError(403, 'This request did not come from Envelo.');
+            }
           }
         }
         if (isHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
@@ -1182,7 +1410,8 @@ if (require.main === module) {
     publicDir: root,
     secureCookies: process.env.SECURE_COOKIES === '1',
     keyFile: process.env.KEY_FILE || undefined,
-    trustProxy: process.env.TRUST_PROXY === '1',
+    trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
+    publicOrigin: process.env.PUBLIC_ORIGIN || null,
     receiptQuotaMb: Number(process.env.RECEIPT_QUOTA_MB) > 0 ? Number(process.env.RECEIPT_QUOTA_MB) : 200,
     registration: ['open', 'invite', 'closed'].includes(process.env.REGISTRATION) ? process.env.REGISTRATION : 'invite',
   });
