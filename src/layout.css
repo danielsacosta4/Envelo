@@ -138,12 +138,30 @@
 #envelope-rows .env-name .stamp { flex: none; }
 #envelope-rows .fund-cell { display: flex; gap: 6px; align-items: center; justify-content: flex-end; flex-wrap: wrap; min-width: 0; }
 #envelope-rows .fund-cell .btn { white-space: nowrap; max-width: 100%; }
-/* A wider status column so "Assign €8,800.00" stays on one line. */
+/* Column bands: the name keeps at least 140px at every width from 900 up. */
 @media (min-width: 900px) {
-  #envelope-rows .gh, #envelope-rows .env { grid-template-columns: minmax(0, 1fr) 130px 110px 140px 176px; }
+  #envelope-rows .gh, #envelope-rows .env { grid-template-columns: minmax(120px, 1fr) 130px 110px 140px 176px; }
 }
-@media (min-width: 900px) and (max-width: 1199px) {
-  #envelope-rows .gh, #envelope-rows .env { grid-template-columns: minmax(0, 1fr) 104px 88px 112px 168px; }
+@media (min-width: 1000px) and (max-width: 1479px) {
+  #envelope-rows .gh, #envelope-rows .env { grid-template-columns: minmax(120px, 1fr) 104px 88px 112px 168px; }
+  #envelope-rows .env, #envelope-rows .gh { padding-left: 14px; padding-right: 14px; }
+  :root[data-style="classic"] #envelope-rows .tile { width: 36px; height: 36px; font-size: 19px; }
+}
+@media (min-width: 900px) and (max-width: 999px) {
+  #envelope-rows .gh, #envelope-rows .env { grid-template-columns: minmax(120px, 1fr) 92px 76px 96px 150px; gap: 6px; }
+  #envelope-rows .env { padding-left: 12px; padding-right: 12px; }
+  #envelope-rows .gh { padding-left: 12px; padding-right: 12px; }
+  #view-budget.layout { padding-left: 16px; padding-right: 16px; }
+  #envelope-rows .env-cell { gap: 8px; }
+  :root[data-style="classic"] #envelope-rows .tile { width: 30px; height: 30px; font-size: 16px; }
+}
+/* The side column (and the future inspector) needs room beside the table: below 1400px it stacks under it. */
+@media (min-width: 900px) and (max-width: 1399px) {
+  #view-budget.layout { grid-template-columns: minmax(0, 1fr); }
+  #view-budget .side { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+  #view-budget .side > * { min-width: 0; }
+  #view-budget .side-big { font-size: 44px; overflow-wrap: anywhere; }
+}
 }
 
 @media print {

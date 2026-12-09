@@ -321,6 +321,32 @@ check('phone-values-aligned', async (page, ctx) => {
   if (Math.max(...r) - Math.min(...r) > 2) throw new Error(`values at different heights: ${r.map((n) => n.toFixed(1)).join(', ')}`);
 });
 
+// Width sweep: the name column and the page must survive every desktop width (the sidebar and side column eat room).
+check('envelope-table-width-sweep', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width !== 1440) return;
+  const widths = [1199, 1201];
+  for (let w = 900; w <= 1600; w += 50) widths.push(w);
+  const bad = [];
+  for (const w of widths) {
+    await page.setViewportSize({ width: w, height: 900 });
+    await page.waitForTimeout(60);
+    const r = await page.evaluate(() => {
+      const link = [...document.querySelectorAll('#envelope-rows .env-link')].find((b) => b.textContent.length >= 70);
+      const text = link && link.closest('.env-text');
+      return {
+        text: text ? text.getBoundingClientRect().width : 0,
+        doc: document.documentElement.scrollWidth - window.innerWidth,
+        rows: [...document.querySelectorAll('#envelope-rows .env-row')].filter((r) => r.scrollWidth > r.clientWidth + 1).length,
+      };
+    });
+    if (r.text < 140) bad.push(`${w}: .env-text ${Math.round(r.text)}px`);
+    if (r.doc > 0) bad.push(`${w}: page scrolls ${r.doc}px`);
+    if (r.rows) bad.push(`${w}: ${r.rows} rows overflow`);
+  }
+  await page.setViewportSize({ width: ctx.width, height: 900 });
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
 // no-page-errors is handled per page (errors are collected as they happen).
 
 // ---- runner ----
