@@ -324,7 +324,7 @@ check('phone-values-aligned', async (page, ctx) => {
 // Width sweep: the name column and the page must survive every desktop width (the sidebar and side column eat room).
 check('envelope-table-width-sweep', async (page, ctx) => {
   if (ctx.view !== 'budget' || ctx.width !== 1440) return;
-  const widths = [1199, 1201];
+  const widths = [999, 1000, 1199, 1201, 1399, 1400, 1480, 1490, 1499, 1500];
   for (let w = 900; w <= 1600; w += 50) widths.push(w);
   const bad = [];
   for (const w of widths) {
@@ -337,14 +337,31 @@ check('envelope-table-width-sweep', async (page, ctx) => {
         text: text ? text.getBoundingClientRect().width : 0,
         doc: document.documentElement.scrollWidth - window.innerWidth,
         rows: [...document.querySelectorAll('#envelope-rows .env-row')].filter((r) => r.scrollWidth > r.clientWidth + 1).length,
+        cards: [...document.querySelectorAll('#budget-side .card')].filter((c) => c.scrollWidth > c.clientWidth + 1).length,
       };
     });
     if (r.text < 140) bad.push(`${w}: .env-text ${Math.round(r.text)}px`);
     if (r.doc > 0) bad.push(`${w}: page scrolls ${r.doc}px`);
     if (r.rows) bad.push(`${w}: ${r.rows} rows overflow`);
+    if (r.cards) bad.push(`${w}: ${r.cards} side cards overflow`);
   }
   await page.setViewportSize({ width: ctx.width, height: 900 });
   if (bad.length) throw new Error(bad.join('; '));
+});
+
+// Print: the sidebar, tabs and page header stay out of the printout; every stylesheet's braces balance.
+check('print-and-css-balance', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width !== 1440) return;
+  for (const f of fs.readdirSync(path.join(ROOT, 'src')).filter((n) => n.endsWith('.css'))) {
+    const css = fs.readFileSync(path.join(ROOT, 'src', f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const open = (css.match(/\{/g) || []).length, close = (css.match(/\}/g) || []).length;
+    if (open !== close) throw new Error(`${f}: ${open} "{" vs ${close} "}"`);
+  }
+  await page.emulateMedia({ media: 'print' });
+  try {
+    const r = await page.evaluate(() => ['#sidebar', '.bottom-nav', '#page-head'].map((s) => { const el = document.querySelector(s); return [s, el ? getComputedStyle(el).display : 'missing']; }));
+    for (const [s, d] of r) if (d !== 'none') throw new Error(`${s} is display:${d} in print`);
+  } finally { await page.emulateMedia({ media: 'screen' }); }
 });
 
 // no-page-errors is handled per page (errors are collected as they happen).

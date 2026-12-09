@@ -142,7 +142,7 @@
 @media (min-width: 900px) {
   #envelope-rows .gh, #envelope-rows .env { grid-template-columns: minmax(120px, 1fr) 130px 110px 140px 176px; }
 }
-@media (min-width: 1000px) and (max-width: 1479px) {
+@media (min-width: 1000px) and (max-width: 1499px) {
   #envelope-rows .gh, #envelope-rows .env { grid-template-columns: minmax(120px, 1fr) 104px 88px 112px 168px; }
   #envelope-rows .env, #envelope-rows .gh { padding-left: 14px; padding-right: 14px; }
   :root[data-style="classic"] #envelope-rows .tile { width: 36px; height: 36px; font-size: 19px; }
@@ -160,9 +160,8 @@
   #view-budget.layout { grid-template-columns: minmax(0, 1fr); }
   #view-budget .side { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
   #view-budget .side > * { min-width: 0; }
-  #view-budget .side-big { font-size: 44px; overflow-wrap: anywhere; }
 }
-}
+#view-budget .side-big { font-size: 44px; overflow-wrap: anywhere; }
 
 @media print {
   .app-shell:not([hidden]) { display: block; }
