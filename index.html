@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="src/studio-plans.css">
   <link rel="stylesheet" href="src/studio-reports.css">
   <link rel="stylesheet" href="src/studio-ledger.css">
+  <link rel="stylesheet" href="src/match.css">
 </head>
 <body>
   <section id="auth" class="auth" hidden>
@@ -498,6 +499,7 @@
       </div>
       <label>Amount <input type="text" name="amount" inputmode="decimal" required placeholder="0.00" class="amount-input"></label>
       <label>Payee <input type="text" name="payee" maxlength="80" list="payee-list" placeholder="Where it went or came from"></label>
+      <div id="tx-invoice" aria-live="polite"></div>
       <datalist id="payee-list"></datalist>
       <label id="tx-envelope-field">Envelope
         <select name="envelopeId" id="tx-envelope"></select>
@@ -622,8 +624,13 @@
           <option value="balance">Have a balance</option>
           <option value="byDate">Have a balance by a date</option>
           <option value="repeating">Repeating bill</option>
+          <option value="percent">% of income</option>
         </select>
       </label>
+      <label data-for="percent">Percent of income
+        <input type="text" name="percent" inputmode="decimal" placeholder="23">
+      </label>
+      <p class="hint" id="target-percent-help" data-for="percent">Each month, set aside this share of the money that came in (e.g. 23% for IVA).</p>
       <label data-for="monthly weekly refill balance byDate repeating">Amount
         <input type="text" name="amount" inputmode="decimal" placeholder="0.00">
       </label>

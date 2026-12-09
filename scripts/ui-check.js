@@ -1051,6 +1051,184 @@ check('studio-print-tokens', async (page, ctx) => {
   } finally { await page.emulateMedia({ media: 'screen' }); }
 });
 
+// ---- Targets, template, matching ----
+// These change the budget and run once (Studio, light, 1440, Budget). Saving is intercepted
+// (the server keeps the demo budget; the page is reloaded afterwards), and the company
+// server is mocked with fictional fixtures.
+const MATCH_ONCE = (ctx) => ctx.view === 'budget' && ctx.style === 'studio' && ctx.theme === 'light' && ctx.width === 1440;
+const isoDay = (offset) => { const d = new Date(); d.setDate(d.getDate() + offset); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const FICTIONAL_DOCS = () => [
+  { id: 'moloni:FT 26/284', source: 'moloni', kind: 'sale_invoice', number: 'FT 26/284', date: isoDay(-6), due_date: isoDay(9),
+    party: { name: 'Cliente Exemplo Lda', nif: '500000000', country: 'PT' }, currency: 'EUR', net: 100000,
+    vat: [{ rate: 23, base: 100000, amount: 23000 }], total: 123000, status: 'open', paid_amount: 0, paid_at: null, updated_at: `${isoDay(-6)}T09:00:00Z`, url: '' },
+  { id: 'moloni:FC 26/41', source: 'moloni', kind: 'purchase_invoice', number: 'FC 26/41', date: isoDay(-9), due_date: isoDay(5),
+    party: { name: 'Fornecedor Teste SA', nif: '500000001', country: 'PT' }, currency: 'EUR', net: 40000,
+    vat: [{ rate: 23, base: 40000, amount: 9200 }], total: 49200, status: 'open', paid_amount: 0, paid_at: null, updated_at: `${isoDay(-9)}T09:00:00Z`, url: '' },
+];
+// Mock the company server and capture budget saves. Returns { saved(): last saved budget, done() }.
+async function mockCompany(page) {
+  const docs = FICTIONAL_DOCS();
+  const puts = [];
+  await page.route('**/api/crm*', (r) => r.fulfill({ status: 200, contentType: 'application/json',
+    body: JSON.stringify({ configured: true, url: 'http://crm.example.test', lastSyncAt: new Date().toISOString(), lastError: null, documentCount: docs.length }) }));
+  await page.route('**/api/finance', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ documents: docs }) }));
+  await page.route('**/api/budget', (r) => {
+    if (r.request().method() !== 'PUT') return r.continue();
+    puts.push(r.request().postDataJSON());
+    return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ revision: 1000 + puts.length, savedAt: new Date().toISOString() }) });
+  });
+  return {
+    saved: () => puts[puts.length - 1],
+    async done() {
+      await page.unroute('**/api/crm*');
+      await page.unroute('**/api/finance');
+      await page.unroute('**/api/budget');
+      await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+      await page.reload();
+      await page.waitForSelector('[data-view="budget"]', { state: 'attached' });
+      await page.waitForTimeout(400);
+    },
+  };
+}
+const waitSaved = async (mock, test) => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < 4000) {
+    const b = mock.saved();
+    if (b && test(b)) return b;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('the budget was not saved as expected');
+};
+
+check('percent-target-dialog', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  try {
+    await selectEnv(page, 'Fun money');
+    await page.click('#inspector-detail [data-action="edit-target"]');
+    await page.waitForSelector('#target-dialog[open]', { timeout: 3000 });
+    await page.selectOption('#target-form select[name="type"]', 'percent');
+    const r = await page.evaluate(() => {
+      const f = document.getElementById('target-form');
+      const shown = (el) => !!el && !el.closest('[hidden]') && el.getClientRects().length > 0;
+      return { percent: shown(f.percent), amount: shown(f.amount), help: (document.getElementById('target-percent-help') || {}).textContent || '', helpShown: shown(document.getElementById('target-percent-help')) };
+    });
+    if (!r.percent) throw new Error('no percent input for "% of income"');
+    if (r.amount) throw new Error('the amount input is still shown for "% of income"');
+    if (!r.helpShown || !/share of the money that came in/.test(r.help)) throw new Error(`explanation missing: "${r.help}"`);
+    await page.fill('#target-form input[name="percent"]', '0');
+    await page.click('#target-form button[type="submit"]');
+    await page.waitForSelector('#target-error:not([hidden])', { timeout: 3000 });
+    await page.fill('#target-form input[name="percent"]', '23');
+    await page.click('#target-form button[type="submit"]');
+    await page.waitForFunction(() => !document.querySelector('#target-dialog[open]'), null, { timeout: 3000 });
+    const row = await page.evaluate(() => {
+      const link = [...document.querySelectorAll('#envelope-rows .env-link')].find((b) => b.textContent === 'Fun money');
+      const el = link && link.closest('.env-row');
+      return el ? el.textContent : '';
+    });
+    if (!/23\s?% of income/.test(row)) throw new Error(`the envelope row does not show the target: "${row.replace(/\s+/g, ' ').slice(0, 160)}"`);
+    const saved = await waitSaved(mock, (b) => b.envelopes.some((e) => e.name === 'Fun money' && e.target && e.target.type === 'percent'));
+    if (saved.envelopes.find((e) => e.name === 'Fun money').target.percent !== 23) throw new Error('saved percent is not 23');
+  } finally {
+    await mock.done();
+  }
+});
+
+check('business-starter', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  const runWelcome = async () => {
+    await page.evaluate(() => document.querySelector('[data-action="open-welcome"]').click());
+    await page.waitForSelector('#welcome-dialog[open]', { timeout: 3000 });
+    await page.click('#w-next'); // currency
+    await page.click('#w-next'); // account
+    await page.click('#welcome-dialog label:has(input[name="w-kind"][value="business"])');
+    const text = await page.textContent('#welcome-body');
+    if (!/21\.4\s?%/.test(text) || !/change/i.test(text)) throw new Error('the guide does not say Segurança Social starts at 21.4% and can be changed');
+    await page.click('#w-next'); // create
+    await page.waitForSelector('#welcome-dialog [data-action="close-dialog"]', { timeout: 3000 });
+    await page.click('#welcome-dialog [data-action="close-dialog"]');
+  };
+  const names = () => page.evaluate(() => [...document.querySelectorAll('#envelope-rows .env-link')].map((b) => b.textContent));
+  try {
+    const before = await names();
+    await runWelcome();
+    const first = await names();
+    const iva = first.filter((n) => /IVA a entregar/.test(n));
+    const ss = first.filter((n) => /Segurança Social/.test(n));
+    if (iva.length !== 1 || ss.length !== 1) throw new Error(`expected one IVA and one Segurança Social envelope, got ${iva.length} and ${ss.length}`);
+    if (first.length <= before.length) throw new Error('no envelopes were created');
+    await runWelcome();
+    const second = await names();
+    if (second.length !== first.length) throw new Error(`a second run created duplicates: ${first.length} -> ${second.length}`);
+    const saved = await waitSaved(mock, (b) => b.envelopes.some((e) => /IVA a entregar/.test(e.name)));
+    const tgt = (re) => (saved.envelopes.find((e) => re.test(e.name)) || {}).target || {};
+    if (tgt(/IVA a entregar/).type !== 'percent' || tgt(/IVA a entregar/).percent !== 23) throw new Error(`IVA target is ${JSON.stringify(tgt(/IVA a entregar/))}`);
+    if (tgt(/Segurança Social/).type !== 'percent' || tgt(/Segurança Social/).percent !== 21.4) throw new Error(`Segurança Social target is ${JSON.stringify(tgt(/Segurança Social/))}`);
+    const newGroups = new Set(saved.envelopes.filter((e) => /IVA a entregar|Segurança Social/.test(e.name)).map((e) => e.group));
+    if (newGroups.size < 1) throw new Error('the business envelopes have no group');
+  } finally {
+    await mock.done();
+  }
+});
+
+const INVOICE_CSV = () => `Date,Description,Amount\n${isoDay(0)},TRF CLIENTE EXEMPLO LDA,1230.00\n${isoDay(-1)},Padaria Teste,-3.50\n${isoDay(-2)},Deposito sem fatura,77.77\n`;
+
+check('csv-invoice-suggestion', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  try {
+    await page.evaluate(() => document.querySelector('[data-action="bank-import"]').click());
+    await page.waitForSelector('#csv-dialog[open] #csv-file', { state: 'attached', timeout: 3000 });
+    await page.setInputFiles('#csv-file', { name: 'extrato.csv', mimeType: 'text/csv', buffer: Buffer.from(INVOICE_CSV()) });
+    await page.waitForSelector('#csv-dialog .csv-preview', { timeout: 3000 });
+    await page.waitForSelector('#csv-dialog .inv-suggest', { timeout: 3000 });
+    const hints = await page.$$eval('#csv-dialog .inv-suggest', (els) => els.map((e) => e.textContent.replace(/\s+/g, ' ').trim()));
+    if (hints.length !== 1) throw new Error(`expected exactly one suggestion, got ${hints.length}: ${JSON.stringify(hints)}`);
+    if (!/Looks like FT 26\/284 from Cliente Exemplo Lda/.test(hints[0])) throw new Error(`suggestion text: "${hints[0]}"`);
+    await page.click('#csv-dialog .inv-suggest button');
+    const payee = await page.$eval('#csv-dialog .inv-suggest', (e) => e.closest('tr').children[1].textContent);
+    if (!/Cliente Exemplo Lda/.test(payee)) throw new Error(`payee after accepting: "${payee}"`);
+    await page.click('#csv-go');
+    await page.waitForFunction(() => !document.querySelector('#csv-dialog[open]'), null, { timeout: 3000 });
+    const saved = await waitSaved(mock, (b) => b.transactions.some((t) => t.docId));
+    const t = saved.transactions.find((x) => x.docId);
+    if (t.docId !== 'moloni:FT 26/284' || t.payee !== 'Cliente Exemplo Lda' || t.amount !== 123000) throw new Error(`linked transaction: ${JSON.stringify(t)}`);
+    if (saved.transactions.filter((x) => x.docId).length !== 1) throw new Error('more than one transaction was linked');
+  } finally {
+    await mock.done();
+  }
+});
+
+check('tx-dialog-invoice-suggestion', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  try {
+    await page.evaluate(() => document.querySelector('[data-action="new-tx"]').click());
+    await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+    await page.check('#tx-form input[name="kind"][value="income"]', { force: true });
+    await page.fill('#tx-form input[name="amount"]', '1230.00');
+    await page.fill('#tx-form input[name="date"]', isoDay(0));
+    await page.waitForSelector('#tx-invoice .inv-suggest', { timeout: 3000 });
+    const hint = await page.textContent('#tx-invoice .inv-suggest');
+    if (!/Looks like FT 26\/284 from Cliente Exemplo Lda/.test(hint.replace(/\s+/g, ' '))) throw new Error(`suggestion text: "${hint}"`);
+    await page.fill('#tx-form input[name="amount"]', '55.00');
+    await page.waitForFunction(() => !document.querySelector('#tx-invoice .inv-suggest'), null, { timeout: 3000 });
+    await page.fill('#tx-form input[name="amount"]', '1230.00');
+    await page.waitForSelector('#tx-invoice .inv-suggest button', { timeout: 3000 });
+    await page.click('#tx-invoice .inv-suggest button');
+    const payee = await page.inputValue('#tx-form input[name="payee"]');
+    if (payee !== 'Cliente Exemplo Lda') throw new Error(`payee after accepting: "${payee}"`);
+    await page.click('#tx-submit');
+    const saved = await waitSaved(mock, (b) => b.transactions.some((t) => t.docId));
+    const t = saved.transactions.find((x) => x.docId);
+    if (t.docId !== 'moloni:FT 26/284' || t.payee !== 'Cliente Exemplo Lda' || t.amount !== 123000) throw new Error(`linked transaction: ${JSON.stringify(t)}`);
+  } finally {
+    await mock.done();
+  }
+});
+
 // no-page-errors is handled per page (errors are collected as they happen).
 
 // ---- Task 8: plans ----

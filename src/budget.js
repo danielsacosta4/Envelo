@@ -618,7 +618,7 @@
   // Fields that belong to a transaction's history, not to what the edit form
   // shows: kept when it is edited. `reconciled` only while amount and date
   // stay the same.
-  const KEPT_FIELDS = ['importKey', 'adjustment', 'createdBy', 'contribution', 'recurringId', 'receiptId', 'receiptType', 'receiptName'];
+  const KEPT_FIELDS = ['importKey', 'adjustment', 'createdBy', 'contribution', 'recurringId', 'receiptId', 'receiptType', 'receiptName', 'docId'];
   function keepHistory(from, to) {
     if (!from || !to) return;
     for (const f of KEPT_FIELDS) if (from[f] !== undefined && to[f] === undefined) to[f] = from[f];
@@ -1265,6 +1265,8 @@
   // and lookups), and values of the wrong type or absurd size.
   // Returns a list of problems; empty means fine.
   const ID_RE = /^[A-Za-z0-9_.:-]{1,80}$/;
+  // Finance document ids ("moloni:FT 26/284") also allow slashes and spaces, up to 120 characters.
+  const DOC_ID_RE = /^[A-Za-z0-9_.:/ -]{1,120}$/;
   const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
   const ID_FIELDS = ['id', 'envelopeId', 'accountId', 'toAccountId', 'transferId', 'splitId', 'recurringId', 'receiptId', 'parentId'];
   const MAX_CENTS = 1e13;
@@ -1309,6 +1311,7 @@
       if (typeof t.date !== 'string' || !DATE_RE.test(t.date)) bad(`bad date in ${w}`);
       if (!cents(t.amount)) bad(`bad amount in ${w}`);
       if (!text(t.payee, 500) || !text(t.note, 2000)) bad(`text too long in ${w}`);
+      if (t.docId !== undefined && t.docId !== null && !(typeof t.docId === 'string' && DOC_ID_RE.test(t.docId))) bad(`bad docId in ${w}`);
     });
     records('recurring', (r, w) => {
       if (!cents(r.amount)) bad(`bad amount in ${w}`);

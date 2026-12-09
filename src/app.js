@@ -1,5 +1,6 @@
 (function () {
   const B = Budget;
+  const F = typeof Finance !== 'undefined' ? Finance : null; // company calculations, when loaded
 
   const $ = (sel) => document.querySelector(sel);
 
@@ -115,6 +116,8 @@
   let currentView = 'budget';
   let openAccountId = null;
   let editingTx = null;
+  let editingDocId = null; // finance document this transaction is linked to
+  let txSuggestion = null;
   let editingNoEnvelope = false; // the edited transaction is money out with no envelope
 
   // API
@@ -1792,6 +1795,7 @@
 
   async function loadBudget() {
     const res = await api('GET', '/api/budget');
+    financeCache = null;
     budget = res.budget ? B.fromJSON(res.budget, { trusted: true }) : B.create();
     revision = res.revision || 0;
     setSync('');
@@ -2371,6 +2375,7 @@
     editingTx = null;
     editingRule = null;
     editingNoEnvelope = false;
+    editingDocId = null;
     const f = $('#tx-form');
     f.reset();
     stopSplit();
@@ -2393,7 +2398,40 @@
     syncFutureHint();
     if (!$('#tx-dialog').open) { $('#tx-dialog').showModal(); Sounds.play('whoosh'); }
     setTimeout(() => f.amount.focus(), 30);
+    syncTxInvoice();
+    loadFinanceDocs().then((docs) => { if (docs) syncTxInvoice(); });
   }
+
+  // "Looks like FT 26/284 from ...": an open invoice or bill that fits what is typed.
+  function syncTxInvoice() {
+    const box = $('#tx-invoice');
+    const f = $('#tx-form');
+    txSuggestion = null;
+    let html = '';
+    if (editingDocId) {
+      const d = ((financeCache && financeCache.docs) || []).find((x) => x.id === editingDocId);
+      html = invoiceHint(d || { number: editingDocId, party: '' }, true);
+    } else if (f.kind.value !== 'transfer' && !splitOn && !editingRule) {
+      const c = B.parseMoney(f.amount.value);
+      if (!Number.isNaN(c) && c > 0 && f.date.value) {
+        txSuggestion = invoiceSuggestion({ date: f.date.value, amount: f.kind.value === 'spend' ? -c : c, payee: f.payee.value, memo: f.note.value });
+        if (txSuggestion) html = invoiceHint(txSuggestion, false);
+      }
+    }
+    box.innerHTML = html;
+  }
+  $('#tx-invoice').addEventListener('click', (ev) => {
+    const f = $('#tx-form');
+    if (ev.target.closest('.inv-use') && txSuggestion) {
+      editingDocId = txSuggestion.id;
+      if (partyName(txSuggestion)) f.payee.value = partyName(txSuggestion);
+    } else if (ev.target.closest('.inv-undo')) {
+      editingDocId = null;
+    } else return;
+    syncTxInvoice();
+  });
+  $('#tx-form').addEventListener('input', () => syncTxInvoice());
+  $('#tx-form').addEventListener('change', () => syncTxInvoice());
 
   document.querySelectorAll('input[name="kind"]').forEach((r) => r.addEventListener('change', () => { if (splitOn) stopSplit(); syncKind(); }));
   $('#tx-account').addEventListener('change', syncKind);
@@ -2629,6 +2667,8 @@
     if (main.envelopeId) f.envelopeId.value = main.envelopeId;
     if (main.toAccountId) f.toAccountId.value = main.toAccountId;
     envTouched = true;
+    editingDocId = main.docId || null;
+    syncTxInvoice();
     const withFile = legs.find((l) => l.receiptId);
     receiptKeep = withFile ? { id: withFile.receiptId, type: withFile.receiptType || null, name: withFile.receiptName || null } : null;
     showReceiptPreview(receiptKeep ? { url: `/api/receipts/${encodeURIComponent(receiptKeep.id)}`, kind: receiptKeep.type === 'pdf' ? 'pdf' : 'image', name: receiptKeep.name } : null);
@@ -2727,6 +2767,9 @@
         main = B.addSplit(budget, { ...fields, lines, receiptId });
       } else {
         main = B.addTransaction(budget, fields);
+      }
+      if (main && !lines) {
+        if (editingDocId && kind !== 'transfer') main.docId = editingDocId; else delete main.docId;
       }
       if (main) {
         const legs = lines ? B.splitLegs(budget, main.id) : [main];
@@ -3084,6 +3127,50 @@
     }
   });
 
+  // Invoice matching. Finance documents come from the company server, only
+  // when the CRM connection is set up; they are kept for the session. "Not
+  // configured" is remembered for a minute, so setting it up shows soon.
+  let financeCache = null; // { at, docs: array | null }
+  let financeLoading = null;
+  function loadFinanceDocs() {
+    if (!F) return Promise.resolve(null);
+    if (financeCache && (financeCache.docs || Date.now() - financeCache.at < 60000)) return Promise.resolve(financeCache.docs);
+    if (!financeLoading) {
+      financeLoading = (async () => {
+        let docs = null;
+        try {
+          const st = await api('GET', '/api/crm');
+          if (st && st.configured) {
+            const r = await api('GET', '/api/finance');
+            docs = Array.isArray(r.documents) ? r.documents : [];
+          }
+        } catch { docs = null; }
+        financeCache = { at: Date.now(), docs };
+        financeLoading = null;
+        return docs;
+      })();
+    }
+    return financeLoading;
+  }
+  // Transactions linked to a finance document (for later use: "paid by ...").
+  function linkedTransactions(b, docId) {
+    return b.transactions.filter((t) => t.docId === docId);
+  }
+  const partyName = (m) => (typeof m.party === 'string' ? m.party : (m.party && m.party.name) || '');
+  // The best open document for a bank row or a hand-made transaction, or null.
+  // `taken` holds documents already picked in this import.
+  function invoiceSuggestion(tx, taken = new Set()) {
+    if (!F || !financeCache || !financeCache.docs) return null;
+    const docs = financeCache.docs.filter((d) => !taken.has(d.id) && !linkedTransactions(budget, d.id).length);
+    return F.matchInvoice(tx, docs)[0] || null;
+  }
+  function invoiceHint(m, linked) {
+    const what = `${esc(m.number || 'an invoice')}${partyName(m) ? ` from ${esc(partyName(m))}` : ''}`;
+    return linked
+      ? `<div class="inv-suggest linked"><span class="inv-text">Linked to ${what}</span><button type="button" class="inv-undo">Unlink</button></div>`
+      : `<div class="inv-suggest"><span class="inv-text">Looks like ${what} \u2014 use as payee</span><button type="button" class="inv-use">Accept</button></div>`;
+  }
+
   // Bank file import
 
   const C = BankCsv;
@@ -3127,8 +3214,10 @@
     csv.rows = marked;
     // Envelope picks made by hand survive changing a column or the date format.
     if (!csv.picks) csv.picks = new Map();
+    if (!csv.docPicks) csv.docPicks = new Map();
     const pickKey = (t) => `${C.dupKey(t)}|${t.occurrence || 0}`;
     { const n = new Map(); for (const t of marked) { const k = C.dupKey(t); t.occurrence = n.get(k) || 0; n.set(k, t.occurrence + 1); } }
+    for (const t of marked) t.pickId = pickKey(t);
     for (const t of marked) if (csv.picks.has(pickKey(t))) t.envelopeId = csv.picks.get(pickKey(t));
     const fresh = marked.filter((t) => !t.duplicate);
     // Rows that mirror a transaction in another account are a transfer.
@@ -3152,6 +3241,8 @@
       t.bankPayee = t.bankPayee || t.payee;
       const r = B.applyPayeeRule(budget, t.bankPayee);
       t.payee = r.payee;
+      const linkedDoc = csv.docPicks.get(t.pickId);
+      if (linkedDoc) { if (linkedDoc.payee) t.payee = linkedDoc.payee; t.docId = linkedDoc.id; }
       if (onBudget && r.envelopeId && t.amount < 0 && t.envelopeId === undefined) t.envelopeId = r.envelopeId;
       // Payee memory for every row, not only the ones shown.
       if (onBudget && t.envelopeId === undefined) {
@@ -3185,7 +3276,7 @@
       <div class="table-wrap" style="max-height:46vh;overflow:auto"><table class="csv-preview">
         <thead><tr><th>Date</th><th>Payee</th><th class="num">Amount</th>${onBudget ? '<th>Envelope</th>' : ''}</tr></thead>
         <tbody>${shown.map((t, i) => `<tr class="${t.duplicate ? 'dup' : ''}" title="${t.duplicate ? 'Already in Envelo' : ''}">
-          <td>${esc(t.date)}</td><td>${esc(t.payee)}</td><td class="num">${esc(money(t.amount))}</td>
+          <td>${esc(t.date)}</td><td>${esc(t.payee)}${t.duplicate ? '' : `<div class="inv-slot" data-inv="${i}"></div>`}</td><td class="num">${esc(money(t.amount))}</td>
           ${onBudget ? `<td>${t.duplicate ? '' : `<select data-csv-env="${i}">${envOpts(t)}</select>`}</td>` : ''}</tr>`).join('')}</tbody>
       </table></div>
       <div id="csv-summary" class="csv-summary"></div>
@@ -3213,8 +3304,38 @@
     if (csv.fixStart === undefined) csv.fixStart = true;
     csv.endBalance = C.endBalance(transactions);
     renderCsvSummary();
+    fillInvoiceSlots();
     $('#csv-back').addEventListener('click', () => { csv.layout = null; renderCsv(); });
     $('#csv-go').addEventListener('click', importCsvRows);
+  }
+
+  // Suggestions under the payee of rows that look like an open invoice or bill.
+  function fillInvoiceSlots() {
+    const slots = document.querySelectorAll('#csv-body .inv-slot');
+    if (!slots.length || !csv) return;
+    if (!financeCache || !financeCache.docs) {
+      loadFinanceDocs().then((docs) => { if (docs && csv && csv.layout && $('#csv-dialog').open) fillInvoiceSlots(); });
+      return;
+    }
+    const taken = new Set([...csv.docPicks.values()].map((p) => p.id));
+    slots.forEach((slot) => {
+      const row = csv.rows[Number(slot.dataset.inv)];
+      if (!row || row.duplicate) return;
+      const key = row.pickId;
+      const picked = csv.docPicks.get(key);
+      if (picked) {
+        slot.innerHTML = invoiceHint(picked, true);
+        slot.querySelector('button').addEventListener('click', () => { csv.docPicks.delete(key); renderCsv(); });
+        return;
+      }
+      const m = invoiceSuggestion({ date: row.date, amount: row.amount, payee: row.bankPayee || row.payee, memo: row.note }, taken);
+      if (!m) return;
+      slot.innerHTML = invoiceHint(m, false);
+      slot.querySelector('button').addEventListener('click', () => {
+        csv.docPicks.set(key, { id: m.id, number: m.number, party: m.party, payee: partyName(m) });
+        renderCsv();
+      });
+    });
   }
 
   async function readCsvFile(file) {
@@ -3227,6 +3348,7 @@
       const acct = budget.accounts.find((a) => a.id === csv.accountId);
       csv.text = text;
       csv.picks = new Map();
+      csv.docPicks = new Map();
       csv.fixStart = undefined;
       csv.layout = C.analyze(text, acct && acct.csvLayout);
       renderCsv();
@@ -3509,7 +3631,7 @@
         if (onBudget && !envelopeId && !other && t.amount < 0) envelopeId = toCategorise();
         const tx = {
           id: newId(), date: t.date, payee: t.payee, note: t.note, amount: t.amount,
-          envelopeId, accountId: acct.id, importKey: `bank:${C.dupKey({ ...t, payee: t.bankPayee || t.payee })}`,
+          envelopeId, accountId: acct.id, ...(t.docId ? { docId: t.docId } : {}), importKey: `bank:${C.dupKey({ ...t, payee: t.bankPayee || t.payee })}`,
         };
         budget.transactions.push(tx);
         if (other) {
@@ -3534,9 +3656,25 @@
     { group: 'Fun', blurb: 'Subscriptions, gifts, hobbies', envelopes: ['🎬 Subscriptions', '🎁 Gifts', '🎨 Hobbies'] },
     { group: 'Savings', blurb: 'Emergencies, holidays, repairs', envelopes: ['🆘 Emergency fund', '✈️ Holidays', '🔧 Repairs'] },
   ];
+  // The business starter: groups and envelopes from Finance.businessStarter, none
+  // twice (names compared without emoji), with a share of income preset for the taxes.
+  const plainName = (n) => String(n).replace(/[^\p{L}\p{N} ]/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const STARTER_PERCENTS = [['iva a entregar', 23], ['seguranca social', 21.4]];
+  function addBusinessStarter(groups) {
+    const key = (n) => plainName(n).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    for (const g of F.businessStarter) {
+      if (!groups.has(g.group)) continue;
+      for (const name of g.envelopes) {
+        if (budget.envelopes.some((e) => key(e.name) === key(name))) continue;
+        const env = B.addEnvelope(budget, { name, group: g.group });
+        const pre = STARTER_PERCENTS.find(([n]) => key(name) === n);
+        if (pre) B.setTarget(budget, env.id, { type: 'percent', percent: pre[1] });
+      }
+    }
+  }
   let welcome = null;
   function openWelcome() {
-    welcome = { step: 0, currency: budget.currency || 'EUR', account: '', balance: '', templates: new Set(['Bills', 'Everyday', 'Savings']) };
+    welcome = { step: 0, currency: budget.currency || 'EUR', account: '', balance: '', templates: new Set(['Bills', 'Everyday', 'Savings']), kind: 'personal', biz: new Set(F ? F.businessStarter.map((g) => g.group) : []) };
     renderWelcome();
     if (!$('#welcome-dialog').open) $('#welcome-dialog').showModal();
   }
@@ -3560,11 +3698,26 @@
     } else if (w.step === 2) {
       body.innerHTML = `${dots}<h2>Pick some envelopes</h2>
         <p>Start with a few ready-made groups. Rename, delete or add envelopes any time.</p>
-        <div class="templates">${TEMPLATES.map((t) => `<div class="template"><label class="check"><input type="checkbox" data-tpl="${esc(t.group)}" ${w.templates.has(t.group) ? 'checked' : ''}><span>${esc(t.group)}</span></label>
+        ${F ? `<div class="segmented" role="radiogroup" aria-label="Starter">
+          <label><input type="radio" name="w-kind" value="personal" ${w.kind === 'personal' ? 'checked' : ''}><span>Personal</span></label>
+          <label><input type="radio" name="w-kind" value="business" ${w.kind === 'business' ? 'checked' : ''}><span>Business (Portugal)</span></label></div>` : ''}
+        <div class="templates" id="w-personal" ${w.kind === 'business' ? 'hidden' : ''}>${TEMPLATES.map((t) => `<div class="template"><label class="check"><input type="checkbox" data-tpl="${esc(t.group)}" ${w.templates.has(t.group) ? 'checked' : ''}><span>${esc(t.group)}</span></label>
           <p>${esc(t.envelopes.join(', '))}</p></div>`).join('')}</div>
+        ${F ? `<div id="w-business" ${w.kind === 'business' ? '' : 'hidden'}>
+          <div class="templates">${F.businessStarter.map((t) => `<div class="template"><label class="check"><input type="checkbox" data-biz="${esc(t.group)}" ${w.biz.has(t.group) ? 'checked' : ''}><span>${esc(t.group)}</span></label>
+            <p>${esc(t.envelopes.join(', '))}</p></div>`).join('')}</div>
+          <p class="hint">"IVA a entregar" starts at 23% of income and "Seguran\u00e7a Social" at 21.4%. Those are usual starting points, not advice: you can change both in each envelope's target.</p></div>` : ''}
         <div class="row"><button type="button" class="btn primary" id="w-next">Create my budget</button><button type="button" class="btn" id="w-back">Back</button></div>`;
       document.querySelectorAll('[data-tpl]').forEach((c) => c.addEventListener('change', () => {
         if (c.checked) w.templates.add(c.dataset.tpl); else w.templates.delete(c.dataset.tpl);
+      }));
+      document.querySelectorAll('[data-biz]').forEach((c) => c.addEventListener('change', () => {
+        if (c.checked) w.biz.add(c.dataset.biz); else w.biz.delete(c.dataset.biz);
+      }));
+      document.querySelectorAll('input[name="w-kind"]').forEach((r) => r.addEventListener('change', () => {
+        w.kind = r.value;
+        $('#w-personal').hidden = w.kind === 'business';
+        $('#w-business').hidden = w.kind !== 'business';
       }));
     } else {
       body.innerHTML = `${dots}<h2>You're set 🎉</h2>
@@ -3597,7 +3750,8 @@
           if (w.account || w.balance) {
             B.addAccount(budget, { name: w.account || 'Current account', balance: w.balance ? B.parseMoney(w.balance) : 0, date: todayISO() });
           }
-          for (const t of TEMPLATES) {
+          if (w.kind === 'business' && F) addBusinessStarter(w.biz);
+          else for (const t of TEMPLATES) {
             if (!w.templates.has(t.group)) continue;
             for (const name of t.envelopes) {
               if (!budget.envelopes.some((e) => e.name === name)) B.addEnvelope(budget, { name, group: t.group });
@@ -4182,6 +4336,7 @@
 
   function describeTarget(e) {
     const t = e.target;
+    if (t.type === 'percent') return B.targetText(t, { money, monthAmount: e.monthAmount });
     const amt = money(t.amount);
     switch (t.type) {
       case 'monthly': return `${amt} every month${t.until ? ` until ${fmtMonth(t.until)}` : ''}`;
@@ -4299,7 +4454,8 @@
     $('#move-to-field').hidden = !used;
     f.querySelector('.danger-zone').open = false;
     f.type.value = t ? t.type : '';
-    f.amount.value = t ? B.toInput(t.amount) : '';
+    f.amount.value = t && t.type !== 'percent' ? B.toInput(t.amount) : '';
+    f.percent.value = t && t.type === 'percent' ? String(t.percent) : '';
     f.until.value = t && t.until ? t.until : '';
     f.date.value = t && t.date ? t.date : '';
     f.every.value = t && t.every ? t.every : 12;
@@ -4322,7 +4478,9 @@
     const f = ev.target;
     const type = f.type.value;
     let target = null;
-    if (type) {
+    if (type === 'percent') {
+      target = { type, percent: Number(String(f.percent.value).trim().replace(',', '.')) };
+    } else if (type) {
       const amount = B.parseMoney(f.amount.value);
       target = { type, amount: Number.isNaN(amount) ? 0 : amount };
       if (type === 'monthly' && f.until.value) target.until = f.until.value;

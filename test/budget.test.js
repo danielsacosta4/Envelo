@@ -1100,3 +1100,27 @@ test('validateBudget rejects string percents and values below 0.01', () => {
     assert.ok(B.validateBudget(copy).length, JSON.stringify(p));
   }
 });
+
+test('docId links a transaction to a finance document and is validated', () => {
+  const b = B.create();
+  const chk = B.addAccount(b, { name: 'Checking' });
+  const t = B.addTransaction(b, { kind: 'income', date: '2026-03-01', amount: 123000, payee: 'Cliente Exemplo Lda', accountId: chk.id });
+  assert.deepEqual(B.validateBudget(b), []);
+  // Document ids look like "moloni:FT 26/284": colons, slashes and spaces are fine.
+  for (const ok of ['moloni:FT 26/284', 'shopify:payout-77', 'a'.repeat(120)]) {
+    t.docId = ok;
+    assert.deepEqual(B.validateBudget(b), [], ok);
+  }
+  // Too long, wrong type, or characters that do not belong in an id.
+  for (const bad of ['a'.repeat(121), '', 42, {}, ['x'], '<img src=x>', 'a"b', 'line\nbreak']) {
+    t.docId = bad;
+    assert.ok(B.validateBudget(b).some((p) => /docId/.test(p)), JSON.stringify(bad));
+  }
+  delete t.docId;
+  assert.deepEqual(B.validateBudget(JSON.parse(JSON.stringify(b))), []);
+  // The link survives editing the transaction.
+  t.docId = 'moloni:FT 26/284';
+  const e = B.updateTransaction(b, t.id, { kind: 'income', date: '2026-03-02', amount: 123000, payee: 'Cliente Exemplo Lda', accountId: chk.id });
+  assert.equal(e.docId, 'moloni:FT 26/284');
+  assert.deepEqual(B.validateBudget(JSON.parse(JSON.stringify(b))), []);
+});

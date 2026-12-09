@@ -1,0 +1,6 @@
+/* Invoice suggestions (bank import preview and transaction dialog). */
+.inv-suggest { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 4px 0 0; padding: 6px 10px; border-radius: 8px; font-size: 12.5px; line-height: 1.35; background: color-mix(in srgb, currentColor 7%, transparent); }
+.inv-suggest .inv-text { flex: 1 1 14em; min-width: 0; overflow-wrap: anywhere; }
+.inv-suggest button { font: inherit; font-weight: 600; padding: 3px 10px; border-radius: 999px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
+.inv-suggest.linked { opacity: .85; }
+#tx-invoice:empty { display: none; }
