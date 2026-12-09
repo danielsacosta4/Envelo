@@ -1,7 +1,7 @@
 'use strict';
 // Fictional finance documents for developing against the CRM feed contract.
-// Every name and NIF below is made up (NIFs start at 500000000, a range that
-// is not issued to real taxpayers). Amounts are integer cents.
+// Every name and NIF below is made up. The NIFs (5000xxxxx) fail the Portuguese
+// check digit, so none can be a valid NIF. Amounts are integer cents.
 
 function parseDay(s) {
   const [y, m, d] = s.split('-').map(Number);
