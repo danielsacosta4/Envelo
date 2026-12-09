@@ -281,6 +281,7 @@ button.chip { cursor: pointer; }
 .stamp.done { color: var(--fund-full); }
 .stamp.shared { color: var(--ink); }
 .stamp.off { color: var(--muted); }
+.stamp.under { color: var(--ink); }
 .fund { white-space: nowrap; }
 .fund-cell .btn.sm { box-shadow: calc(var(--shadow-x) * 0.75) calc(var(--shadow-y) * 0.75) 0 var(--yellow); background: #161616; color: #fff; border-color: #161616; }
 :root[data-density="compact"] { --row-pad: 6px; --row-font: 15px; }

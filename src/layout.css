@@ -130,6 +130,14 @@
   #kpis .amount, #kpis .kpi.rta .amount { font-size: 22px; }
 }
 
+/* Envelope table (both styles): a long name truncates instead of pushing the numbers out. */
+#envelope-rows .env-cell, #envelope-rows .env-text { min-width: 0; }
+#envelope-rows .env-text { flex: 1 1 auto; }
+#envelope-rows .env-name { flex-wrap: nowrap; min-width: 0; }
+#envelope-rows .env-name .env-link { display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+#envelope-rows .env-name .stamp { flex: none; }
+#envelope-rows .fund-cell { display: flex; gap: 6px; align-items: center; justify-content: flex-end; flex-wrap: wrap; min-width: 0; }
+
 @media print {
   .app-shell:not([hidden]) { display: block; }
   #sidebar, .bottom-nav, #page-head, #kpis { display: none !important; }

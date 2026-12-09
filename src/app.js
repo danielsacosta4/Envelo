@@ -576,10 +576,10 @@
   // money, red (and clickable, to cover it) when overspent, grey at zero.
   function chip(e) {
     if (e.available < 0) {
-      return `<button type="button" class="chip neg" data-action="cover" data-id="${esc(e.id)}" title="Cover this overspending">${esc(money(e.available))}</button>`;
+      return `<button type="button" class="chip avail neg" data-action="cover" data-id="${esc(e.id)}" title="Cover this overspending">${esc(money(e.available))}</button>`;
     }
-    const cls = e.available === 0 ? 'zero' : e.underfunded ? 'low' : 'ok';
-    return `<span class="chip ${cls}">${esc(money(e.available))}</span>`;
+    const cls = e.available === 0 ? 'zero' : `pos ${e.underfunded ? 'low' : 'ok'}`;
+    return `<span class="chip avail ${cls}">${esc(money(e.available))}</span>`;
   }
 
   // Sub-envelopes sit right under their parent. Returns rows in display order,
@@ -610,8 +610,8 @@
     const fund = isHiddenRow
       ? `<button type="button" class="btn sm" data-action="unhide-envelope" data-id="${esc(e.id)}">Unhide</button>`
       : e.underfunded
-        ? `<button type="button" class="btn sm fund" data-action="fund" data-id="${esc(e.id)}" data-amount="${e.needed}">Assign ${esc(money(e.needed))}</button>`
-        : e.target ? '<span class="stamp done">Funded ✓</span>' : '';
+        ? `<span class="stamp pill under">Underfunded</span> <button type="button" class="btn sm fund" data-action="fund" data-id="${esc(e.id)}" data-amount="${e.needed}">Assign ${esc(money(e.needed))}</button>`
+        : e.target ? '<span class="stamp pill funded done">Funded ✓</span>' : '';
     const { text } = splitEmoji(e.name);
     const kids = e.kids || [];
     const family = kids.length
@@ -621,9 +621,9 @@
     const inboxNote = e.inbox && e.activity < 0
       ? `<div class="goal short">${esc(money(-e.activity))} spent without an envelope, already taken from Ready to Assign. <button type="button" class="link" data-action="categorise" data-id="${esc(e.id)}">Give them envelopes →</button></div>`
       : '';
-    return `<div class="env${e.isSub ? ' sub' : ''}${kids.length ? ' parent' : ''}" data-env-row="${esc(e.id)}">
+    return `<div class="env env-row${e.isSub ? ' sub' : ''}${kids.length ? ' parent' : ''}" data-env-row="${esc(e.id)}" data-id="${esc(e.id)}">
       <div class="env-cell">${tile(e.name)}<div class="env-text">
-        <div class="env-name"><button type="button" class="env-link" data-action="edit-target" data-id="${esc(e.id)}" title="Edit envelope and target">${esc(text)}</button>${e.overspent ? '<span class="stamp over">Overspent</span>' : ''}${shared ? '<span class="stamp shared" title="Shared with someone">Shared</span>' : ''}</div>
+        <div class="env-name"><button type="button" class="env-link" data-action="select-envelope" data-id="${esc(e.id)}" title="${esc(text)}">${esc(text)}</button>${e.overspent ? '<span class="stamp pill over">Overspent</span>' : ''}${shared ? '<span class="stamp pill shared" title="Shared with someone">Shared</span>' : ''}</div>
         ${goal}${family}${inboxNote}</div></div>
       <div class="c" data-label="Assigned"><input type="text" inputmode="decimal" class="amt ${state}" aria-label="Assigned to ${esc(e.name)}" value="${B.toInput(e.assigned)}" data-env="${esc(e.id)}"></div>
       <div class="c spent" data-label="Spent">${esc(money(e.activity))}</div>
@@ -733,6 +733,19 @@
     return names[budget.currency] || 'coin';
   }
 
+  // Tab from an assigned amount commits it (a change event) before focus moves,
+  // and the redraw replaces the next input; remember where Tab was heading.
+  let tabTarget = null;
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Tab' || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+    const t = ev.target;
+    if (!t || !t.matches || !t.matches('#envelope-rows input[data-env]')) return;
+    const all = [...document.querySelectorAll('#envelope-rows input[data-env]')].filter((i) => i.offsetParent);
+    const next = all[all.indexOf(t) + (ev.shiftKey ? -1 : 1)];
+    tabTarget = next ? next.dataset.env : null;
+    setTimeout(() => { tabTarget = null; }, 0);
+  });
+
   function renderBudget(view) {
     if (B.ensureGroupColors(budget)) scheduleSave();
     const collapsed = readCollapsed();
@@ -758,7 +771,7 @@
     // Redrawing replaces the inputs: keep the cursor in the amount it was in
     // (tabbing from one amount to the next redraws in between).
     const act = document.activeElement;
-    const focusEnv = act && act.matches && act.matches('#envelope-rows input[data-env]') ? act.dataset.env : null;
+    const focusEnv = tabTarget || (act && act.matches && act.matches('#envelope-rows input[data-env]') ? act.dataset.env : null);
     $('#envelope-rows').innerHTML = parts.join('');
     if (focusEnv) {
       const again = $('#envelope-rows').querySelector(`input[data-env="${CSS.escape(focusEnv)}"]`);
@@ -1714,6 +1727,7 @@
         break;
       }
       case 'move-money': openMove({}); break;
+      case 'select-envelope': // the inspector (Task 7) takes this over; until then it opens the editor
       case 'edit-target': openTarget(btn.dataset.id); break;
       case 'edit-tx': editTransaction(btn.dataset.id); break;
       case 'new-tx': openTx(); break;

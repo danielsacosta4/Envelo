@@ -208,6 +208,94 @@ check('rta-negative-red', async (page, ctx) => {
   await page.waitForFunction(() => !document.querySelector('#kpis .kpi.rta.neg'), null, { timeout: 3000 });
 });
 
+// Envelope table (Task 6).
+check('overspent-red-and-coverable', async (page, ctx) => {
+  if (ctx.view !== 'budget') return;
+  const r = await page.evaluate((fn) => {
+    const ratio = new Function(`return (${fn})()`)();
+    const probe = document.createElement('i'); probe.style.color = 'var(--bad)'; document.body.appendChild(probe);
+    const bad = getComputedStyle(probe).color; probe.remove();
+    const el = document.querySelector('#envelope-rows .env-row .avail.neg');
+    if (!el) return { missing: true };
+    const s = getComputedStyle(el);
+    let bgc = s.backgroundColor; let n = el;
+    while (/rgba\(.*, 0\)$/.test(bgc) && n.parentElement) { n = n.parentElement; bgc = getComputedStyle(n).backgroundColor; }
+    return { bad, color: s.color, bg: s.backgroundColor, action: el.dataset.action, contrast: ratio(s.color, bgc) };
+  }, contrastFn.toString());
+  if (r.missing) throw new Error('no .env-row .avail.neg in the demo budget');
+  if (r.color !== r.bad && r.bg !== r.bad) throw new Error(`.avail.neg colour ${r.color} / background ${r.bg}, expected red ${r.bad}`);
+  if (r.action !== 'cover') throw new Error(`.avail.neg data-action is ${r.action}`);
+  if (ctx.style === 'studio' && r.contrast < 4.5) throw new Error(`.avail.neg contrast ${r.contrast.toFixed(2)} < 4.5`);
+  await page.locator('#envelope-rows .env-row .avail.neg').first().click();
+  await page.waitForSelector('#move-dialog[open]', { timeout: 3000 });
+  const title = await page.locator('#move-title').textContent();
+  if (!/Cover overspending/.test(title)) throw new Error(`dialog title: ${title}`);
+  await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+});
+
+// Classic's poster pills (white on green) predate this check; Task 9 restyles Classic.
+check('envelope-pills-contrast', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.style !== 'studio') return;
+  const res = await page.evaluate((fn) => {
+    const ratio = new Function(`return (${fn})()`)();
+    const out = [];
+    for (const el of document.querySelectorAll('#envelope-rows .env-row .avail:not(.neg), #envelope-rows .env-row .pill')) {
+      const row = el.closest('.env-row');
+      const s = getComputedStyle(el);
+      let bg = s.backgroundColor; let n = el;
+      while (/rgba\(.*, 0\)$/.test(bg) && n.parentElement) { n = n.parentElement; bg = getComputedStyle(n).backgroundColor; }
+      out.push([el.className, ratio(s.color, bg)]);
+    }
+    return out;
+  }, contrastFn.toString());
+  if (!res.length) throw new Error('no .avail / .pill elements');
+  for (const [c, r] of res) if (r < 4.5) throw new Error(`${c} contrast ${r.toFixed(2)} < 4.5`);
+});
+
+check('long-names', async (page, ctx) => {
+  if (ctx.view !== 'budget') return;
+  const r = await page.evaluate(() => {
+    const link = [...document.querySelectorAll('#envelope-rows .env-row button.env-link[data-action="select-envelope"]')].find((b) => b.textContent.length >= 70);
+    if (!link) return { missing: true };
+    const row = link.closest('.env-row');
+    const out = { rowOver: row.scrollWidth - row.clientWidth, docOver: document.documentElement.scrollWidth - window.innerWidth, truncated: getComputedStyle(link).textOverflow };
+    const box = row.getBoundingClientRect();
+    out.numsInside = [...row.querySelectorAll('input[data-env], .avail')].map((el) => el.getBoundingClientRect()).every((b) => b.right <= box.right + 1 && b.left >= box.left - 1);
+    return out;
+  });
+  if (r.missing) throw new Error('the 80-character envelope has no select-envelope button');
+  if (r.docOver > 0) throw new Error(`page scrolls sideways by ${r.docOver}px`);
+  if (r.rowOver > 1) throw new Error(`row overflows by ${r.rowOver}px`);
+  if (!r.numsInside) throw new Error('assigned/available spill outside the row');
+  if (r.truncated !== 'ellipsis') throw new Error(`name does not truncate (text-overflow ${r.truncated})`);
+});
+
+check('tab-through-assigned', async (page, ctx) => {
+  if (ctx.view !== 'budget') return;
+  const ids = await page.evaluate(() => [...document.querySelectorAll('#envelope-rows input[data-env]')].map((i) => i.dataset.env));
+  if (ids.length < 2) throw new Error('need two assigned inputs');
+  const first = page.locator('#envelope-rows input[data-env]').first();
+  const old = await first.inputValue();
+  await first.focus();
+  await page.keyboard.type('12');
+  await page.keyboard.press('Tab');
+  await page.waitForFunction((id) => document.activeElement && document.activeElement.dataset && document.activeElement.dataset.env === id, ids[1], { timeout: 3000 });
+  const r = await page.evaluate(() => { const a = document.activeElement; return { selected: a.selectionStart === 0 && a.selectionEnd === a.value.length && a.value.length > 0 }; });
+  if (!r.selected) throw new Error('the next assigned input text is not selected');
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press('Control+z');
+  await page.waitForFunction((v) => document.querySelector('#envelope-rows input[data-env]').value === v, old, { timeout: 3000 });
+});
+
+check('row-actions-kept', async (page, ctx) => {
+  if (ctx.view !== 'budget') return;
+  const r = await page.evaluate(() => {
+    const q = (s) => document.querySelectorAll(`#envelope-rows ${s}`).length;
+    return { dot: q('.gh .color-dot'), act: q('.gh .g-act [data-action="new-envelope"]'), hide: q('.gh .g-act [data-action="hide-group"]'), toggle: q('.gh [data-action="toggle-group"]'), fund: q('.env-row [data-action="fund"]'), sel: q('.env-row button.env-link[data-action="select-envelope"]') };
+  });
+  for (const [k, v] of Object.entries(r)) if (!v) throw new Error(`missing ${k} in the envelope table`);
+});
+
 // no-page-errors is handled per page (errors are collected as they happen).
 
 // ---- runner ----

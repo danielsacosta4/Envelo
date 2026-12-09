@@ -55,7 +55,7 @@ function demoBudget({ month = '2026-10' } = {}) {
     spend(m, 11, 'Time Out Market', 3850, eating);
     spend(m, 20, 'Cervejaria Ramiro', 5400 + i * 700, eating);
     spend(m, 13, 'Cinema NOS', 1800, fun);
-    spend(m, 25, 'FNAC', last ? 11500 : 2600, fun); // overspent in the last month
+    spend(m, 25, 'FNAC', last ? 21500 : 2600, fun); // overspent in the last month
     spend(m, 18, 'Florista Rosa', 2400, gifts);
     B.addTransaction(b, { kind: 'transfer', date: day(m, 26), payee: 'Car loan payment', amount: 28500, envelopeId: carPay.id, accountId: checking.id, toAccountId: car.id });
     B.addTransaction(b, { kind: 'transfer', date: day(m, 27), amount: 30000, accountId: checking.id, toAccountId: savings.id, envelopeId: holiday.id });

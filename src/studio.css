@@ -12,3 +12,89 @@
   --font-num: var(--font-ui);
   --display-style: normal; --display-weight: 600; --display-track: -.01em;
 }
+
+/* Studio envelope table: one card per group, hairline rows, pills for state. Scoped to #envelope-rows so other pages keep their own rules. */
+:root[data-style="studio"] #envelope-rows.groups { gap: 16px; }
+:root[data-style="studio"] #envelope-rows .group {
+  background: var(--card); border: var(--bw) solid var(--rule); border-radius: var(--radius-lg); box-shadow: none; overflow: hidden;
+}
+:root[data-style="studio"] #envelope-rows .hidden-group { border-style: dashed; }
+:root[data-style="studio"] #envelope-rows .gh {
+  background: var(--card-2); color: var(--ink); padding: 10px 16px; border-bottom: var(--bw-thin) solid var(--rule);
+}
+:root[data-style="studio"] #envelope-rows .group.is-collapsed .gh { border-bottom: none; }
+:root[data-style="studio"] #envelope-rows .group-toggle { font: 600 14px/1.2 var(--font-ui); letter-spacing: 0; text-transform: none; gap: 8px; }
+:root[data-style="studio"] #envelope-rows .group-toggle:hover { text-decoration: none; }
+:root[data-style="studio"] #envelope-rows .group-toggle:focus-visible, :root[data-style="studio"] #envelope-rows .color-dot:focus-visible,
+:root[data-style="studio"] #envelope-rows .env-link:focus-visible, :root[data-style="studio"] #envelope-rows .avail:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+:root[data-style="studio"] #envelope-rows .color-dot {
+  width: 12px; height: 12px; border: none; border-radius: 3px; background: var(--gh, var(--muted)); box-shadow: none; position: relative;
+}
+:root[data-style="studio"] #envelope-rows .color-dot::after { content: ""; position: absolute; inset: -8px; } /* a 28px hit area for a 12px square */
+:root[data-style="studio"] #envelope-rows .gh .tot { font: 600 13px/1 var(--font-num); letter-spacing: 0; font-variant-numeric: tabular-nums; }
+:root[data-style="studio"] #envelope-rows .gh .tot.neg { color: var(--bad); }
+:root[data-style="studio"] #envelope-rows .gh .g-act { display: flex; justify-content: flex-end; gap: 2px; }
+:root[data-style="studio"] #envelope-rows .gh .g-act .icon-text { color: var(--muted); opacity: 0; text-transform: none; letter-spacing: 0; font: 600 12px/1 var(--font-ui); padding: 6px 8px; border-radius: var(--radius); }
+:root[data-style="studio"] #envelope-rows .gh:hover .g-act .icon-text,
+:root[data-style="studio"] #envelope-rows .gh:focus-within .g-act .icon-text { opacity: 1; }
+:root[data-style="studio"] #envelope-rows .gh .g-act .icon-text:hover { color: var(--ink); background: var(--card); text-decoration: none; }
+@media (hover: none) { :root[data-style="studio"] #envelope-rows .gh .g-act .icon-text { opacity: 1; } }
+
+:root[data-style="studio"] #envelope-rows .env-row { padding: var(--row-pad) 16px; border-bottom: var(--bw-thin) solid var(--rule); }
+:root[data-style="studio"] #envelope-rows .env-row:last-child { border-bottom: none; }
+:root[data-style="studio"] #envelope-rows .env-row.got-money { animation: none; }
+:root[data-style="studio"] #envelope-rows .env-cell { gap: 10px; }
+:root[data-style="studio"] #envelope-rows .tile,
+:root[data-style="studio"] #envelope-rows .env.sub .tile {
+  width: 18px; height: 18px; font-size: 16px; border: none; background: none; box-shadow: none; transform: none; border-radius: var(--radius);
+}
+:root[data-style="studio"] #envelope-rows .tile.letter { background: var(--card-2); color: var(--muted); font: 600 11px/1 var(--font-ui); border-radius: 4px; }
+:root[data-style="studio"] #envelope-rows .env-name { font: 500 14.5px/1.3 var(--font-ui); gap: 6px; }
+:root[data-style="studio"] #envelope-rows .env-link:hover { text-decoration: underline; text-decoration-thickness: 1px; }
+:root[data-style="studio"] #envelope-rows .goal { font: 400 12px/1.35 var(--font-ui); color: var(--muted); margin-top: 1px; }
+:root[data-style="studio"] #envelope-rows .goal.short { color: var(--ink); }
+:root[data-style="studio"] #envelope-rows .tbar { height: 4px; max-width: 220px; margin-top: 6px; border: none; border-radius: 999px; background: var(--rule); overflow: hidden; }
+:root[data-style="studio"] #envelope-rows .tbar > i { border-radius: 999px; }
+:root[data-style="studio"] #envelope-rows .family { font: 500 12px/1.35 var(--font-ui); }
+
+:root[data-style="studio"] #envelope-rows input.amt {
+  width: 104px; font: 500 14.5px/1.2 var(--font-num); letter-spacing: 0; font-variant-numeric: tabular-nums; color: var(--ink);
+  border: var(--bw) solid transparent; border-radius: var(--radius); padding: 6px 8px;
+}
+:root[data-style="studio"] #envelope-rows input.amt:hover { border-color: var(--rule); background: var(--card); }
+:root[data-style="studio"] #envelope-rows input.amt:focus { border-color: var(--coral); background: var(--card); color: var(--ink); box-shadow: 0 0 0 2px var(--coral); outline: none; }
+:root[data-style="studio"] #envelope-rows .spent { font: 400 14px/1.2 var(--font-num); font-variant-numeric: tabular-nums; color: var(--muted); }
+
+/* State pills: card fill, semantic text and dot (red overspent, green funded, amber underfunded, grey zero). */
+:root[data-style="studio"] #envelope-rows .pill,
+:root[data-style="studio"] #envelope-rows .avail {
+  display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border: var(--bw) solid var(--rule); border-radius: 999px;
+  background: var(--card); color: var(--ink); font: 600 11.5px/1.5 var(--font-ui); letter-spacing: 0; text-transform: none; transform: none; box-shadow: none; white-space: nowrap;
+}
+:root[data-style="studio"] #envelope-rows .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+:root[data-style="studio"] #envelope-rows .pill.over { color: var(--bad); }
+:root[data-style="studio"] #envelope-rows .pill.funded { color: var(--good); }
+:root[data-style="studio"] #envelope-rows .pill.under::before { background: var(--amber); }
+:root[data-style="studio"] #envelope-rows .pill.shared { color: var(--muted); }
+:root[data-style="studio"] #envelope-rows .avail { padding: 3px 10px; font: 600 14px/1.3 var(--font-num); font-variant-numeric: tabular-nums; }
+:root[data-style="studio"] #envelope-rows .avail.pos { color: var(--good); }
+:root[data-style="studio"] #envelope-rows .avail.pos.low { color: var(--ink); border-color: var(--amber); }
+:root[data-style="studio"] #envelope-rows .avail.zero { background: transparent; border-color: transparent; color: var(--muted); }
+:root[data-style="studio"] #envelope-rows .avail.neg { background: var(--card); color: var(--bad); border-color: var(--bad); cursor: pointer; }
+:root[data-style="studio"] #envelope-rows .avail.neg:hover { background: var(--card-2); transform: none; }
+:root[data-style="studio"] #envelope-rows .fund-cell .btn.sm { box-shadow: none; background: var(--ink); color: var(--card); border-color: var(--ink); border-radius: var(--radius); }
+:root[data-style="studio"] #envelope-rows .mover .icon-text { border-radius: var(--radius); border-color: var(--rule); }
+
+/* Below 900px: name on the first line, Assigned / Spent / Available on the second; the status pills drop out (the Available pill carries the state). */
+@media (max-width: 899px) {
+  :root[data-style="studio"] #envelope-rows .gh { grid-template-columns: minmax(0, 1fr) auto auto; padding: 10px 14px; }
+  :root[data-style="studio"] #envelope-rows .gh .tot:not(.tot-avail) { display: none; }
+  :root[data-style="studio"] #envelope-rows .env-row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; padding: 12px 14px; align-items: end; }
+  :root[data-style="studio"] #envelope-rows .env-row > .env-cell, :root[data-style="studio"] #envelope-rows .env-row > .fund-cell { grid-column: 1 / -1; }
+  :root[data-style="studio"] #envelope-rows .env-row > .c { text-align: left; }
+  :root[data-style="studio"] #envelope-rows .env-row > .c[data-label]::before { content: attr(data-label); display: block; font: 600 11px/1.7 var(--font-ui); color: var(--muted); }
+  :root[data-style="studio"] #envelope-rows .fund-cell { justify-content: flex-start; }
+  :root[data-style="studio"] #envelope-rows .fund-cell .pill { display: none; }
+  :root[data-style="studio"] #envelope-rows .fund-cell:not(:has(.btn, .mover)) { display: none; }
+  :root[data-style="studio"] #envelope-rows input.amt { width: 100%; text-align: left; font-size: 16px; }
+}
