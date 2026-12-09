@@ -1141,7 +1141,7 @@
         : t.transferId ? `Transfer · ${accountName(t.toAccountId)}`
         : B.countsAsIncome(budget, t) ? 'Ready to Assign' : '—';
       return `<tr>
-        <td class="nowrap">${esc(t.date)}</td>
+        <td class="nowrap tx-date">${ledgerDate(t.date)}</td>
         <td><button type="button" class="env-link" data-action="edit-tx" data-id="${esc(t.id)}">${esc(t.payee || (t.amount > 0 ? 'Income' : 'Spending'))}</button>${t.splitId ? '<span class="split-mark">split</span>' : ''}${receiptBtn(t)}
           ${t.note ? `<div class="goal">${esc(t.note)}</div>` : ''}</td>
         <td>${esc(where)}</td>
@@ -1469,7 +1469,7 @@
     $('#search-count').textContent = `${found.length} transaction${found.length === 1 ? '' : 's'} · total ${money(total)}`;
     const shown = found.slice(0, 400);
     $('#search-rows').innerHTML = shown.length ? shown.map((t) => `<tr>
-      <td class="nowrap">${esc(t.date)}</td>
+      <td class="nowrap tx-date">${ledgerDate(t.date)}</td>
       <td><button type="button" class="env-link" data-action="edit-tx" data-id="${esc(t.id)}">${esc(t.payee || (t.amount > 0 ? 'Income' : 'Spending'))}</button>${t.splitId ? '<span class="split-mark">split</span>' : ''}${receiptBtn(t)}
         ${t.note ? `<div class="goal">${esc(t.note)}</div>` : ''}</td>
       <td>${esc(t.envelopeId ? names[t.envelopeId] || 'Deleted envelope' : t.transferId ? 'Transfer' : '—')}</td>
@@ -3359,7 +3359,7 @@
       <td class="num">${p.count}</td>
       <td class="num ${p.total > 0 ? 'in' : ''}">${esc(money(p.total))}</td>
       <td>${esc(envName(p.envelopeId))}</td>
-      <td class="tx-meta">${esc(p.last)}</td>
+      <td class="tx-meta tx-date">${ledgerDate(p.last)}</td>
       <td class="num actions"><button type="button" class="btn sm" data-action="rename-payee" data-payee="${esc(p.name)}">Rename</button>
         <button type="button" class="btn sm" ${p.rule ? `data-action="edit-payee-rule" data-id="${p.rule}"` : `data-action="new-payee-rule" data-payee="${esc(p.name)}"`}>${p.rule ? 'Rule' : '+ Rule'}</button></td>
     </tr>`).join('') : '<tr><td colspan="7" class="empty">No payees match.</td></tr>';
@@ -4163,6 +4163,12 @@
 
   const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   // "Tue 20 Oct" (with the year when it is not this year).
+  // A register date: the ISO text for Classic, a readable one for Studio (CSS picks which shows).
+  function ledgerDate(d) {
+    const [y, mo, day] = String(d).split('-').map(Number);
+    const nice = y ? new Date(y, mo - 1, day).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : d;
+    return `<time datetime="${esc(d)}" title="${esc(d)}"><span class="d-iso">${esc(d)}</span><span class="d-nice">${esc(nice)}</span></time>`;
+  }
   function fmtDay(d) {
     const [y, mo, day] = d.split('-').map(Number);
     const opts = { weekday: 'short', day: 'numeric', month: 'short' };

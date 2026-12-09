@@ -1,0 +1,222 @@
+/* Envelo Studio skin: the ledger pages. Accounts, a single account (register + reconcile), Transactions/Search,
+   Payees, Shared and the bank-file import dialog. Every rule is scoped to Studio and to those views/dialogs, so
+   the other pages and Classic are untouched. Colours and radii are tokens (--card, --rule, --ink, --muted, --bad, --good). */
+
+/* Register dates: Classic shows the ISO text, Studio the readable one (both are in the markup, see ledgerDate()). */
+.d-nice { display: none; }
+:root[data-style="studio"] .d-iso { display: none; }
+:root[data-style="studio"] .d-nice { display: inline; }
+
+/* Page title and panels */
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .toolbar { margin-bottom: 16px; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .page-h { font: 600 22px/1.2 var(--font-ui); letter-spacing: -.01em; text-transform: none; color: var(--ink); }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .card { border: var(--bw) solid var(--rule); border-radius: var(--radius-lg); box-shadow: none; padding: 20px; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .card h2:not(.page-h):not(.account-title) { font: 600 13px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--ink); margin: 0 0 10px; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .card-head { align-items: baseline; margin-bottom: 8px; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .card-head .page-h { margin-bottom: 0; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .hint, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .optional { color: var(--muted); font: 400 13px/1.45 var(--font-ui); }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .sub-h { font: 600 12px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted); margin: 18px 0 6px; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .empty { color: var(--muted); font: 400 14px/1.4 var(--font-ui); }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .link { font: 500 13px/1.2 var(--font-ui); text-decoration: none; color: var(--ink); }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .link:hover { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .link.back { color: var(--muted); }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .link.back:hover { color: var(--ink); }
+
+/* Buttons, fields: flat, 1px rules */
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .btn, :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .btn {
+  border: var(--bw) solid var(--rule); border-radius: var(--radius); box-shadow: none; background: var(--card); color: var(--ink);
+  font: 500 13px/1.1 var(--font-ui); padding: 8px 12px; transition: background .12s, border-color .12s;
+}
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .btn.sm { padding: 6px 10px; font-size: 12.5px; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .btn:hover, :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .btn:hover { background: var(--card-2); border-color: var(--muted); }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .btn:active, :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .btn:active { transform: none; box-shadow: none; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .btn.primary, :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .btn.primary { background: var(--ink); border-color: var(--ink); color: var(--card); font-weight: 600; box-shadow: none; filter: none; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .btn.primary:hover, :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .btn.primary:hover { background: var(--ink); filter: none; opacity: .88; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .btn.danger, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .btn.danger-outline { color: var(--bad); }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .btn.danger:hover, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .btn.danger-outline:hover { border-color: var(--bad); }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .btn[disabled], :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .btn[disabled] { opacity: .45; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .btn:focus-visible, :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .btn:focus-visible, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .env-link:focus-visible, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .link:focus-visible, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .icon:focus-visible, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .icon-text:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) input:not([type="checkbox"]):not([type="radio"]), :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) select, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) textarea, :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) select, :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) textarea {
+  border: var(--bw) solid var(--rule); border-radius: var(--radius); background: var(--card); color: var(--ink); box-shadow: none;
+  font: 400 14px/1.3 var(--font-ui); padding: 8px 10px;
+}
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) input:focus, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) select:focus, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) textarea:focus, :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) input:focus, :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) select:focus, :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) textarea:focus { border-color: var(--coral); box-shadow: 0 0 0 1px var(--coral); outline: none; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) input::placeholder, :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) input::placeholder { color: var(--muted); opacity: 1; font-weight: 400; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .stack label, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .shared-grid label, :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .stack label, :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .csv-map label {
+  font: 500 12px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted);
+}
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) label.check, :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) label.check { font: 400 13.5px/1.4 var(--font-ui) !important; color: var(--ink) !important; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .inline-label { font: 500 12px/1.2 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted); }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .inline-label select, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .inline-label input { padding: 6px 8px; border-width: var(--bw); }
+
+/* Labels and stamps become quiet pills */
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .stamp {
+  transform: none; letter-spacing: 0; text-transform: none; font: 500 11.5px/1 var(--font-ui); padding: 3px 8px; border-width: var(--bw);
+  border-color: var(--rule); border-radius: 999px; background: var(--card-2); color: var(--muted);
+}
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .stamp.shared { color: var(--ink); }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .split-mark { font: 500 11px/1 var(--font-ui); letter-spacing: 0; text-transform: none; border: var(--bw) solid var(--rule); border-radius: 999px; padding: 2px 7px; margin-left: 8px; color: var(--muted); }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .env-name { font: 600 14.5px/1.3 var(--font-ui); gap: 6px 8px; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .env-link { font: inherit; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .env-link:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .goal { font: 400 12.5px/1.35 var(--font-ui); color: var(--muted); margin-top: 2px; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .icon, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .icon-text { color: var(--muted); border-radius: var(--radius); }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .icon { font-size: 18px; padding: 4px 8px; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .icon:hover, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .icon-text:hover { color: var(--ink); background: var(--card-2); text-decoration: none; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .icon-text { font: 500 12px/1 var(--font-ui); letter-spacing: 0; text-transform: none; padding: 6px 8px; }
+
+/* Accounts list */
+:root[data-style="studio"] #view-accounts .accounts-list { margin-top: 4px; }
+:root[data-style="studio"] #view-accounts .account-row { padding: 16px 0; border-bottom: var(--bw-thin) solid var(--rule); gap: 8px 20px; }
+:root[data-style="studio"] #view-accounts .account-row:last-child { border-bottom: none; }
+:root[data-style="studio"] #view-accounts .account-row .env-name { font-size: 15px; }
+:root[data-style="studio"] #view-accounts .account-row .env-name > .env-link { min-width: 0; overflow-wrap: anywhere; }
+:root[data-style="studio"] #view-accounts .account-row .goal { margin-top: 3px; }
+:root[data-style="studio"] #view-accounts .acct-bal, :root[data-style="studio"] #view-account .acct-bal {
+  font: 600 20px/1.1 var(--font-ui); letter-spacing: -.01em; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap;
+}
+:root[data-style="studio"] #view-accounts .acct-actions { gap: 6px; }
+:root[data-style="studio"] #view-accounts .accounts-help { margin-top: 12px; padding-top: 14px; border-top: var(--bw-thin) solid var(--rule); }
+:root[data-style="studio"] #view-accounts .side .card .btn { align-self: flex-start; }
+
+/* A single account */
+:root[data-style="studio"] #view-account .account-head { gap: 12px; margin-bottom: 14px; }
+:root[data-style="studio"] #view-account .account-title {
+  font: 600 26px/1.2 var(--font-ui); letter-spacing: -.015em; color: var(--ink); gap: 8px 12px; min-width: 0; overflow-wrap: anywhere;
+}
+:root[data-style="studio"] #view-account .account-summary { gap: 14px 36px; align-items: flex-end; padding-bottom: 16px; border-bottom: var(--bw-thin) solid var(--rule); }
+:root[data-style="studio"] #view-account .account-summary .label { font: 500 12px/1 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted); margin-bottom: 6px; }
+:root[data-style="studio"] #view-account .account-summary .acct-bal { font-size: 32px; font-weight: 600; text-align: left; }
+:root[data-style="studio"] #view-account .account-summary .hint { font-size: 14px; color: var(--ink); }
+:root[data-style="studio"] #view-account .account-summary .row { margin-left: auto; gap: 8px; }
+:root[data-style="studio"] #view-account .register-filters, :root[data-style="studio"] #view-search .search-filters { border-top: none; padding: 14px 0; gap: 10px 18px; }
+:root[data-style="studio"] #view-account .register-filters input[type="search"] { width: 260px; }
+
+/* Ledger tables: 1px row rules, right-aligned tabular amounts, no zebra */
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) table { font-variant-numeric: tabular-nums; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) thead th {
+  font: 500 11.5px/1.2 var(--font-ui); letter-spacing: .04em; text-transform: uppercase; color: var(--muted);
+  padding: 9px 12px; border-bottom: var(--bw) solid var(--rule); background: transparent; white-space: nowrap;
+}
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) tbody td { padding: 11px 12px; border-bottom: var(--bw) solid var(--rule); font: 400 14px/1.35 var(--font-ui); vertical-align: middle; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) tbody tr:last-child td { border-bottom: none; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) thead th:first-child, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) tbody td:first-child { padding-left: 8px; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) thead th:last-child, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) tbody td:last-child { padding-right: 8px; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) table.register td.num, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .payee-table td.num, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .shared-table td.num, :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .csv-preview td.num {
+  font: 500 14px/1.35 var(--font-ui); letter-spacing: 0; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap;
+}
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) table.register td.in, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .payee-table td.num.in { color: var(--good); }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) table.register td.neg { color: var(--bad); }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) td.tx-date, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) td.tx-date .tx-meta { color: var(--muted); white-space: nowrap; font-size: 13px; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) td .env-link { font-weight: 500; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) td .goal { margin-top: 2px; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) td.empty { text-align: center; padding: 28px 12px; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) tbody tr { transition: background .1s; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) table.register tbody tr:hover td, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .payee-table tbody tr:hover td { background: var(--card-2); }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) tbody tr:focus-within td { background: var(--card-2); }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) table.register td .icon, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .payee-table td .icon { opacity: .55; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) table.register tr:hover td .icon, :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) table.register td .icon:focus-visible { opacity: 1; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) td.num .icon { margin-left: 2px; vertical-align: middle; }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) table.register th:nth-child(5), :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) table.register td:nth-child(5) { color: var(--muted); }
+:root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) table.register td:nth-child(5).neg { color: var(--bad); }
+:root[data-style="studio"] #view-search table.register th:nth-child(5), :root[data-style="studio"] #view-search table.register td:nth-child(5) { color: inherit; }
+:root[data-style="studio"] #view-search table.register td:nth-child(5).in { color: var(--good); }
+:root[data-style="studio"] :is(#view-account, #view-search) table.register td:nth-child(2) { overflow-wrap: anywhere; }
+:root[data-style="studio"] #view-payees .payee-table td:nth-child(2) { min-width: 150px; overflow-wrap: break-word; }
+:root[data-style="studio"] #view-payees .payee-table td:nth-child(5) { min-width: 130px; }
+@media (min-width: 900px) and (max-width: 1239px) { :root[data-style="studio"] #view-payees .payee-table :is(th, td):nth-child(6) { display: none; } }
+
+/* Search */
+:root[data-style="studio"] #view-search .search-card { padding: 16px 20px 8px; }
+:root[data-style="studio"] #view-search .search-bar input { font: 400 16px/1.3 var(--font-ui); padding: 11px 14px; border-radius: var(--radius); }
+:root[data-style="studio"] #view-search .search-filters input[type="date"] { width: 150px; }
+:root[data-style="studio"] #view-search .search-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 14px; align-items: end; }
+:root[data-style="studio"] #view-search .search-filters .inline-label { flex-direction: column; align-items: stretch; gap: 5px; min-width: 0; }
+:root[data-style="studio"] #view-search .search-filters .inline-label select, :root[data-style="studio"] #view-search .search-filters .inline-label input[type="date"] { width: 100%; min-width: 0; text-overflow: ellipsis; }
+:root[data-style="studio"] #view-search .search-filters .hint { grid-column: 1 / -1; }
+
+/* Payees */
+:root[data-style="studio"] #view-payees .payee-bar { margin-bottom: 8px; }
+:root[data-style="studio"] #view-payees .payee-bar input { max-width: 340px; }
+:root[data-style="studio"] #view-payees .merge-bar { background: var(--card-2); color: var(--ink); border: var(--bw) solid var(--rule); border-radius: var(--radius); font: 500 13px/1.3 var(--font-ui); }
+:root[data-style="studio"] #view-payees .payee-table .sel { width: 32px; }
+:root[data-style="studio"] #view-payees #rules-list li { border-bottom: var(--bw-thin) solid var(--rule); padding: 10px 0; }
+:root[data-style="studio"] #view-payees #rules-list li:last-child { border-bottom: none; }
+:root[data-style="studio"] #view-payees .card > p.hint { margin: 0 0 10px; }
+:root[data-style="studio"] #view-payees .card > .btn { margin-top: 10px; }
+:root[data-style="studio"] #view-payees .payee-table td.actions { display: table-cell; text-align: right; white-space: nowrap; }
+:root[data-style="studio"] #view-payees .payee-table td.actions .btn + .btn { margin-left: 6px; }
+:root[data-style="studio"] #view-payees .payee-meta { font-size: 12.5px; }
+
+/* Shared */
+:root[data-style="studio"] #view-shared .shared-list { gap: 16px; }
+:root[data-style="studio"] #view-shared .chip { font: 500 12.5px/1 var(--font-ui); letter-spacing: 0; padding: 4px 10px; border: var(--bw) solid var(--rule); border-radius: 999px; transform: none; box-shadow: none; background: var(--card); color: var(--ink); }
+:root[data-style="studio"] #view-shared .chip.ok { color: var(--good); }
+:root[data-style="studio"] #view-shared .chip.neg { color: var(--bad); border-color: var(--bad); }
+:root[data-style="studio"] #view-shared .chip.zero { color: var(--muted); border-color: transparent; }
+:root[data-style="studio"] #view-shared .shared-form { background: var(--card-2); border: var(--bw) solid var(--rule); border-radius: var(--radius); box-shadow: none; padding: 14px 16px; }
+:root[data-style="studio"] #view-shared .segmented { border: var(--bw) solid var(--rule); border-radius: var(--radius); overflow: hidden; background: var(--card); }
+:root[data-style="studio"] #view-shared .segmented span { font: 500 13px/1 var(--font-ui); letter-spacing: 0; text-transform: none; padding: 9px 4px; }
+:root[data-style="studio"] #view-shared .segmented input:checked + span { background: var(--ink); color: var(--card); }
+:root[data-style="studio"] #view-shared .tx-list li { border-bottom: var(--bw-thin) solid var(--rule); }
+:root[data-style="studio"] #view-shared .tx-list li:last-child { border-bottom: none; }
+:root[data-style="studio"] #view-shared .tx-list li { grid-template-columns: minmax(0, 1fr) auto auto; }
+:root[data-style="studio"] #view-shared .tx-list li .tx-amt { grid-column: 2; grid-row: 1 / 3; }
+:root[data-style="studio"] #view-shared .tx-list li .tx-del { grid-column: 3; grid-row: 1 / 3; }
+@media (min-width: 900px) { :root[data-style="studio"] #view-shared .shared-table td.env-cell { display: table-cell; } }
+:root[data-style="studio"] #view-shared .tx-amt { font: 500 14px/1.2 var(--font-ui); font-variant-numeric: tabular-nums; }
+:root[data-style="studio"] #view-shared .tx-amt.in { color: var(--good); }
+:root[data-style="studio"] #view-shared .tx-meta, :root[data-style="studio"] #view-accounts .tx-meta { color: var(--muted); font-size: 12.5px; }
+
+/* Coming up list on the Accounts page */
+:root[data-style="studio"] #view-accounts .tx-list li { border-bottom: var(--bw-thin) solid var(--rule); }
+:root[data-style="studio"] #view-accounts .tx-list li:last-child { border-bottom: none; }
+:root[data-style="studio"] #view-accounts .tx-amt { font: 500 14px/1.2 var(--font-ui); font-variant-numeric: tabular-nums; }
+:root[data-style="studio"] #view-accounts .tx-amt.in { color: var(--good); }
+:root[data-style="studio"] #view-accounts .tx-main .env-link { font-weight: 500; }
+
+/* Dialogs: bank file import, reconcile */
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) { border: var(--bw) solid var(--rule); border-radius: var(--radius-lg); box-shadow: 0 12px 40px rgba(0, 0, 0, .18); background: var(--card); color: var(--ink); padding: 22px; }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) h2 { font: 600 20px/1.25 var(--font-ui); letter-spacing: -.01em; text-transform: none; color: var(--ink); margin: 0 0 6px; }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .hint { color: var(--muted); font: 400 13px/1.45 var(--font-ui); }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .csv-steps span { font: 500 12px/1 var(--font-ui); letter-spacing: 0; text-transform: none; padding: 6px 10px; border: var(--bw) solid var(--rule); border-radius: 999px; color: var(--muted); }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .csv-steps span.on { background: var(--ink); border-color: var(--ink); color: var(--card); }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .csv-map { gap: 10px 14px; }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .csv-summary { background: var(--card-2); border: var(--bw) solid var(--rule); border-radius: var(--radius); box-shadow: none; }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .csv-summary .sub-h { font: 600 12px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted); }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .csv-effects { font: 400 13.5px/1.45 var(--font-ui); }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .csv-effects b { font-weight: 600; }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .csv-warn { border-left: 3px solid var(--bad); background: var(--card); border-radius: 0 var(--radius) var(--radius) 0; }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .csv-ok { color: var(--good); font-weight: 600; }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .file-btn { font: 500 13px/1.1 var(--font-ui) !important; border: var(--bw) solid var(--rule); border-radius: var(--radius); box-shadow: none; background: var(--card); }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .file-btn:hover { background: var(--card-2); }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .table-wrap { border: var(--bw) solid var(--rule); border-radius: var(--radius); }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .csv-preview th { font: 500 11.5px/1.2 var(--font-ui); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); padding: 9px 12px; border-bottom: var(--bw) solid var(--rule); background: var(--card); position: sticky; top: 0; z-index: 1; }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .csv-preview td { font: 400 13px/1.35 var(--font-ui); padding: 8px 12px; border-bottom: var(--bw) solid var(--rule); }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .csv-preview tbody tr:last-child td { border-bottom: none; }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .csv-preview td:nth-child(2) { white-space: normal; min-width: 140px; overflow-wrap: anywhere; }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .csv-preview select { padding: 5px 8px; min-width: 150px; max-width: 220px; font-size: 13px; }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .csv-preview tr.dup td { opacity: 1; color: var(--muted); }
+:root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .auth-message { font: 500 13px/1.4 var(--font-ui); }
+
+@media (max-width: 899px) {
+  :root[data-style="studio"] #view-search .search-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  :root[data-style="studio"] #view-search .search-filters .inline-label { width: auto; }
+  :root[data-style="studio"] #view-search table.search-results td:nth-child(1) { grid-column: 1; grid-row: 1; }
+  :root[data-style="studio"] #view-search table.search-results td:nth-child(2) { grid-column: 1; grid-row: 2; }
+  :root[data-style="studio"] #view-search table.search-results td:nth-child(3) { grid-column: 1; grid-row: 3; color: var(--muted); font-size: 12.5px; }
+  :root[data-style="studio"] #view-search table.search-results td:nth-child(4) { grid-column: 1; grid-row: 4; color: var(--muted); font-size: 12.5px; }
+  :root[data-style="studio"] #view-search table.search-results td:nth-child(5) { grid-column: 2; grid-row: 1 / 3; }
+  :root[data-style="studio"] #view-payees .payee-bar .hint { white-space: nowrap; }
+  :root[data-style="studio"] #view-payees .payee-table td.actions { text-align: left; }
+  :root[data-style="studio"] :is(#view-accounts, #view-account, #view-search, #view-payees, #view-shared) .card { padding: 16px; }
+  :root[data-style="studio"] #view-account .account-title { font-size: 22px; }
+  :root[data-style="studio"] #view-account .account-summary .row { margin-left: 0; }
+  :root[data-style="studio"] #view-search .search-card { padding: 14px 16px 6px; }
+  :root[data-style="studio"] #view-account table.register tr, :root[data-style="studio"] #view-search table.register tr, :root[data-style="studio"] #view-payees .payee-table tr { border-bottom: var(--bw) solid var(--rule); padding: 11px 0; }
+  :root[data-style="studio"] #view-account table.register td, :root[data-style="studio"] #view-search table.register td, :root[data-style="studio"] #view-payees .payee-table td { border-bottom: none; padding: 0; background: none; }
+  :root[data-style="studio"] #view-account table.register tbody tr:last-child, :root[data-style="studio"] #view-search table.register tbody tr:last-child, :root[data-style="studio"] #view-payees .payee-table tbody tr:last-child { border-bottom: none; }
+  :root[data-style="studio"] #view-account table.register td.num, :root[data-style="studio"] #view-search table.register td.num { font-size: 15px; font-weight: 600; }
+  :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) { padding: 18px 16px; }
+  :root[data-style="studio"] :is(#csv-dialog, #reconcile-dialog) .csv-map { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

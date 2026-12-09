@@ -766,6 +766,123 @@ check('reports-no-overflow', async (page, ctx) => {
   if (bad.length) throw new Error(bad.slice(0, 4).join('; '));
 });
 
+// ---- Task 8: ledger ----
+// The ledger area is Accounts, a single account (register + reconcile), Transactions/Search, Payees,
+// Shared and the bank-CSV import dialog. The runner visits accounts, search and payees; from accounts we
+// also step into one account and the CSV preview, then step back out.
+const LEDGER_VIEWS = ['accounts', 'search', 'payees', 'shared'];
+const CSV_SAMPLE = 'Date,Description,Amount\n2026-01-03,Pingo Doce,-23.40\n2026-01-04,Salary,1500.00\n2026-01-05,A very long payee name that keeps going and going for the overflow check,-9.99\n';
+async function ledgerSurfaces(page, ctx, fn) {
+  const out = [];
+  if (!LEDGER_VIEWS.includes(ctx.view)) return out;
+  out.push(...(await fn(`#view-${ctx.view}`, ctx.view)));
+  if (ctx.view !== 'accounts') return out;
+  // The single account page: open the account with the 80-character name if there is one, else the first.
+  const id = await page.evaluate(() => {
+    const links = [...document.querySelectorAll('#accounts-list [data-action="open-account"]')];
+    const long = links.find((l) => l.textContent.trim().length >= 70) || links[0];
+    return long ? long.dataset.id : null;
+  });
+  if (id) {
+    await page.evaluate((i) => document.querySelector(`#accounts-list [data-action="open-account"][data-id="${i}"]`).click(), id);
+    await page.waitForFunction(() => !document.getElementById('view-account').hidden, null, { timeout: 3000 });
+    await page.waitForTimeout(150);
+    out.push(...(await fn('#view-account', 'account')));
+    await page.evaluate(() => document.querySelector('[data-action="back-to-accounts"]').click());
+    await page.waitForFunction(() => !document.getElementById('view-accounts').hidden, null, { timeout: 3000 });
+  }
+  // The bank-file dialog, on its preview step.
+  await page.evaluate(() => document.querySelector('#view-accounts [data-action="bank-import"]').click());
+  await page.waitForSelector('#csv-dialog[open] #csv-file', { state: 'attached', timeout: 3000 });
+  await page.setInputFiles('#csv-file', { name: 'bank.csv', mimeType: 'text/csv', buffer: Buffer.from(CSV_SAMPLE) });
+  await page.waitForSelector('#csv-dialog .csv-preview', { timeout: 3000 });
+  await page.waitForTimeout(150);
+  out.push(...(await fn('#csv-dialog', 'csv-dialog')));
+  await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+  return out;
+}
+
+check('ledger-no-offset-shadows', async (page, ctx) => {
+  if (ctx.style !== 'studio') return;
+  const bad = await ledgerSurfaces(page, ctx, (sel, name) => page.evaluate(([s, n]) => {
+    const root = document.querySelector(s);
+    const out = [];
+    for (const el of [root, ...root.querySelectorAll('*')]) {
+      for (const pseudo of [null, '::before', '::after']) {
+        const sh = getComputedStyle(el, pseudo).boxShadow;
+        if (!sh || sh === 'none') continue;
+        // Computed form: "rgb(...) 4px 4px 0px 0px". Flag any layer with an x offset and no blur.
+        for (const part of sh.split(/,(?![^(]*\))/)) {
+          const nums = (part.replace(/rgba?\([^)]*\)/g, '').match(/-?[\d.]+px/g) || []).map(parseFloat);
+          const [x = 0, , blur = 0] = nums;
+          if (x !== 0 && blur === 0) out.push(`${n}: ${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}.${String(el.className).split(' ')[0]}${pseudo || ''} ${part.trim()}`);
+        }
+      }
+    }
+    return out;
+  }, [sel, name]));
+  if (bad.length) throw new Error(bad.slice(0, 6).join('; '));
+});
+
+check('ledger-dark-contrast', async (page, ctx) => {
+  if (ctx.style !== 'studio' || ctx.theme !== 'dark') return;
+  const bad = await ledgerSurfaces(page, ctx, (sel, name) => page.evaluate(([s, n]) => {
+    const parse = (c) => { const m = c.match(/rgba?\(([^)]+)\)/); if (!m) return null; const p = m[1].split(/[ ,/]+/).filter(Boolean).map(parseFloat); return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }; };
+    const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
+    const bgOf = (el) => {
+      for (let e = el; e; e = e.parentElement) { const c = parse(getComputedStyle(e).backgroundColor); if (c && c.a > 0.95) return c; }
+      return parse(getComputedStyle(document.body).backgroundColor) || { r: 18, g: 19, b: 20, a: 1 };
+    };
+    const root = document.querySelector(s);
+    const out = []; const seen = new Set();
+    const test = (el, label) => {
+      if (seen.has(el)) return; seen.add(el);
+      const cs = getComputedStyle(el);
+      if (cs.visibility === 'hidden' || !el.getClientRects().length || parseFloat(cs.opacity) < 0.5) return;
+      const fg = parse(cs.color); const bg = bgOf(el);
+      const L1 = lum(fg), L2 = lum(bg); const ratio = (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05);
+      const px = parseFloat(cs.fontSize); const need = px >= 18 || (px >= 14 && parseInt(cs.fontWeight, 10) >= 700) ? 3 : 4.5;
+      if (ratio < need) out.push(`${n}: ${label} "${(el.textContent || el.value || '').trim().slice(0, 24)}" ${ratio.toFixed(2)} < ${need}`);
+    };
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+      if (!t.nodeValue.trim()) continue;
+      const el = t.parentElement;
+      if (!el || el.closest('option, script, style') || el.closest('[hidden]')) continue;
+      if (el.closest('.dup')) continue; // rows already in Envelo are deliberately dimmed
+      test(el, el.tagName.toLowerCase() + '.' + String(el.className).split(' ')[0]);
+    }
+    for (const el of root.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=hidden]):not([type=file]), select, textarea')) {
+      if (el.closest('[hidden]') || (el.value === '' && el.tagName === 'INPUT')) continue;
+      test(el, 'field');
+    }
+    return out;
+  }, [sel, name]));
+  if (bad.length) throw new Error(bad.slice(0, 6).join('; '));
+});
+
+check('ledger-no-overflow', async (page, ctx) => {
+  const bad = await ledgerSurfaces(page, ctx, (sel, name) => page.evaluate(([s, n]) => {
+    const out = [];
+    const iw = window.innerWidth;
+    if (document.documentElement.scrollWidth > iw) out.push(`${n}: page scrolls ${document.documentElement.scrollWidth - iw}px`);
+    const root = document.querySelector(s);
+    if (root.tagName === 'DIALOG') { const r = root.getBoundingClientRect(); if (r.left < -1 || r.right > iw + 1) out.push(`${n}: dialog spans ${Math.round(r.left)}..${Math.round(r.right)}`); }
+    const clipped = (el) => { for (let e = el.parentElement; e && e !== root.parentElement; e = e.parentElement) { if (getComputedStyle(e).overflowX !== 'visible') return true; } return false; };
+    for (const el of root.querySelectorAll('*')) {
+      if (!el.getClientRects().length || el.closest('[hidden]')) continue;
+      const cs = getComputedStyle(el);
+      if (![...el.childNodes].some((c) => c.nodeType === 3 && c.nodeValue.trim())) continue;
+      const r = el.getBoundingClientRect();
+      const tag = `${el.tagName.toLowerCase()}.${String(el.className).split(' ')[0]}`;
+      if (r.right > iw + 1 && !clipped(el)) out.push(`${n}: ${tag} reaches ${Math.round(r.right)} > ${iw}`);
+      else if (cs.display !== 'inline' && cs.overflowX === 'visible' && el.scrollWidth > el.clientWidth + 1) out.push(`${n}: ${tag} text overflows by ${el.scrollWidth - el.clientWidth}px`);
+    }
+    return out;
+  }, [sel, name]));
+  if (bad.length) throw new Error(bad.slice(0, 6).join('; '));
+});
+
 // no-page-errors is handled per page (errors are collected as they happen).
 
 // ---- Task 8: plans ----
