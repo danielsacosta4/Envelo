@@ -12,6 +12,7 @@
 //   envelo unlock <email>            clear the sign-in limits on an account
 //   envelo backup [folder]           a .tar.gz of the data, receipts and key
 //   envelo restore <file>            put such a backup back (stops the service)
+//   envelo health                    version, last save, newest backup, free disk
 //
 // The account commands talk to the running server on this machine, proving
 // themselves with the token the server writes to DATA_DIR/admin.token.
@@ -43,6 +44,9 @@ function usage() {
                                    to a .tar.gz (default folder: /root)
   envelo restore <file>            replace the data with such a backup
                                    (stops Envelo, keeps the current data aside)
+  envelo health                    show the version, last save, newest backup
+                                   and free disk space; exits with an error if
+                                   Envelo is not answering or a warning shows
 `);
 }
 
@@ -77,6 +81,45 @@ async function call(command, body = {}) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Failed (${res.status}).`);
   return data;
+}
+
+// ---- health ------------------------------------------------------------
+
+const BACKUP_WARN_HOURS = 36;
+const DISK_WARN_BYTES = 1024 ** 3;
+
+const gb = (bytes) => `${Math.round((bytes / 1024 ** 3) * 10) / 10} GB`;
+const hours = (h) => `${Math.round(h * 10) / 10} ${h === 1 ? 'hour' : 'hours'}`;
+
+// GET /api/health on the local server (no sign-in needed). Prints a summary
+// and returns false if a warning was printed.
+async function health() {
+  let res;
+  try {
+    res = await fetch(`http://127.0.0.1:${PORT}/api/health`);
+  } catch {
+    throw new Error(`Envelo is not answering on port ${PORT}. Is it running? (systemctl status envelo)`);
+  }
+  if (!res.ok) throw new Error(`Envelo answered ${res.status} on /api/health. See: journalctl -u envelo -n 50`);
+  const h = await res.json().catch(() => ({}));
+  const warnings = [];
+  console.log(`Envelo ${h.version || '(unknown version)'} is running.`);
+  const saved = h.lastWriteAt ? new Date(h.lastWriteAt) : null;
+  console.log(`Last save:      ${saved && !Number.isNaN(saved.getTime()) ? saved.toISOString() : 'none yet'}`);
+  if (typeof h.backupAgeHours === 'number') {
+    console.log(`Newest backup:  ${h.lastBackupAt || 'unknown time'} (${hours(h.backupAgeHours)} old)`);
+    if (h.backupAgeHours > BACKUP_WARN_HOURS) warnings.push(`The newest backup is older than ${BACKUP_WARN_HOURS} hours. Check that Envelo is saving and that the data folder is writable.`);
+  } else {
+    console.log('Newest backup:  none yet');
+  }
+  if (typeof h.freeDiskBytes === 'number') {
+    console.log(`Free disk:      ${gb(h.freeDiskBytes)}`);
+    if (h.freeDiskBytes < DISK_WARN_BYTES) warnings.push('Less than 1 GB of disk space is free. Free some space or give the container more disk.');
+  } else {
+    console.log('Free disk:      unknown');
+  }
+  for (const w of warnings) console.log(`Warning: ${w}`);
+  return warnings.length === 0;
 }
 
 async function main() {
@@ -118,6 +161,8 @@ async function main() {
   } else if (command === 'restore') {
     if (!email) throw new Error('Usage: envelo restore <backup file>');
     await restore(email);
+  } else if (command === 'health') {
+    if (!(await health())) process.exitCode = 1;
   } else if (command === 'delete-user') {
     const r = await call('delete-user', { email });
     console.log(`Deleted ${r.email} and all their data.`);
@@ -279,7 +324,32 @@ function checkExtracted(dir) {
   } catch {
     throw new Error('The database in the backup decrypts but is not a valid Envelo database (truncated or damaged). Nothing was changed.');
   }
-  return key;
+  return { key, receipts: checkReceipts(dir, key, marked) };
+}
+
+// Best effort: every receipt (receipts/<folder>/<id>.bin) must decrypt with
+// the backup's key. The server binds each one to its folder and id
+// (`envelo:receipt:<folder>:<id>`, see server.js), so a file that is damaged
+// or moved in the archive fails here instead of when someone opens it.
+// Returns how many receipts were checked.
+function checkReceipts(dir, key, marked) {
+  const root = path.join(dir, 'receipts');
+  if (!fs.existsSync(root)) return 0;
+  let count = 0;
+  for (const folder of fs.readdirSync(root)) {
+    const folderPath = path.join(root, folder);
+    if (!fs.statSync(folderPath).isDirectory()) continue;
+    for (const name of fs.readdirSync(folderPath)) {
+      if (!name.endsWith('.bin')) continue;
+      try {
+        store.decrypt(key, fs.readFileSync(path.join(folderPath, name)), { context: `envelo:receipt:${folder}:${name.slice(0, -4)}`, allowPlain: !marked });
+      } catch {
+        throw new Error(`The receipt receipts/${folder}/${name} in the backup does not decrypt with the key in the backup (the file is damaged or truncated). Nothing was changed.`);
+      }
+      count++;
+    }
+  }
+  return count;
 }
 
 // Copies the extracted backup into the new data folder with the given owner
@@ -337,8 +407,9 @@ async function restore(file) {
     }
     const x = tar(['-xzf', file, '-C', tmp, '--no-same-owner', '--no-same-permissions']);
     if (x.status !== 0) throw new Error(`Cannot extract ${file} (truncated or damaged). Nothing was changed.\n${(x.stderr || '').trim()}`);
-    const key = checkExtracted(tmp);
+    const { key, receipts } = checkExtracted(tmp);
     console.log('The backup is complete and decrypts with its key.');
+    if (receipts) console.log(`${receipts} ${receipts === 1 ? 'receipt decrypts' : 'receipts decrypt'} too.`);
 
     const when = stamp();
     const { uid, gid } = dataOwner(dataDir);

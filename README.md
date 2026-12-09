@@ -113,8 +113,8 @@ Environment variables:
 | `HOST`           | `0.0.0.0`      | Interface to bind to                                 |
 | `DATA_DIR`       | `./data`       | Where accounts and budgets are stored                |
 | `SECURE_COOKIES` | unset          | Set to `1` to always add `Secure` to the session cookie |
-| `TRUST_PROXY`    | unset (`1` in the installers) | Behind a reverse proxy: take client addresses and HTTPS from `X-Forwarded-For` / `X-Forwarded-Proto` (secure cookies and HSTS then follow automatically). `1` trusts these headers from any connection; a comma-separated list of the proxy's addresses (`TRUST_PROXY=10.0.0.5`, e.g. the Nginx Proxy Manager container) trusts them only from those, which is safer. Anything else (`yes`, a range like `10.0.0.0/8`) stops the server with an error. Leave unset when browsers reach Envelo directly |
-| `PUBLIC_ORIGIN`  | unset          | The address people open Envelo at, like `https://budget.example.com` (no path), for when a proxy rewrites `Host` and older browsers (Safari) get "This request did not come from Envelo". In a container install, set it in `/etc/envelo/envelo.env`; `update` keeps it |
+| `TRUST_PROXY`    | unset (`1` in the installers) | Behind a reverse proxy: take client addresses and HTTPS from `X-Forwarded-For` / `X-Forwarded-Proto` (secure cookies and HSTS then follow automatically). `1` trusts these headers from any connection; a comma-separated list of the proxy's addresses (`TRUST_PROXY=10.0.0.5`, e.g. the Nginx Proxy Manager container) trusts them only from those, which is safer. Anything else (`yes`, a range like `10.0.0.0/8`) stops the server with an error. Leave unset when browsers reach Envelo directly. The Proxmox installer accepts it as an environment variable (`TRUST_PROXY=10.0.0.5 bash -c ...`); `update` keeps it, and you can change it later in `/etc/envelo/envelo.env` |
+| `PUBLIC_ORIGIN`  | unset          | The address people open Envelo at, like `https://budget.example.com` (no path), for when a proxy rewrites `Host` and older browsers (Safari) get "This request did not come from Envelo". The Proxmox installer accepts it as an environment variable (`PUBLIC_ORIGIN=https://budget.example.com bash -c ...`; a trailing `/` is dropped). In a container install you can also set it in `/etc/envelo/envelo.env`; `update` keeps it |
 | `REGISTRATION`   | `invite`       | Who may create an account after the first one: `open`, `invite` or `closed` |
 | `RECEIPT_QUOTA_MB` | `200`        | Space for photos and PDFs per person                 |
 | `KEY_FILE`       | `DATA_DIR/secret.key` | Encryption key for the data (the installers use `/etc/envelo/secret.key`) |
@@ -155,10 +155,11 @@ keys it manages and leaves every other line alone. The data folder is always
 | `envelo delete-user <email>` | delete an account and its data |
 | `envelo backup [folder]` | save the database, receipts and encryption key to `envelo-backup-YYYYMMDD-HHMMSS.tar.gz` (default folder `/root`) |
 | `envelo restore <file>` | put such a backup back |
+| `envelo health` | show the version, last save, newest backup and free disk space; warns, and exits non-zero, if the newest backup is older than 36 hours or less than 1 GB is free (or Envelo does not answer) |
 
 `envelo backup` holds the encryption key, so it can be read by anyone who has
 it: copy it off the container to somewhere safe. `envelo restore` first checks
-that the backup is complete and that its database decrypts with its key, and
+that the backup is complete, that its database decrypts with its key and that every receipt in it does too, and
 changes nothing if not. Then it stops Envelo, moves the current data folder to
 `/var/lib/envelo.before-restore-<time>` (nothing is deleted), copies the backup
 in with the right owner, installs the backup's key if it is a different one

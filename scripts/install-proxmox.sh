@@ -14,6 +14,9 @@
 # A test container for an unreleased branch, next to your real one:
 #   REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL ...)"
 #
+# Behind a reverse proxy, TRUST_PROXY (0, 1 or the proxy's addresses; default 1)
+# and PUBLIC_ORIGIN (like https://budget.example.com) can be set the same way.
+#
 # Private repository: set GITHUB_TOKEN to a token that can read the repo.
 set -Eeuo pipefail
 
@@ -171,7 +174,14 @@ trap 'rm -f "$CT_SCRIPT"; on_error $LINENO' ERR
 fetch "$RAW/envelo-container.sh" > "$CT_SCRIPT" || die "Could not download the container install script from $RAW."
 pct push "$CTID" "$CT_SCRIPT" /root/envelo-container.sh
 rm -f "$CT_SCRIPT"
-pct exec "$CTID" -- env REPO="$REPO" REF="$REF" PORT="$PORT" GITHUB_TOKEN="$GITHUB_TOKEN" AUTOLOGIN="$AUTOLOGIN" \
+# BEGIN container env
+# TRUST_PROXY and PUBLIC_ORIGIN are only passed when set, so the container's
+# defaults apply otherwise. (An empty TRUST_PROXY set on purpose is passed.)
+CT_ENV=(REPO="$REPO" REF="$REF" PORT="$PORT" GITHUB_TOKEN="$GITHUB_TOKEN" AUTOLOGIN="$AUTOLOGIN")
+if [[ -n "${TRUST_PROXY+set}" ]]; then CT_ENV+=(TRUST_PROXY="$TRUST_PROXY"); fi
+if [[ -n "${PUBLIC_ORIGIN:-}" ]]; then CT_ENV+=(PUBLIC_ORIGIN="$PUBLIC_ORIGIN"); fi
+# END container env
+pct exec "$CTID" -- env "${CT_ENV[@]}" \
   bash /root/envelo-container.sh
 
 PORT_SUFFIX=""

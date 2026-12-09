@@ -34,7 +34,7 @@ function makeInstall(budgetName = 'Home') {
   const db = { users: { u1: { email: 'a@example.com' } }, budgets: { u1: { name: budgetName } }, sessions: {} };
   fs.writeFileSync(path.join(dataDir, 'db.json'), store.encrypt(key, Buffer.from(JSON.stringify(db)), 'envelo:db'), { mode: 0o600 });
   fs.writeFileSync(path.join(dataDir, '.encrypted'), '', { mode: 0o600 });
-  fs.writeFileSync(path.join(dataDir, 'receipts', 'u1', 'r1.bin'), store.encrypt(key, Buffer.from('receipt'), 'receipt'), { mode: 0o600 });
+  fs.writeFileSync(path.join(dataDir, 'receipts', 'u1', 'r1.bin'), store.encrypt(key, Buffer.from('image/png\nreceipt'), 'envelo:receipt:u1:r1'), { mode: 0o600 });
   fs.writeFileSync(path.join(dataDir, 'admin.token'), 'ab'.repeat(24), { mode: 0o600 });
   const out = path.join(root, 'out');
   fs.mkdirSync(out);
@@ -276,4 +276,121 @@ test('backup keeps the archive when tar only warns that a file changed', async (
   const bad = await run(['backup', s.out], { ...s.env, ENVELO_TEST_TAR: fake });
   assert.notEqual(bad.code, 0);
   assert.deepEqual(fs.readdirSync(s.out), []);
+});
+
+// ---- follow-ups: receipt check, health -------------------------------------
+
+async function tarballWith(s, mutate) {
+  const file = await backupOf(s);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-mut-'));
+  require('node:child_process').execFileSync('tar', ['-xzf', file, '-C', dir]);
+  mutate(dir);
+  const out = path.join(s.out, 'mutated.tar.gz');
+  require('node:child_process').execFileSync('tar', ['-czf', out, '-C', dir, ...fs.readdirSync(dir)]);
+  return out;
+}
+
+test('restore refuses a backup with a receipt that does not decrypt, and changes nothing', async () => {
+  const receipt = (dir) => path.join(dir, 'receipts', 'u1', 'r1.bin');
+  const keyOf = (dir) => Buffer.from(fs.readFileSync(path.join(dir, 'secret.key'), 'utf8').trim(), 'base64');
+  const cases = {
+    damaged: (dir) => {
+      const buf = fs.readFileSync(receipt(dir));
+      buf[buf.length - 1] ^= 0xff;
+      fs.writeFileSync(receipt(dir), buf);
+    },
+    'other key': (dir) => fs.writeFileSync(receipt(dir), store.encrypt(crypto.randomBytes(32), Buffer.from('x'), 'envelo:receipt:u1:r1')),
+    'wrong context': (dir) => fs.writeFileSync(receipt(dir), store.encrypt(keyOf(dir), Buffer.from('x'), 'envelo:receipt:u2:r1')),
+    truncated: (dir) => fs.writeFileSync(receipt(dir), 'short'),
+  };
+  for (const [name, mutate] of Object.entries(cases)) {
+    const s = makeInstall('Keep me');
+    const file = await tarballWith(s, mutate);
+    const r = await run(['restore', file], s.env);
+    assert.notEqual(r.code, 0, name);
+    assert.match(r.stderr, /receipt/i, name);
+    assert.match(r.stderr, /r1\.bin/, name);
+    assert.match(r.stderr, /Nothing was changed/, name);
+    assert.equal(readDb(s.dataDir, s.keyFile).budgets.u1.name, 'Keep me', name);
+    assert.deepEqual(fs.readdirSync(s.root).sort(), ['data', 'etc', 'out'], name);
+  }
+});
+
+test('restore accepts receipts made by the server and older unbound ones, and says it checked them', async () => {
+  const s = makeInstall('Receipts ok');
+  fs.writeFileSync(path.join(s.dataDir, 'receipts', 'u1', 'r2.bin'), store.encrypt(s.key, Buffer.from('image/png\nold')));
+  fs.writeFileSync(path.join(s.dataDir, 'receipts', 'u1', 'notes.txt'), 'not a receipt');
+  const file = await backupOf(s);
+  const r = await run(['restore', file], s.env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /2 receipts decrypt/i);
+});
+
+// A fake server for `envelo health`.
+async function withHealth(payload, fn, status = 200) {
+  const server = http.createServer((req, res) => {
+    res.statusCode = req.url === '/api/health' ? status : 404;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(payload));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try { return await fn(String(server.address().port)); } finally { server.close(); }
+}
+const GB = 1024 ** 3;
+const goodHealth = () => ({ ok: true, version: '0.3.2', lastWriteAt: new Date(Date.now() - 5 * 60000).toISOString(), lastBackupAt: new Date(Date.now() - 3600000).toISOString(), backupAgeHours: 1, freeDiskBytes: 20 * GB });
+
+test('health prints the version, last save, newest backup and free disk, and exits 0', async () => {
+  const s = makeInstall();
+  const r = await withHealth(goodHealth(), (port) => run(['health'], { ...s.env, PORT: port }));
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /0\.3\.2/);
+  assert.match(r.stdout, /Last save/i);
+  assert.match(r.stdout, /Newest backup.*1(\.0)? hours? old/i);
+  assert.match(r.stdout, /Free disk.*20(\.0)? GB/i);
+  assert.doesNotMatch(r.stdout + r.stderr, /warning/i);
+});
+
+test('health warns, and exits non-zero, for an old backup or little free disk', async () => {
+  const s = makeInstall();
+  let r = await withHealth({ ...goodHealth(), backupAgeHours: 40 }, (port) => run(['health'], { ...s.env, PORT: port }));
+  assert.notEqual(r.code, 0);
+  assert.match(r.stdout + r.stderr, /warning.*backup.*older than 36 hours/i);
+  r = await withHealth({ ...goodHealth(), backupAgeHours: 36 }, (port) => run(['health'], { ...s.env, PORT: port }));
+  assert.equal(r.code, 0, 'exactly 36 hours is not older');
+  r = await withHealth({ ...goodHealth(), freeDiskBytes: 0.5 * GB }, (port) => run(['health'], { ...s.env, PORT: port }));
+  assert.notEqual(r.code, 0);
+  assert.match(r.stdout + r.stderr, /warning.*1 GB.*disk/i);
+  assert.match(r.stdout, /0\.5 GB/);
+});
+
+test('health copes with a fresh server: no save, no backup, unknown disk', async () => {
+  const s = makeInstall();
+  const r = await withHealth({ ok: true, version: '0.3.2', lastWriteAt: null, lastBackupAt: null, backupAgeHours: null, freeDiskBytes: null }, (port) => run(['health'], { ...s.env, PORT: port }));
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /Last save.*none yet/i);
+  assert.match(r.stdout, /Newest backup.*none yet/i);
+  assert.match(r.stdout, /Free disk.*unknown/i);
+});
+
+test('health exits non-zero when the server is unreachable or unhealthy', async () => {
+  const s = makeInstall();
+  const probe = http.createServer();
+  await new Promise((r) => probe.listen(0, '127.0.0.1', r));
+  const port = probe.address().port;
+  await new Promise((r) => probe.close(r));
+  let r = await run(['health'], { ...s.env, PORT: String(port) });
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /not answering on port/);
+  r = await withHealth({ error: 'x' }, (p) => run(['health'], { ...s.env, PORT: p }), 503);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /503/);
+});
+
+test('health is in the help text and needs no admin token', async () => {
+  const s = makeInstall();
+  fs.rmSync(path.join(s.dataDir, 'admin.token'));
+  const h = await run(['help'], s.env);
+  assert.match(h.stdout, /envelo health/);
+  const r = await withHealth(goodHealth(), (port) => run(['health'], { ...s.env, PORT: port }));
+  assert.equal(r.code, 0, r.stderr);
 });

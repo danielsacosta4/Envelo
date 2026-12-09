@@ -255,7 +255,7 @@ test('drop_data_dir removes a leftover DATA_DIR line and says so', () => {
 // curl/systemctl/sleep. Healthy means: the code in ENVELO_OPT/envelo has a
 // server/healthy marker (copied with the code) and, if it also has
 // server/needs-no-hardening, the hardening drop-in is absent.
-function fakeUpdate({ newHealthy, oldNeedsNoHardening = false }) {
+function fakeUpdate({ newHealthy, oldNeedsNoHardening = false, noKey = false, data = null }) {
   const updater = heredoc('UPDATER');
   // Never run an updater whose folders cannot be moved into the test folder.
   for (const v of ['ENVELO_ETC', 'ENVELO_DATA_DIR', 'ENVELO_OPT', 'ENVELO_SYSTEMD_DIR', 'ENVELO_HEALTH_WAIT']) {
@@ -270,7 +270,8 @@ function fakeUpdate({ newHealthy, oldNeedsNoHardening = false }) {
   fs.writeFileSync(d('opt/envelo/server/healthy'), '');
   if (oldNeedsNoHardening) fs.writeFileSync(d('opt/envelo/server/needs-no-hardening'), '');
   fs.writeFileSync(d('etc/envelo.env'), 'REPO=a/b\nREF=main\nPORT=3000\n');
-  fs.writeFileSync(d('etc/secret.key'), 'k');
+  if (!noKey) fs.writeFileSync(d('etc/secret.key'), 'k');
+  if (data) data(d('data'));
   fs.writeFileSync(d('systemd/envelo.service'), 'OLD UNIT\n');
   fs.writeFileSync(d('systemd/envelo.service.d/hardening.conf'), 'OLD DROPIN\n');
   const code = d('src/Envelo-main');
@@ -356,4 +357,68 @@ test('the update and envelo commands no longer take DATA_DIR from the settings',
   assert.match(updater, /cp -a "\$OPT\/envelo" "\$OPT\/envelo\.prev"/);
   assert.match(updater, /\/api\/health/);
   assert.match(updater, /The update was rolled back/);
+});
+
+// ---- follow-ups ----------------------------------------------------------
+
+test('PUBLIC_ORIGIN may end in a slash, which is dropped when written', () => {
+  for (const [given, written] of [['https://x.example/', 'https://x.example'], ['http://10.0.0.5:3000/', 'http://10.0.0.5:3000']]) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-install-'));
+    const r = bash('source "$SCRIPT"; REPO=a/b REF=main PORT=3000 PUBLIC_ORIGIN="$PO"; check_settings; write_config; echo "po=[$PUBLIC_ORIGIN]"', { SCRIPT, PO: given, ENVELO_ETC: tmp });
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(r.stdout.includes(`po=[${written}]`), r.stdout);
+    assert.ok(fs.readFileSync(path.join(tmp, 'envelo.env'), 'utf8').split('\n').includes(`PUBLIC_ORIGIN=${written}`));
+  }
+  // Still no path, and only one slash.
+  for (const bad of ['https://x.example//', 'https://x.example/a/', 'https://x.example/?']) {
+    const r = bash('source "$SCRIPT"; REPO=a/b REF=main PORT=3000 PUBLIC_ORIGIN="$PO"; check_settings', { SCRIPT, PO: bad });
+    assert.notEqual(r.code, 0, bad);
+  }
+  // During --refresh a slash from an older envelo.env is cleaned up too.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-install-'));
+  fs.writeFileSync(path.join(tmp, 'envelo.env'), 'REPO=a/b\nREF=main\nPORT=3000\nPUBLIC_ORIGIN=https://x.example/\n');
+  const r = bash('source "$SCRIPT"; load_env "$ENVELO_ETC/envelo.env"; check_settings --refresh; write_config', { SCRIPT, ENVELO_ETC: tmp });
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(fs.readFileSync(path.join(tmp, 'envelo.env'), 'utf8').split('\n').includes('PUBLIC_ORIGIN=https://x.example'));
+});
+
+test('the updater refuses to download when data exists but the key is missing (backups/ or receipts/ count)', () => {
+  for (const setup of [
+    (d) => fs.writeFileSync(path.join(d, 'db.json'), 'x'),
+    (d) => { fs.mkdirSync(path.join(d, 'backups')); fs.writeFileSync(path.join(d, 'backups', 'a.json'), 'x'); },
+    (d) => { fs.mkdirSync(path.join(d, 'receipts')); fs.writeFileSync(path.join(d, 'receipts', 'a'), 'x'); },
+  ]) {
+    const u = fakeUpdate({ newHealthy: true, noKey: true, data: setup });
+    assert.equal(u.status, 1, u.stdout + u.stderr);
+    assert.match(u.stderr, /encryption key .* is missing/);
+    assert.doesNotMatch(u.stdout, /Downloading/);
+    assert.match(u.read('opt/envelo/package.json'), /0\.3\.1/);
+  }
+  // Empty folders are not data: the update goes ahead.
+  const u = fakeUpdate({ newHealthy: true, noKey: true, data: (d) => { fs.mkdirSync(path.join(d, 'backups')); fs.mkdirSync(path.join(d, 'receipts')); } });
+  assert.equal(u.status, 0, u.stdout + u.stderr);
+});
+
+test('install-proxmox.sh hands TRUST_PROXY and PUBLIC_ORIGIN to the container only when they are set', () => {
+  const text = fs.readFileSync(path.join(ROOT, 'scripts', 'install-proxmox.sh'), 'utf8');
+  const m = text.match(/# BEGIN container env\n([\s\S]*?)# END container env\n/);
+  assert.ok(m, 'the container env block');
+  const show = (env) => {
+    const r = spawnSync('bash', ['-c', `set -Eeuo pipefail; REPO=a/b REF=main PORT=80 GITHUB_TOKEN=tok AUTOLOGIN=0\n${m[1]}\nprintf '%s\\n' "\${CT_ENV[@]}"`], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.split('\n').filter(Boolean);
+  };
+  assert.deepEqual(show({}), ['REPO=a/b', 'REF=main', 'PORT=80', 'GITHUB_TOKEN=tok', 'AUTOLOGIN=0']);
+  assert.deepEqual(show({ TRUST_PROXY: '10.0.0.5', PUBLIC_ORIGIN: 'https://b.example/' }).slice(5), ['TRUST_PROXY=10.0.0.5', 'PUBLIC_ORIGIN=https://b.example/']);
+  // An empty TRUST_PROXY set on purpose is passed on (it means "trust nobody").
+  assert.deepEqual(show({ TRUST_PROXY: '' }).slice(5), ['TRUST_PROXY=']);
+  assert.ok(text.includes('pct exec "$CTID" -- env "${CT_ENV[@]}"'));
+});
+
+test('the README says the Proxmox installer takes TRUST_PROXY and PUBLIC_ORIGIN, and lists envelo health', () => {
+  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  const row = (name) => readme.split('\n').find((l) => l.startsWith(`| \`${name}\``));
+  for (const name of ['TRUST_PROXY', 'PUBLIC_ORIGIN']) assert.match(row(name), /Proxmox installer/, name);
+  assert.doesNotMatch(row('PUBLIC_ORIGIN'), /In a container install, set it in/);
+  assert.match(readme, /^\| `envelo health` \|/m);
 });

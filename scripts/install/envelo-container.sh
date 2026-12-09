@@ -147,8 +147,12 @@ check_settings() {
   else
     bad_setting "$mode" TRUST_PROXY "$TRUST_PROXY" "use 0, 1, or a comma-separated list of proxy IP addresses (no ranges, no 1 mixed with addresses)"
   fi
-  if [[ -n "$PUBLIC_ORIGIN" && ! "$PUBLIC_ORIGIN" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]]; then
+  # One trailing slash is fine (the server reads the origin out of the URL);
+  # it is dropped so envelo.env holds the origin itself.
+  if [[ -n "$PUBLIC_ORIGIN" && ! "$PUBLIC_ORIGIN" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$ ]]; then
     bad_setting "$mode" PUBLIC_ORIGIN "$PUBLIC_ORIGIN" "use the address only, like https://budget.example.com (no path)"
+  else
+    PUBLIC_ORIGIN="${PUBLIC_ORIGIN%/}"
   fi
   [[ "$REGISTRATION" =~ ^(open|invite|closed)$ ]] || { echo "REGISTRATION must be open, invite or closed." >&2; exit 1; }
 }
@@ -243,8 +247,17 @@ PORT="${PORT:-3000}"
 { [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$REF" =~ ^[A-Za-z0-9._/-]{1,100}$ && "$REF" != *..* ]]; } \
   || { echo "REPO or REF in $ETC/envelo.env is not valid." >&2; exit 1; }
 # The data folder is fixed: the service may only write there.
-if [[ ! -f "$ETC/secret.key" && ! -f "$DATA_DIR/secret.key" ]] \
-  && [[ -e "$DATA_DIR/db.json" || -e "$DATA_DIR/.encrypted" ]]; then
+# Data that a new key could not read: the database, the marker written after
+# the first encrypted save, or any receipts or daily copies.
+has_data() {
+  [[ -e "$DATA_DIR/db.json" || -e "$DATA_DIR/.encrypted" ]] && return 0
+  local dir
+  for dir in backups receipts; do
+    [[ -d "$DATA_DIR/$dir" && -n "$(ls -A "$DATA_DIR/$dir" 2>/dev/null)" ]] && return 0
+  done
+  return 1
+}
+if [[ ! -f "$ETC/secret.key" && ! -f "$DATA_DIR/secret.key" ]] && has_data; then
   echo "The encryption key $ETC/secret.key is missing, but there is data in $DATA_DIR." >&2
   echo "Put the key back from your backup first (envelo restore <file>, or copy secret.key from the backup)." >&2
   exit 1
