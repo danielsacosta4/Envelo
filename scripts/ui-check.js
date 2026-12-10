@@ -9094,6 +9094,55 @@ check('company-iva-mark-used-up', async (page, ctx) => {
   });
 });
 
+check('company-iva-month-mark-by-quarter', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  // m1: a monthly filer marked a month "refunded"; the page shows quarters (the default), and the
+  // quarter holding that month stops counting its credit. The line names the month's mark, and
+  // Clear mark clears that one.
+  const docs = coDocs();
+  const fc = docs.find((d) => d.kind === 'purchase_invoice');
+  const now = new Date();
+  const q0 = Math.floor(now.getMonth() / 3) * 3;
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  // A 230.00 credit from the middle month of the quarter three quarters back (inside its 12 months,
+  // and clear of the fixture's documents from 100 days ago).
+  const at = (m, d) => iso(new Date(now.getFullYear(), q0 - 9 + m, d));
+  docs.push({ ...fc, id: 'moloni:FC 2026/080', number: 'FC 2026/080', date: at(1, 15), due_date: at(1, 15), net: 100000, vat: [{ rate: 23, base: 100000, amount: 23000 }], total: 123000, status: 'paid', paid_amount: 123000 });
+  const quarterKey = `${at(0, 1)}/${at(3, 0)}`;
+  const monthKey = `${at(1, 1)}/${at(2, 0)}`;
+  const budget = coBudget();
+  budget.company = { ivaCredits: { [monthKey]: 'refunded' } };
+  await withCompany(page, ctx, { docs, budget }, async () => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    const line = () => page.evaluate((k) => {
+      const el = [...document.querySelectorAll('#co-iva-more .co-credit')].find((x) => x.dataset.key === k);
+      return el ? { text: el.querySelector('.co-prev').textContent.replace(/\s+/g, ' ').trim(), buttons: [...el.querySelectorAll('button')].map((b) => [b.textContent.trim(), b.dataset.key]) } : null;
+    }, quarterKey);
+    const tileIs = async (cents, when) => {
+      const want = await coMoney(page, cents);
+      await page.waitForFunction(([w]) => [...document.querySelectorAll('#co-kpis .co-kpi')].some((k) => /IVA/.test(k.textContent) && k.querySelector('.co-kpi-value').textContent.replace(/\s+/g, ' ').trim() === w), [want], { timeout: 3000 })
+        .catch(async () => { throw new Error(`${when}: the IVA tile shows ${await coIvaTile(page)}, expected ${want}`); });
+    };
+    // The month's mark: the quarter's 230.00 no longer goes into this return (621.00).
+    await tileIs(62100, 'with the month marked refunded');
+    const month = await page.evaluate((d) => new Date(d).toLocaleString(undefined, { month: 'long', year: 'numeric' }), `${at(1, 1)}T12:00:00`);
+    const marked = await line();
+    if (!marked || !marked.text.startsWith(`${await coMoney(page, 23000)} credit from Q`) || !marked.text.includes(`: ${month} is marked as refunded, so it no longer goes into returns not filed yet.`)
+      || JSON.stringify(marked.buttons) !== JSON.stringify([['Clear mark', monthKey]])) {
+      throw new Error(`the quarter's credit does not show the month's mark: ${JSON.stringify(marked)}`);
+    }
+    // Clear mark clears the month's mark: the credit goes into this return again (621.00 - 230.00).
+    await page.focus(`#co-iva-more .co-credit[data-key="${quarterKey}"] button`);
+    await page.keyboard.press('Enter');
+    await tileIs(39100, 'after Clear mark');
+    const cleared = await line();
+    if (!cleared || !/goes into this return\. It counts up to the return for/.test(cleared.text)) throw new Error(`after Clear mark the line reads ${JSON.stringify(cleared)}`);
+    const focus = await page.evaluate(() => ({ credit: document.activeElement.dataset.credit || '', label: document.activeElement.textContent.trim() }));
+    if (focus.credit !== quarterKey || focus.label !== 'Refunded') throw new Error(`after Clear mark the focus is on ${JSON.stringify(focus)}, expected the line's "Refunded"`);
+  });
+});
+
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
   const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });

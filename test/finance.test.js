@@ -1993,10 +1993,8 @@ test('ivaPeriod: a "still carrying" credit used up stays listed with its mark (I
   assert.deepEqual(refunded.previous.map((p) => [p.start, p.carryIn, p.payment]), [['2026-11-01', 0, 200000], ['2026-12-01', 0, 0]]);
   assert.equal(refunded.totalDue, 200000);
   assert.deepEqual(refunded.credits, [{ key: FEB_2026, start: '2026-02-01', end: '2026-02-28', amount: 600000, status: 'refunded', mark: 'refunded', markKey: Q1_2026, until: '2027-02-01' }]);
-  // "Still carrying" stays with its own period; a month's mark does not cover its quarter.
+  // "Still carrying" stays with its own period (a month's "refunded" in the quarter view: see m1).
   assert.deepEqual(month({ [Q1_2026]: 'carrying' }), byMonth);
-  assert.deepEqual(F.ivaPeriod(oldCreditDocs(), { period: 'quarter', today: '2027-03-10', creditMarks: { [FEB_2026]: 'refunded' } }),
-    F.ivaPeriod(oldCreditDocs(), { period: 'quarter', today: '2027-03-10' }));
 });
 
 test('credit notes: a linked bill takes its supplier\'s open credit notes before the bills not linked (m2)', () => {
@@ -2023,4 +2021,26 @@ test('credit notes: a linked bill takes its supplier\'s open credit notes before
   assert.ok(!matcher({ date: '2026-12-06', amount: -80000, payee: 'TRF FORNECEDOR ALFA' }, { linkedDocIds }).some((m) => /less credit note/.test(m.reason)));
   // Nothing linked: as before, the note comes off the overdue FC 26/1.
   assert.deepEqual(F.billsToPay(docs, today).rows.map((r) => [r.number, r.outstanding]), [['FC 26/1', 80000], ['FC 26/2', 50000]]);
+});
+
+test('ivaPeriod: a month marked "refunded" also counts when the page shows quarters; "still carrying" stays exact (m1)', () => {
+  // The review's case: 10,000.00 credit from Feb 2026, 2,000.00 due each quarter after it.
+  // A monthly filer marked February refunded; a device that shows quarters must not ask for less.
+  const FEB_2026 = '2026-02-01/2026-02-28';
+  const see = (period, today, marks) => F.ivaPeriod(oldCreditDocs(), { period, today, creditMarks: marks });
+  // On 10 Feb 2027 the quarter view asks for Q4 2026 (filed by 20 Feb) and Q1 2027 so far.
+  for (const [today, byQuarter] of [['2026-12-10', 200000], ['2027-02-10', 400000]]) {
+    assert.equal(see('month', today, { [FEB_2026]: 'refunded' }).totalDue, 200000, `${today} by month`);
+    assert.equal(see('quarter', today).totalDue, 0, `${today} by quarter, no mark`);
+    assert.equal(see('quarter', today, { [FEB_2026]: 'refunded' }).totalDue, byQuarter, `${today} by quarter, Feb marked`);
+  }
+  // The whole quarter's credit drops (which errs high), and the line names the month's mark,
+  // so Clear mark clears that one.
+  assert.deepEqual(see('quarter', '2026-12-10', { [FEB_2026]: 'refunded' }).credits,
+    [{ key: Q1_2026, start: '2026-01-01', end: '2026-03-31', amount: 600000, status: 'refunded', mark: 'refunded', markKey: FEB_2026, until: '2027-01-01' }]);
+  // The quarter's own mark still comes first.
+  assert.deepEqual(see('quarter', '2026-12-10', { [FEB_2026]: 'refunded', [Q1_2026]: 'carrying' }).credits.map((c) => [c.status, c.mark, c.markKey]), [['carried', 'carrying', Q1_2026]]);
+  // "Still carrying" on a month does nothing to its quarter, and a month marked in another quarter neither.
+  assert.deepEqual(see('quarter', '2026-12-10', { [FEB_2026]: 'carrying' }), see('quarter', '2026-12-10'));
+  assert.deepEqual(see('quarter', '2026-12-10', { '2026-04-01/2026-04-30': 'refunded' }), see('quarter', '2026-12-10'));
 });

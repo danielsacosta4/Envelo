@@ -366,7 +366,8 @@
   // longer goes into any return not filed yet (filing deadline today or later,
   // and this period); returns already filed keep what they used. It also holds
   // for every credit whose period lies inside the marked one (a quarter's mark
-  // covers its months, when the page shows months). "carrying": it is still
+  // covers its months, when the page shows months) or holds it (a month's mark
+  // covers its quarter, when the page shows quarters). "carrying": it is still
   // being carried, so it goes on past 12 months until used up (that period
   // only). Without marks (or with any other value) the cautious default above
   // holds.
@@ -406,13 +407,16 @@
       const m = Object.prototype.hasOwnProperty.call(marks, key) ? marks[key] : null;
       return m === 'refunded' || m === 'carrying' ? m : null;
     };
-    // "refunded" marks also cover the credits of the periods inside them.
+    // "refunded" marks also cover the credits of the periods inside them, and of the periods
+    // that hold them (m1: a month's mark, when the page shows quarters; the whole quarter's
+    // credit then drops, which errs high). Periods are whole months or quarters, so two that
+    // overlap are one inside the other.
     const refundSpans = Object.keys(marks).filter((k) => markOf(k) === 'refunded' && /^\d{4}-\d{2}-\d{2}\/\d{4}-\d{2}-\d{2}$/.test(k))
       .map((k) => ({ k, start: k.slice(0, 10), end: k.slice(11) }));
     const markFor = (c) => {
       const own = markOf(c.key);
       if (own) return { mark: own, markKey: c.key };
-      const span = refundSpans.find((x) => x.start <= c.from && c.end <= x.end);
+      const span = refundSpans.find((x) => x.start <= c.end && c.from <= x.end);
       return span ? { mark: 'refunded', markKey: span.k } : { mark: null, markKey: null };
     };
     const listedFrom = walk[Math.max(0, walk.length - (IVA_CARRY_MONTHS / step + 1))].start;

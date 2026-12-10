@@ -7197,7 +7197,8 @@
     const creditLine = (c) => {
       const cname = periodName(c.start, c.end);
       const amt = `<b>${esc(eur(c.amount))}</b>`;
-      // The mark may be on a longer period that holds this one (a quarter seen by month).
+      // The mark may be on a period that holds this one (a quarter seen by month) or lies inside it
+      // (a "refunded" month seen by quarter).
       const markKey = c.mark && IVA_CREDIT_KEY.test(String(c.markKey)) ? String(c.markKey) : c.key;
       const marked = markKey === c.key ? 'marked' : `${esc(periodName(...markKey.split('/')))} is marked`;
       const usedIn = c.usedIn && c.usedIn.start ? periodName(c.usedIn.start, c.usedIn.end) : '';
