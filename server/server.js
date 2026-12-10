@@ -179,11 +179,13 @@ function crmNameIsLocal(url, lookup) {
     }
   });
 }
-// The accounts that had a CRM connection, or its documents, in data from before 0.4.2 (CO-12).
-const crmUsersIn = (data) => Object.keys(data.finance).filter((email) => {
-  const f = data.finance[email];
-  return !!data.users[email] && !!f && !!(f.crm || f.financeId || f.lastSyncAt);
-});
+// An account as CO-12 keeps it: its email and when it was made, so a new account with a deleted
+// one's email (also one made by 0.4.1 after a rollback) is another account.
+const accountIn = (data, email) => ({ email, createdAt: (data.users[email] && data.users[email].createdAt) || null });
+// The accounts whose CRM data passes `test`, as accountIn gives them.
+const crmUsersIn = (data, test) => Object.keys(data.finance)
+  .filter((email) => !!data.users[email] && !!data.finance[email] && test(data.finance[email]))
+  .map((email) => accountIn(data, email));
 
 // A date ("YYYY-MM-DD") as it is, or a date and time with "T" or a space
 // between ("2026-12-09 10:00:00", as databases print it), seconds and a zone
@@ -770,9 +772,16 @@ function createApp({
     // still waits for its member's account is only attached through a link.
     for (const sh of loaded.shares) if (!loaded.users[sh.member]) sh.pending = true;
     if (!['open', 'invite', 'closed'].includes(loaded.registration)) loaded.registration = registration;
-    // CO-12: the accounts that had a CRM when 0.4.2 first ran on this data keep using one on the
-    // server's own network for good (crmLocalOk), whatever the setting says.
-    if (!Array.isArray(loaded.crmKept)) loaded.crmKept = crmUsersIn(loaded);
+    // CO-12: these accounts keep using a CRM on the server's own network for good (crmLocalOk),
+    // whatever the setting says: those that had a CRM connection, or its documents, when 0.4.2
+    // first ran on this data; and on every load, those whose connection 0.4.1 saved (it has no
+    // lanChecked mark: after a rollback to 0.4.1, or in a restored copy), since 0.4.1 let every
+    // account. An entry whose account was deleted (also by 0.4.1) is dropped.
+    if (!Array.isArray(loaded.crmKept)) loaded.crmKept = crmUsersIn(loaded, (f) => !!(f.crm || f.financeId || f.lastSyncAt));
+    loaded.crmKept = loaded.crmKept.filter((k) => k && loaded.users[k.email] && k.createdAt === accountIn(loaded, k.email).createdAt);
+    for (const k of crmUsersIn(loaded, (f) => !!f.crm && !f.crm.lanChecked)) {
+      if (!loaded.crmKept.some((x) => x.email === k.email)) loaded.crmKept.push(k);
+    }
     return loaded;
   }
   function readDbFile() {
@@ -1401,7 +1410,7 @@ function createApp({
   }
 
   // CRM connection, per user, in the database:
-  //   db.finance[email] = { financeId, crm: { url, token }, lastSyncAt,
+  //   db.finance[email] = { financeId, crm: { url, token, lanChecked }, lastSyncAt,
   //                         lastError, lastHealth, healthAt, healthError,
   //                         skips, skipKeys, skipsLost, skipsOld,
   //                         skipped, firstSkip, lastWarning }
@@ -1559,10 +1568,11 @@ function createApp({
   // Whether this account's CRM may be on the server's own network (CO-12): with
   // CRM_LOCAL_NETWORK=everyone, any account; unset, any account while sign-up is by invite or
   // closed (everyone was invited, as in 0.4.1); and always the owner (the first account) and the
-  // accounts that had a CRM when 0.4.2 first ran (db.crmKept). Checked on every connect and sync.
+  // accounts kept from 0.4.1 (db.crmKept). Checked on every connect and sync.
   const isInstanceOwner = (email) => Object.keys(db.users)[0] === email;
+  const isAccount = (k, email) => !!k && k.email === email && !!db.users[email] && k.createdAt === accountIn(db, email).createdAt;
   const crmLocalOk = (email) => crmLocalNetwork === 'everyone' || (crmLocalNetwork == null && db.registration !== 'open')
-    || isInstanceOwner(email) || db.crmKept.includes(email);
+    || isInstanceOwner(email) || db.crmKept.some((k) => isAccount(k, email));
   // For `envelo health`: open sign-up with the setting unset limits new accounts.
   const crmLocalNote = () => (crmLocalNetwork == null && db.registration === 'open'
     ? 'Sign-up is open, so only the owner\'s account and accounts with a CRM from before 0.4.2 can connect a CRM on this server\'s own network. To allow every account, set CRM_LOCAL_NETWORK=everyone in /etc/envelo/envelo.env (CRM_LOCAL_NETWORK=owner keeps this and ends this note), then run: systemctl restart envelo'
@@ -1747,7 +1757,7 @@ function createApp({
     delete db.users[email];
     delete db.budgets[email];
     delete db.finance[email];
-    db.crmKept = db.crmKept.filter((e) => e !== email);
+    db.crmKept = db.crmKept.filter((k) => k.email !== email);
     endSessions(email);
     // A share still waiting for its link was never this account's: it stays
     // for the person it was meant for. The invites this account sent end.
@@ -2061,7 +2071,8 @@ function createApp({
         }
         // A new token for the same CRM keeps all that: the documents are
         // the same, and so are the ones still missing.
-        f.crm = { url, token: store.sealText(key, token, crmContext(user.email)) };
+        // lanChecked: saved by a version that checks who may use the server's own network (CO-12).
+        f.crm = { url, token: store.sealText(key, token, crmContext(user.email)), lanChecked: true };
         f.lastError = null;
         persist();
         return sendJson(res, 200, crmStatus(user.email));

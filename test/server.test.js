@@ -4007,7 +4007,7 @@ test('CRM on the local network: an account that had a CRM when 0.4.2 first ran k
     const late = await login('late@example.com');
     assert.equal((await late('PUT', '/api/crm', { url: t.crm.url, token: CRM_TOKEN })).status, 403);
     await t.s.close();
-    assert.deepEqual(readDbJson(t.s.dataDir).crmKept, [OWNER, 'company@example.com']);
+    assert.deepEqual(readDbJson(t.s.dataDir).crmKept.map((k) => k.email), [OWNER, 'company@example.com']);
 
     // Kept for good: after a restart, and with CRM_LOCAL_NETWORK=owner too.
     t.s = await startOn(t.s.dataDir, { crmLocalNetwork: 'owner' });
@@ -4019,6 +4019,73 @@ test('CRM on the local network: an account that had a CRM when 0.4.2 first ran k
     const reborn = client(t.s.base);
     assert.equal((await reborn('POST', '/api/register', { email: 'company@example.com', password: 'longenough1' })).status, 201);
     assert.equal((await reborn('PUT', '/api/crm', { url: t.crm.url, token: CRM_TOKEN })).status, 403);
+  } finally {
+    await t.close();
+  }
+});
+
+test('CRM on the local network: a CRM 0.4.1 saved after a rollback, or in a restored copy, is kept; a new account with a deleted one\'s email is not (CO-12, m3)', async () => {
+  // To set up, every account may: the owner, the company login and x connect the CRM on 127.0.0.1.
+  const t = await crmSetup({ crmLocalNetwork: 'everyone' });
+  const as041 = (f) => ({ ...f, crm: { url: f.crm.url, token: f.crm.token } }); // a connection as 0.4.1 saves it
+  try {
+    await t.connect();
+    const company = client(t.s.base);
+    await company('POST', '/api/register', { email: 'company@example.com', password: 'longenough1' });
+    assert.equal((await company('PUT', '/api/crm', { url: t.crm.url, token: CRM_TOKEN })).status, 200);
+    const x = client(t.s.base);
+    await x('POST', '/api/register', { email: 'x@example.com', password: 'longenough1' });
+    assert.equal((await x('PUT', '/api/crm', { url: t.crm.url, token: CRM_TOKEN })).status, 200);
+    await t.s.close();
+    // Data as 0.4.1 left it: the owner and the company login have a CRM; x has none yet.
+    const db = readDbJson(t.s.dataDir);
+    const xLater = as041(db.finance['x@example.com']);
+    delete db.finance['x@example.com'];
+    for (const email of Object.keys(db.finance)) db.finance[email] = as041(db.finance[email]);
+    delete db.crmKept;
+    delete db.owner;
+    writeDbJson(t.s.dataDir, db);
+
+    // 0.4.2 (open sign-up, the setting unset) runs and saves its list.
+    t.s = await startOn(t.s.dataDir);
+    const login = async (email) => {
+      const c = client(t.s.base);
+      assert.equal((await c('POST', '/api/login', { email, password: 'longenough1' })).status, 200);
+      return c;
+    };
+    assert.equal((await (await login('company@example.com'))('POST', '/api/crm/sync')).body.lastError, null);
+    assert.equal((await (await login('x@example.com'))('PUT', '/api/crm', { url: t.crm.url, token: CRM_TOKEN })).status, 403);
+    await t.s.close();
+    assert.equal(readDbJson(t.s.dataDir).crmKept.length, 2);
+
+    // Rolled back to 0.4.1 (update does that when its health check fails, and keeps db.json),
+    // which keeps the list as it is: x connects the CRM on 127.0.0.1, and the company login is
+    // deleted and its email registered again by someone else.
+    const back = readDbJson(t.s.dataDir);
+    back.finance['x@example.com'] = xLater;
+    delete back.finance['company@example.com'];
+    const { 'company@example.com': gone, ...others } = back.users;
+    back.users = { ...others, 'company@example.com': { ...gone, createdAt: new Date(Date.parse(gone.createdAt) + 60000).toISOString() } };
+    writeDbJson(t.s.dataDir, back);
+    const copy = fs.readFileSync(path.join(t.s.dataDir, 'db.json')); // a daily copy made under 0.4.1
+
+    // Updated again: x keeps its CRM, as 0.4.1 let it; the new company@ does not inherit the old one's place.
+    t.s = await startOn(t.s.dataDir);
+    const x2 = await login('x@example.com');
+    const synced = await x2('POST', '/api/crm/sync');
+    assert.equal(synced.body.lastError, null);
+    assert.equal(synced.body.documentCount, 2);
+    assert.equal((await x2('PUT', '/api/crm', { url: 'http://192.168.1.65:8080', token: CRM_TOKEN })).status, 200);
+    assert.equal((await (await login('company@example.com'))('PUT', '/api/crm', { url: t.crm.url, token: CRM_TOKEN })).status, 403);
+    await t.s.close();
+    assert.deepEqual(readDbJson(t.s.dataDir).crmKept.map((k) => k.email).sort(), [OWNER, 'x@example.com']);
+
+    // Restoring the copy made under 0.4.1 (envelo restore puts back db.json only): the same,
+    // also with CRM_LOCAL_NETWORK=owner.
+    fs.writeFileSync(path.join(t.s.dataDir, 'db.json'), copy);
+    t.s = await startOn(t.s.dataDir, { crmLocalNetwork: 'owner' });
+    assert.equal((await (await login('x@example.com'))('PUT', '/api/crm', { url: t.crm.url, token: `${CRM_TOKEN}-new` })).status, 200);
+    assert.equal((await (await login('company@example.com'))('PUT', '/api/crm', { url: t.crm.url, token: CRM_TOKEN })).status, 403);
   } finally {
     await t.close();
   }
