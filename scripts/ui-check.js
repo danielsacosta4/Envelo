@@ -1339,6 +1339,11 @@ check('tx-invoice-ineligible-kinds', async (page, ctx) => {
     await page.check('#tx-form input[name="kind"][value="income"]', { force: true });
     if (await hint(true)) throw new Error('the link survived becoming a transfer');
     if (!await hint(false)) throw new Error('the suggestion did not come back');
+    await page.click('#tx-invoice .inv-suggest button');
+    // A future date stops new suggestions but never clears a link that exists.
+    await page.fill('#tx-form input[name="date"]', isoDay(3));
+    if (!await hint(true)) throw new Error('a future date cleared the link');
+    await page.fill('#tx-form input[name="date"]', isoDay(0));
     await page.selectOption('#tx-form select[name="repeat"]', 'monthly');
     if (await page.locator('#tx-invoice .inv-suggest').count()) throw new Error('a repeating transaction shows an invoice hint');
     await page.selectOption('#tx-form select[name="repeat"]', '');
@@ -1347,6 +1352,47 @@ check('tx-invoice-ineligible-kinds', async (page, ctx) => {
     await page.waitForSelector('#tx-invoice .inv-suggest button', { timeout: 3000 });
     await page.click('#split-toggle');
     if (await page.locator('#tx-invoice .inv-suggest').count()) throw new Error('a split shows an invoice hint');
+  } finally {
+    await mock.done();
+  }
+});
+
+check('csv-transfer-row-drops-link', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  // The other half of a transfer: money out of Savings for the same amount, same day.
+  await page.route('**/api/budget', async (r) => {
+    if (r.request().method() !== 'GET') return r.fallback();
+    const res = await r.fetch();
+    const body = await res.json();
+    const sav = body.budget.accounts.find((a) => a.name === 'Savings');
+    body.budget.transactions.push({ id: 'xfer-test-out', date: isoDay(0), payee: 'Saida', note: '', amount: -123000, accountId: sav.id, envelopeId: null });
+    return r.fulfill({ response: res, body: JSON.stringify(body) });
+  });
+  try {
+    await page.reload();
+    await page.waitForSelector('[data-view="budget"]', { state: 'attached' });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => document.querySelector('[data-action="bank-import"]').click());
+    await page.waitForSelector('#csv-dialog[open] #csv-file', { state: 'attached', timeout: 3000 });
+    await page.selectOption('#csv-account', { label: 'Checking' }).catch(() => {});
+    await page.setInputFiles('#csv-file', { name: 'extrato.csv', mimeType: 'text/csv', buffer: Buffer.from(`Date,Description,Amount\n${isoDay(0)},TRF CLIENTE EXEMPLO LDA,1230.00\n`) });
+    await page.waitForSelector('#csv-dialog .csv-preview', { timeout: 3000 });
+    await page.waitForTimeout(500);
+    const sel = '#csv-dialog select[data-csv-env="0"]';
+    if (await page.inputValue(sel) !== '__transfer') throw new Error('the row was not recognised as a transfer');
+    if (await page.locator('#csv-dialog .inv-suggest').count()) throw new Error('a transfer row shows an invoice suggestion');
+    await page.selectOption(sel, '');
+    await page.waitForSelector('#csv-dialog .inv-suggest button', { timeout: 3000 });
+    await page.click('#csv-dialog .inv-suggest button');
+    await page.selectOption(sel, '__transfer');
+    if (await page.locator('#csv-dialog .inv-suggest').count()) throw new Error('the link stayed on a row turned into a transfer');
+    const payee = await page.$eval(sel, (e) => e.closest('tr').children[1].textContent);
+    if (/Cliente Exemplo Lda/.test(payee)) throw new Error(`payee kept the party name: "${payee}"`);
+    await page.click('#csv-go');
+    await page.waitForFunction(() => !document.querySelector('#csv-dialog[open]'), null, { timeout: 3000 });
+    const saved = await waitSaved(mock, (b) => b.transactions.some((t) => t.importKey));
+    if (saved.transactions.some((t) => t.docId)) throw new Error('a transfer was written with a docId');
   } finally {
     await mock.done();
   }

@@ -2410,14 +2410,15 @@
     txSuggestion = null;
     let html = '';
     // Splits, repeats, scheduled (future) dates and transfers carry no link.
-    const eligible = f.kind.value !== 'transfer' && !splitOn && !editingRule && !f.repeat.value && f.date.value <= todayISO();
-    if (!eligible) editingDocId = null;
-    if (!eligible) {
+    // A date in the future only stops new suggestions: an existing link stays.
+    const blocked = f.kind.value === 'transfer' || splitOn || !!editingRule || !!f.repeat.value;
+    if (blocked) editingDocId = null;
+    if (blocked) {
       html = '';
     } else if (editingDocId) {
       const d = ((financeCache && financeCache.docs) || []).find((x) => x.id === editingDocId);
       html = invoiceHint(d || { number: editingDocId, party: '' }, true);
-    } else {
+    } else if (f.date.value <= todayISO()) {
       const c = B.parseMoney(f.amount.value);
       if (!Number.isNaN(c) && c > 0 && f.date.value) {
         txSuggestion = invoiceSuggestion({ date: f.date.value, amount: f.kind.value === 'spend' ? -c : c, payee: f.payee.value, memo: f.note.value });
@@ -3331,7 +3332,16 @@
       const row = csv.rows[Number(sel.dataset.csvEnv)];
       row.envelopeId = sel.value;
       csv.picks.set(`${C.dupKey(row)}|${row.occurrence || 0}`, sel.value);
+      // A transfer between own accounts is not an invoice payment: drop any link.
+      if (sel.value === '__transfer' && csv.docPicks.has(row.pickId)) {
+        csv.docPicks.delete(row.pickId);
+        delete row.docId;
+        row.payee = row.rulePayee !== undefined ? row.rulePayee : row.bankPayee || row.payee;
+        const td = document.querySelector(`#csv-body .inv-slot[data-inv="${sel.dataset.csvEnv}"]`);
+        if (td && td.parentNode.firstChild.nodeType === 3) td.parentNode.firstChild.nodeValue = row.payee;
+      }
       renderCsvSummary();
+      fillInvoiceSlots();
     }));
     // Ticked by default; unticking it sticks until another file is chosen.
     if (csv.fixStart === undefined) csv.fixStart = true;
@@ -3370,7 +3380,7 @@
           fillInvoiceSlots(key);
         });
       } else {
-        if (row.envelopeId === '__transfer' || row.matchId) return; // a transfer between own accounts
+        if (row.envelopeId === '__transfer') return; // a transfer between own accounts
         const m = invoiceSuggestion({ date: row.date, amount: row.amount, payee: row.bankPayee || row.payee, memo: row.note }, taken);
         if (!m) return;
         slot.innerHTML = invoiceHint(m, false);
@@ -3678,7 +3688,7 @@
         if (onBudget && !envelopeId && !other && t.amount < 0) envelopeId = toCategorise();
         const tx = {
           id: newId(), date: t.date, payee: t.payee, note: t.note, amount: t.amount,
-          envelopeId, accountId: acct.id, ...(t.docId ? { docId: t.docId } : {}), importKey: `bank:${C.dupKey({ ...t, payee: t.bankPayee || t.payee })}`,
+          envelopeId, accountId: acct.id, ...(t.docId && !other && t.envelopeId !== '__transfer' ? { docId: t.docId } : {}), importKey: `bank:${C.dupKey({ ...t, payee: t.bankPayee || t.payee })}`,
         };
         budget.transactions.push(tx);
         if (other) {
