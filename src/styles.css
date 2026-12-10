@@ -10,7 +10,7 @@
 
 :root {
   --bw: 3px; --bw-thin: 2px; --shadow-x: 4px; --shadow-y: 4px; --radius: 0px; --radius-lg: 0px;
-  --series-1: #2a78d6; --series-2: #eb6834; --series-3: #12895f; --series-4: #b57a00;
+  --series-1: #2a78d6; --series-2: #eb6834; --series-3: #12895f; --series-4: #8b5e3c;
   --series-5: #c94f80; --series-6: #008300; --series-7: #6250d6;
   --paper: #f4efe4; --card: #fffdf8; --card-2: #f7f2e8; --ink: #161616; --muted: #6b655a; --rule: #d8cfbb;
   --edge: #161616; --shadow: #161616; --field: #fff;
@@ -574,6 +574,7 @@ table.register td.neg { color: var(--bad); }
 .recap > * { grid-column: span 2; }
 .recap .hero-card { grid-column: 1 / -1; background: var(--coral); color: #161616; background-image: radial-gradient(rgba(0,0,0,.13) 1.2px, transparent 1.5px); background-size: 9px 9px; }
 .recap .hero-card h2 { color: #161616; }
+:root[data-style="classic"] .recap .hero-card .recap-title { color: #fff; } /* large text: 3.1:1 on the coral is enough; the ink shadow stays a shadow */
 .recap-title { font: var(--display-style) var(--display-weight) 64px/1 var(--font-num); letter-spacing: var(--display-track); margin: 4px 0 8px; text-shadow: var(--shadow-x) var(--shadow-y) 0 #161616; }
 .recap .wide { grid-column: span 3; }
 .recap .full { grid-column: 1 / -1; }
