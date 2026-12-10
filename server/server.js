@@ -2198,9 +2198,24 @@ function createApp({
     stream.pipe(res);
   }
 
-  const server = http.createServer(async (req, res) => {
-    const { pathname } = new URL(req.url, 'http://localhost');
+  // A request target the app cannot route ("//", "///", a bad port, a bad
+  // percent-escape) gets a 400. A target starting with "//" is refused too:
+  // the URL parser would read its first part as a host name.
+  function routePath(req) {
+    let pathname;
     try {
+      if (String(req.url).startsWith('//')) throw new Error('not a path');
+      ({ pathname } = new URL(req.url, 'http://localhost'));
+      decodeURIComponent(pathname);
+    } catch {
+      throw new HttpError(400, 'Bad request.');
+    }
+    return pathname;
+  }
+
+  async function handle(req, res) {
+    try {
+      const pathname = routePath(req);
       if (pathname.startsWith('/api/')) {
         // Requests that change something must come from this site's own pages.
         // Browsers always send Origin on such requests; tools like the admin
@@ -2237,11 +2252,28 @@ function createApp({
       }
       if (err instanceof HttpError) {
         sendJson(res, err.status, { error: err.message });
+      } else if (err instanceof URIError) {
+        // A route that decodes part of the path met a bad percent-escape.
+        sendJson(res, 400, { error: 'Bad request.' });
       } else {
         console.error(err);
         sendJson(res, 500, { error: 'Something went wrong on the server.' });
       }
     }
+  }
+
+  // The last line of defence: nothing one request does may stop the server
+  // for everyone else (an unhandled rejection would end the process).
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((err) => {
+      console.error('Unexpected error while answering a request:', err);
+      try {
+        if (res.headersSent) res.destroy();
+        else sendJson(res, 500, { error: 'Something went wrong on the server.' });
+      } catch {
+        res.destroy();
+      }
+    });
   });
 
   server.on('close', () => {
