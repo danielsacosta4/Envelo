@@ -1,0 +1,29 @@
+/* Saving status, on every page (0.4.1): while changes are not saved (offline, a failed or
+   refused save, a version to pick) a strip at the top of the page says so, and it stays in view
+   when the page scrolls. The error banner sticks just below it. Both styles; tokens only. */
+
+.save-status {
+  position: sticky; top: 0; z-index: 41; margin: 0;
+  padding: 8px 16px; padding-top: calc(8px + env(safe-area-inset-top));
+  background: var(--card); color: var(--ink); border-bottom: var(--bw-thin) solid var(--rule);
+  font: 600 13.5px/1.35 var(--font-ui); overflow-wrap: anywhere;
+}
+/* Nothing to say: no strip (the element stays, so screen readers hear the next message). */
+.save-status:empty { padding: 0; border: 0; }
+.save-status::before {
+  content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%;
+  background: var(--muted); vertical-align: 1px;
+}
+.save-status.bad::before { background: var(--bad); }
+.save-status:empty::before { content: none; }
+:root[data-style="studio"] .save-status { font-weight: 500; }
+
+/* A failed save's message stays in view while the page scrolls (below the strip). */
+#error:not([hidden]) {
+  position: sticky; top: var(--save-status-h, 0px); z-index: 40;
+  max-height: 40vh; overflow-y: auto; overscroll-behavior: contain;
+}
+
+@media print {
+  .save-status { display: none !important; }
+}

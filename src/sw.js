@@ -3,10 +3,10 @@
 // updates show up straight away; the copy is only used when offline.
 // (Browsers only run service workers over HTTPS or on localhost.)
 
-const CACHE = 'envelo-0.4.0';
+const CACHE = 'envelo-0.4.1';
 const SHELL = [
   '/', '/manifest.webmanifest',
-  '/src/styles.css', '/src/layout.css', '/src/studio.css', '/src/studio-plans.css', '/src/studio-reports.css', '/src/studio-ledger.css', '/src/match.css', '/src/company.css', '/src/app.js', '/src/budget.js', '/src/finance.js', '/src/loans.js', '/src/bank-csv.js', '/src/charts.js',
+  '/src/styles.css', '/src/layout.css', '/src/studio.css', '/src/studio-plans.css', '/src/studio-reports.css', '/src/studio-ledger.css', '/src/match.css', '/src/company.css', '/src/status.css', '/src/app.js', '/src/budget.js', '/src/finance.js', '/src/loans.js', '/src/bank-csv.js', '/src/charts.js',
   '/src/sounds.js', '/src/vendor/qrcode.js',
   '/src/brand/logo.svg', '/src/brand/favicon.svg', '/src/brand/icon-192.png',
   '/src/fonts/dm-serif-display-latin-400-normal.woff2', '/src/fonts/dm-serif-display-latin-400-italic.woff2',

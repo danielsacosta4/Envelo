@@ -183,6 +183,48 @@
     el.classList.toggle('sync-error', isError);
   }
 
+  // Why changes are not saved yet: null (nothing waiting), 'offline', 'retry' (a failed request,
+  // tried again), 'refused' (the server will not take this copy) or 'conflict' (a version to pick).
+  // It shows in Settings and in the status strip at the top of every page, which stays in view.
+  let saveIssue = null;
+  let saveIssueDetail = '';
+  // Whether the last copy of unsent changes could be stored on this device. If not, closing
+  // the tab loses them, and the page says so instead of saying they are kept.
+  let pendingKept = true;
+  const NOT_STORED = 'They could not be stored on this device, so they are only in this tab: keep it open';
+  function saveIssueText() {
+    switch (saveIssue) {
+      case 'offline': return pendingKept
+        ? 'Offline: changes are kept on this device and sent when you are back online.'
+        : `Offline: changes are not saved. ${NOT_STORED} until you are back online.`;
+      case 'retry': return `Not saved: ${saveIssueDetail} Retrying…${pendingKept ? '' : ` ${NOT_STORED}.`}`;
+      case 'refused': return pendingKept ? 'Not saved. Your changes are kept on this device.' : `Not saved. ${NOT_STORED}.`;
+      case 'conflict': return 'Not saved: waiting for your choice of version.';
+      default: return '';
+    }
+  }
+  function setSaveIssue(kind, detail = '') {
+    saveIssue = kind;
+    saveIssueDetail = detail;
+    if (kind) setSync(saveIssueText(), true);
+    renderSaveStatus();
+  }
+  function renderSaveStatus() {
+    const el = $('#save-status');
+    if (!el) return;
+    const text = saveIssue ? saveIssueText()
+      : account && navigator.onLine === false ? 'Offline: changes you make are kept on this device and sent when you are back online.' : '';
+    if (el.textContent !== text) el.textContent = text;
+    el.classList.toggle('bad', !!saveIssue);
+  }
+  // The error banner sticks below the status strip, however tall the strip is.
+  if (window.ResizeObserver && $('#save-status')) {
+    new ResizeObserver(() => {
+      document.documentElement.style.setProperty('--save-status-h', `${$('#save-status').offsetHeight}px`);
+    }).observe($('#save-status'));
+  }
+  window.addEventListener('offline', renderSaveStatus);
+
   // Streaks walk the whole history: worked out once per change of the budget,
   // not on every redraw. Every change goes through scheduleSave, and a budget
   // from elsewhere is a new object, so either one starts a fresh cache.
@@ -231,16 +273,22 @@
       const res = await api('PUT', '/api/budget', body, { 'If-Match': String(revision) });
       revision = res.revision;
       dropPending();
+      setSaveIssue(null);
       const { savedAt } = res;
       setSync(`Saved ${new Date(savedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`);
     } catch (err) {
       if (err.status === 401) {
         // Keep the edits: they are sent once you sign in again.
         dirty = true;
-        keepPending();
+        const kept = keepPending();
         inFlight = false;
         forgetCachedData();
-        showAuth('Your session ended. Sign in again: your unsaved changes are kept on this device and sent when you do.');
+        const ended = 'Your session ended. Sign in again: your unsaved changes are kept on this device and sent when you do.';
+        showAuth(ended);
+        kept.then((ok) => {
+          if (ok || account || $('#auth-message').textContent !== ended) return;
+          $('#auth-message').textContent = 'Your session ended. Sign in again in this tab: your unsaved changes could not be stored on this device, and they are sent when you sign in as long as this tab stays open.';
+        });
         return;
       }
       if (err.status === 409) {
@@ -256,10 +304,11 @@
         // this device and try again only after the next change.
         dirty = true;
         keepPending();
-        setSync('Not saved', true);
+        setSaveIssue('refused');
+        // Whether the changes could be kept on this device is in the status strip above.
         showError(err.status === 413
-          ? `${err.message} Your changes are kept on this device. Remove old transactions or attachments you no longer need, or ask whoever runs Envelo to raise the proxy's upload limit.`
-          : `Not saved: ${err.message} Your changes are kept on this device. Undo the last change (Ctrl+Z) or fix the record named, and Envelo will try again.`);
+          ? `${err.message} Remove old transactions or attachments you no longer need, or ask whoever runs Envelo to raise the proxy's upload limit.`
+          : `Not saved: ${err.message} Undo the last change (Ctrl+Z) or fix the record named, and Envelo will try again.`);
         // Nothing left to undo (the page was reopened): offer the saved copy.
         if (err.status === 400 && !undoStack.length) {
           api('GET', '/api/budget').then((latest) => askConflict(latest, {
@@ -271,7 +320,7 @@
       }
       dirty = true;
       keepPending();
-      setSync(navigator.onLine === false ? 'Offline: changes are kept on this device and sent when you are back online.' : `Not saved: ${err.message} Retrying…`, true);
+      setSaveIssue(navigator.onLine === false ? 'offline' : 'retry', err.message);
       saveTimer = setTimeout(flush, 5000);
     } finally {
       inFlight = false;
@@ -299,7 +348,7 @@
     $('#conflict-text').textContent = words.text;
     const when = conflictLatest.savedAt ? new Date(conflictLatest.savedAt).toLocaleString() : '';
     $('#conflict-info').textContent = when ? `The other version was saved ${when}.` : '';
-    setSync('Waiting for your choice', true);
+    setSaveIssue('conflict');
     const d = $('#conflict-dialog');
     if (!d.open) d.showModal();
   }
@@ -307,6 +356,7 @@
     const latest = conflictLatest || {};
     conflictLatest = null;
     conflictPending = false;
+    setSaveIssue(null);
     $('#conflict-dialog').close();
     if (keepMine) {
       revision = latest.revision || 0;
@@ -1190,6 +1240,7 @@
     if (currentView === 'payees') renderPayees();
     if (currentView === 'recap') renderRecap();
     if (currentView === 'company') renderCompany();
+    renderSaveStatus();
   }
 
   // The sidebar: the current page, and every account with its balance (on budget first).
@@ -2072,6 +2123,7 @@
     hideToast();
     undoStack.length = 0;
     showError('');
+    setSaveIssue(null);
     $('#app').hidden = true;
     $('.bottom-nav').hidden = true;
     $('#auth').hidden = false;
@@ -2182,14 +2234,104 @@
     }
   });
 
-  // Unsaved changes are also kept on this device, so closing the app while
-  // offline loses nothing: they are sent the next time it opens.
+  // Unsaved changes are also kept on this device, so closing the app while offline loses
+  // nothing: they are sent the next time it opens. IndexedDB holds a budget of any size
+  // (localStorage only about 5 MB, some 17,000 transactions) and localStorage is the fallback.
+  // The latest copy also stays in this tab, so signing in again here sends it even when the
+  // device could store nothing. Writes run one after another: an older copy never lands last.
   const pendingKey = () => `envelo.pending.${account ? account.email : ''}`;
+  let pendingInTab = null; // { key, text }
+  let pendingStored = null; // { key, json, revision }: what the device holds, to skip rewriting it
+  let pendingChain = Promise.resolve(true);
+  let pendingSeq = 0;
+  let pendingDb = null;
+  function openPendingDb() {
+    if (!pendingDb) {
+      pendingDb = new Promise((resolve, reject) => {
+        const req = indexedDB.open('envelo', 1);
+        req.onupgradeneeded = () => req.result.createObjectStore('pending');
+        req.onsuccess = () => {
+          const db = req.result;
+          // Another tab (or a newer version) needs it: let go.
+          db.onversionchange = () => { db.close(); pendingDb = null; };
+          resolve(db);
+        };
+        req.onerror = () => reject(req.error);
+      });
+      pendingDb.catch(() => { pendingDb = null; });
+    }
+    return pendingDb;
+  }
+  async function pendingStore(mode, fn) {
+    const db = await openPendingDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('pending', mode);
+      const req = fn(tx.objectStore('pending'));
+      tx.oncomplete = () => resolve(req.result);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Not stored.'));
+    });
+  }
+  async function storePending(key, text) {
+    try {
+      await pendingStore('readwrite', (s) => s.put(text, key));
+      try { localStorage.removeItem(key); } catch { /* ignore */ }
+      return true;
+    } catch { /* no IndexedDB here, or it is full */ }
+    try {
+      localStorage.setItem(key, text);
+      // An older copy left in IndexedDB must not be read instead of this one.
+      await pendingStore('readwrite', (s) => s.delete(key)).catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  // Resolves to whether the copy is stored on this device.
   function keepPending() {
-    try { localStorage.setItem(pendingKey(), JSON.stringify({ revision, budget })); } catch { /* full or blocked */ }
+    const key = pendingKey();
+    const json = budgetJSON();
+    const text = `{"revision":${Number(revision) || 0},"budget":${json}}`;
+    pendingInTab = { key, text };
+    const seq = ++pendingSeq;
+    if (pendingStored && pendingStored.key === key && pendingStored.json === json && pendingStored.revision === revision) return pendingChain;
+    const rev = revision;
+    pendingChain = pendingChain.then(() => storePending(key, text)).then((ok) => {
+      pendingStored = ok ? { key, json, revision: rev } : null;
+      if (seq === pendingSeq && ok !== pendingKept) {
+        pendingKept = ok;
+        if (saveIssue) setSaveIssue(saveIssue, saveIssueDetail);
+      }
+      return ok;
+    });
+    return pendingChain;
   }
   function dropPending() {
-    try { localStorage.removeItem(pendingKey()); } catch { /* ignore */ }
+    const key = pendingKey();
+    pendingInTab = null;
+    pendingStored = null;
+    pendingKept = true;
+    ++pendingSeq;
+    pendingChain = pendingChain.then(async () => {
+      try { localStorage.removeItem(key); } catch { /* ignore */ }
+      await pendingStore('readwrite', (s) => s.delete(key)).catch(() => {});
+      return true;
+    });
+    return pendingChain;
+  }
+  async function readPending() {
+    const key = pendingKey();
+    await pendingChain.catch(() => {});
+    if (pendingInTab && pendingInTab.key === key) return pendingInTab.text;
+    try {
+      const text = localStorage.getItem(key);
+      if (text) return text;
+    } catch { /* blocked */ }
+    try {
+      const text = await pendingStore('readonly', (s) => s.get(key));
+      if (typeof text === 'string') return text;
+    } catch { /* none */ }
+    return null;
   }
 
   async function loadBudget() {
@@ -2198,11 +2340,13 @@
     budget = res.budget ? B.fromJSON(res.budget, { trusted: true }) : B.create();
     revision = res.revision || 0;
     setSync('');
+    setSaveIssue(null);
     undoStack.length = 0;
     conflictPending = false;
     conflictLatest = null;
+    const text = await readPending();
     try {
-      const pending = JSON.parse(localStorage.getItem(pendingKey()) || 'null');
+      const pending = JSON.parse(text || 'null');
       if (pending && pending.budget) {
         const latest = { budget: res.budget, revision: res.revision || 0, savedAt: res.savedAt };
         budget = B.fromJSON(pending.budget, { trusted: true });
@@ -2908,7 +3052,7 @@
     if (account && B.applyRecurring(budget, todayISO()) > 0) { scheduleSave(); render(); }
     reloadFromServer();
   });
-  window.addEventListener('online', () => { if (dirty) flush(); });
+  window.addEventListener('online', () => { renderSaveStatus(); if (dirty) flush(); });
 
   // Keyboard shortcuts. Ignored while typing, except Escape (dialogs close by themselves).
   document.addEventListener('keydown', (ev) => {

@@ -5116,6 +5116,99 @@ const setAssigned = async (page, nth, value) => {
   await input.press('Tab');
 };
 
+// MONEY-8 + VS-3: a save that fails, or no connection, shows on every page and stays in view when
+// the page is scrolled; the unsent copy is kept on this device even when localStorage is full, and
+// when nothing can store it the page says so.
+check('save-error-visible', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.theme !== 'light' || ctx.width === 1000) return;
+  const inView = () => page.evaluate(() => {
+    const out = {};
+    for (const id of ['error', 'save-status']) {
+      const el = document.getElementById(id);
+      if (!el || el.hidden) { out[id] = null; continue; }
+      const b = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(b.left + b.width / 2, b.top + Math.min(b.height / 2, 10));
+      out[id] = { text: el.textContent.trim(), inView: b.height > 0 && b.top >= 0 && b.bottom <= innerHeight + 0.5, onTop: !!hit && el.contains(hit) };
+    }
+    return out;
+  });
+  let offline = false;
+  await withFakeSaves(page, (route) => (offline ? route.abort('internetdisconnected') : coJson(route, { error: 'This budget has data Envelo cannot accept: a fictional refusal for the check.' }, 400)), async () => {
+    // A refused save while scrolled to the bottom of the budget.
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const n = await page.locator('#envelope-rows input[data-env]:visible').count();
+    await setAssigned(page, n - 1, '7.77');
+    await page.waitForSelector('#error:not([hidden])', { timeout: 4000 })
+      .catch(async () => { throw new Error(`no error banner after a refused save: ${JSON.stringify(await page.evaluate(() => ({ sync: document.getElementById('sync').textContent, error: document.getElementById('error').outerHTML.slice(0, 200) })))}`); });
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await page.waitForTimeout(150);
+    let r = await inView();
+    if (!r.error || !r.error.inView || !r.error.onTop) throw new Error(`the "Not saved" banner is not in view when the page is scrolled: ${JSON.stringify(r.error)}`);
+    if (!r['save-status'] || !/not saved/i.test(r['save-status'].text) || !r['save-status'].inView) throw new Error(`no "Not saved" indicator in view: ${JSON.stringify(r['save-status'])}`);
+    await navTo(page, 'reports');
+    await page.waitForTimeout(150);
+    r = await inView();
+    if (!r['save-status'] || !r['save-status'].inView) throw new Error(`the "Not saved" indicator is gone on Reports: ${JSON.stringify(r['save-status'])}`);
+    await navTo(page, 'budget');
+    await page.waitForTimeout(150);
+
+    // Offline with localStorage full: the copy goes to IndexedDB and the page says it is kept.
+    await page.evaluate(() => {
+      window.__realSetItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function setItem(k, v) {
+        if (String(k).startsWith('envelo.pending.')) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+        return window.__realSetItem.call(this, k, v);
+      };
+    });
+    try {
+      offline = true;
+      await page.context().setOffline(true);
+      await setAssigned(page, n - 1, '8.88');
+      await page.waitForFunction(() => /offline/i.test((document.getElementById('save-status') || {}).textContent || ''), null, { timeout: 4000 })
+        .catch(() => { throw new Error('no offline indicator after a change while offline'); });
+      await page.waitForTimeout(600);
+      r = await inView();
+      if (!/kept on this device/i.test(r['save-status'].text)) throw new Error(`offline indicator says: ${r['save-status'].text}`);
+      const stored = await page.evaluate(() => new Promise((resolve) => {
+        const req = indexedDB.open('envelo');
+        req.onupgradeneeded = () => req.transaction.abort();
+        req.onerror = () => resolve(null);
+        req.onsuccess = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('pending')) { db.close(); return resolve(null); }
+          const g = db.transaction('pending').objectStore('pending').get('envelo.pending.demo@example.com');
+          g.onsuccess = () => { db.close(); resolve(g.result ? String(g.result).length : null); };
+          g.onerror = () => { db.close(); resolve(null); };
+        };
+      }));
+      if (!stored) throw new Error('the unsent copy was not stored in IndexedDB while localStorage was full');
+      await navTo(page, 'accounts');
+      await page.waitForTimeout(150);
+      r = await inView();
+      if (!r['save-status'] || !r['save-status'].inView || !/offline/i.test(r['save-status'].text)) throw new Error(`the offline indicator is gone on Accounts: ${JSON.stringify(r['save-status'])}`);
+      await navTo(page, 'budget');
+      await page.waitForTimeout(150);
+
+      // Nothing can store it: the page says plainly the changes are only in this tab.
+      await page.evaluate(() => {
+        window.__realPut = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function put() { throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); };
+      });
+      await setAssigned(page, n - 1, '9.99');
+      await page.waitForFunction(() => /only in this tab/i.test((document.getElementById('save-status') || {}).textContent || ''), null, { timeout: 4000 })
+        .catch(async () => { throw new Error(`when nothing can store the changes the page says: ${await page.evaluate(() => (document.getElementById('save-status') || {}).textContent)}`); });
+      const sync = await page.evaluate(() => document.getElementById('sync').textContent);
+      if (/kept on this device/i.test(sync)) throw new Error(`Settings still says the changes are kept: ${sync}`);
+    } finally {
+      await page.evaluate(() => {
+        if (window.__realSetItem) Storage.prototype.setItem = window.__realSetItem;
+        if (window.__realPut) IDBObjectStore.prototype.put = window.__realPut;
+      });
+      await page.context().setOffline(false);
+    }
+  });
+});
+
 // FLOW-5 + VS-2 + FLOW-12: when the session ends, the sign-in screen is all that shows: no drawer,
 // no toast with an Undo that would later save the undone value, no error from the old session.
 check('session-end-closes-dialogs', async (page, ctx) => {
