@@ -5573,7 +5573,7 @@
       return `<article class="card loan-card">
         <header class="loan-head">
           <h3>${esc(a.name)}</h3>
-          <span class="hint">${esc(String(a.loan.rate).replace('.', ','))}% a year · ${esc(money(a.loan.payment))} a month</span>
+          <span class="hint">${esc(String(a.loan.rate))}% a year · ${esc(money(a.loan.payment))} a month</span>
         </header>
         <div class="loan-top">
           <div><div class="label">Owed</div><div class="loan-owed">${esc(money(st.owed))}</div></div>
