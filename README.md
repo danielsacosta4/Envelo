@@ -268,7 +268,11 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
   works once and for 14 days, and ends when its share is stopped or its sender's
   account is deleted. A share made for an email without an account waits until
   that person registers, or signs in, through the link: registering the email
-  without it never gives access to the share.
+  without it never gives access to the share. If an account for that email
+  appears without the link, the owner's share list says so. A new link for
+  an email ends the sender's earlier one (the link dialog says so), and each
+  sender keeps at most 50 links: their expired ones go first, then their
+  oldest. With open sign-up, a link for another email is simply not used.
 
 ## CRM connection (business documents)
 
