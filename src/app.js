@@ -2411,10 +2411,12 @@
     loadCrm().then(() => { if (currentView === 'company' && crm.configured) refreshCompany(); });
     celebrateZeroArmed = true;
     // A brand-new budget gets the setup guide.
-    if (!budget.envelopes.length && !budget.accounts.length && !budget.transactions.length) openWelcome();
-    // The home-screen shortcut "Add a transaction" opens the form.
+    const firstRun = !budget.envelopes.length && !budget.accounts.length && !budget.transactions.length;
+    if (firstRun) openWelcome();
+    // The home-screen shortcut "Add a transaction" opens the form (not over the setup guide:
+    // there is nothing to add to yet).
     if (new URLSearchParams(location.search).get('add') === '1') {
-      openTx();
+      if (!firstRun) openTx();
       // Only once: reloading the page must not open the form again.
       try { history.replaceState(history.state, '', location.pathname + location.hash); } catch { /* ignore */ }
     }
@@ -3739,7 +3741,12 @@
     if (k === 'n' || k === 'N') { ev.preventDefault(); openTx(); }
     else if (k === 'e' || k === 'E') { ev.preventDefault(); openNewEnvelope(); }
     else if (k === 'm' || k === 'M') { ev.preventDefault(); openMove({}); }
-    else if (k === '/') { ev.preventDefault(); goTo('search'); }
+    else if (k === '/') {
+      // A new search: from another page, the box and filters of the last one are cleared.
+      ev.preventDefault();
+      if (currentView !== 'search') resetSearchFilters();
+      goTo('search');
+    }
     else if (k === 'ArrowLeft') { month = B.shiftMonth(month, -1); render(); }
     else if (k === 'ArrowRight') { month = B.shiftMonth(month, 1); render(); }
     else if (k === 't' || k === 'T') { month = thisMonth(); render(); }
@@ -5324,7 +5331,11 @@
         <p>Every ${esc(currencyWord())} you have gets a job: you put money into envelopes like Groceries or Holidays, and spend from them. Three quick steps and you are set.</p>
         <label>Your currency <select id="w-currency">${[...$('#currency').options].map((o) => `<option ${o.value === w.currency ? 'selected' : ''}>${o.value}</option>`).join('')}</select></label>
         <div class="row"><button type="button" class="btn primary" id="w-next">Next</button><button type="button" class="btn" data-action="close-dialog">Skip the guide</button></div>`;
-      $('#w-currency').addEventListener('change', (ev) => { w.currency = ev.target.value; budget.currency = w.currency; });
+      // Taken at once (shown and saved), so skipping the guide keeps it too.
+      $('#w-currency').addEventListener('change', (ev) => {
+        w.currency = ev.target.value;
+        if (budget.currency !== w.currency) attempt(() => { budget.currency = w.currency; }, null, { quiet: `Currency set to ${w.currency}` });
+      });
     } else if (w.step === 1) {
       body.innerHTML = `${dots}<h2>Your main account</h2>
         <p>Where your money is today, like your current account. You can add more later.</p>

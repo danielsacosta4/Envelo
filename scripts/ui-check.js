@@ -7484,6 +7484,85 @@ check('undo-unlabelled-change-own-step', async (page, ctx) => {
   });
 });
 
+// FLOW-10: a currency picked in the setup guide counts at once, also when the guide is then
+// skipped: the page shows it and it is saved (it used to stay unseen and be saved, unasked, with
+// the next unrelated change). A fictional account of its own with an empty budget.
+check('welcome-currency-then-skip', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const B = require('../src/budget.js');
+  const api = new URL(page.url()).origin;
+  const u = await ownAccount(api, 'welcome', B.create(), 'tabs');
+  const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addCookies(u.cookieFor(api));
+  try {
+    const p = await context.newPage();
+    await p.goto(`${api}/`);
+    await p.waitForSelector('#welcome-dialog[open] #w-currency', { timeout: 8000 });
+    await p.selectOption('#w-currency', 'GBP');
+    await p.click('#welcome-body [data-action="close-dialog"]');
+    await p.waitForFunction(() => !document.getElementById('welcome-dialog').open, null, { timeout: 3000 });
+    const shown = await p.$eval('#currency', (s) => s.value);
+    if (shown !== 'GBP') throw new Error(`after picking GBP and skipping the guide the page uses ${shown}`);
+    let saved = null;
+    for (let i = 0; i < 40 && saved !== 'GBP'; i++) { await p.waitForTimeout(100); saved = (await u.server()).budget.currency; }
+    if (saved !== 'GBP') throw new Error(`the server has ${saved}, not the GBP picked`);
+  } finally {
+    await context.close();
+  }
+});
+
+// FLOW-13: the home-screen shortcut (/?add=1) opened by someone with a brand-new budget shows the
+// setup guide alone, not the transaction drawer stacked over it (there is nothing to add to yet).
+check('add-shortcut-not-over-welcome', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const B = require('../src/budget.js');
+  const api = new URL(page.url()).origin;
+  const u = await ownAccount(api, 'addlink', B.create(), 'welcome');
+  const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addCookies(u.cookieFor(api));
+  try {
+    const p = await context.newPage();
+    await p.goto(`${api}/?add=1`);
+    await p.waitForSelector('#welcome-dialog[open]', { timeout: 8000 });
+    await p.waitForTimeout(400);
+    const r = await p.evaluate(() => ({ open: [...document.querySelectorAll('dialog[open]')].map((d) => d.id), search: location.search }));
+    if (r.open.join() !== 'welcome-dialog') throw new Error(`open over a new budget: ${r.open.join(', ')}`);
+    if (/add=1/.test(r.search)) throw new Error(`the address still asks for the form (${r.search})`);
+  } finally {
+    await context.close();
+  }
+});
+
+// FLOW-11: "/" from another page starts a new search: an empty box and no filters left from the
+// last search (typing used to append to the old words).
+check('slash-starts-new-search', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  let r = null;
+  try {
+    await navTo(page, 'search');
+    await page.fill('#search-q', 'Fictional old words');
+    const acct = await page.$eval('#search-account', (s) => (s.options[1] || {}).value || '');
+    if (acct) await page.selectOption('#search-account', acct);
+    await page.waitForTimeout(250);
+    await navTo(page, 'budget');
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    await page.keyboard.press('/');
+    await page.waitForFunction(() => !document.getElementById('view-search').hidden && document.activeElement === document.getElementById('search-q'), null, { timeout: 3000 });
+    await page.keyboard.type('zq');
+    r = await page.evaluate(() => ({ q: document.getElementById('search-q').value, acct: document.getElementById('search-account').value }));
+  } finally {
+    await page.evaluate(() => {
+      const q = document.getElementById('search-q');
+      q.value = '';
+      q.dispatchEvent(new Event('input', { bubbles: true }));
+      document.getElementById('search-account').value = '';
+    });
+    await navTo(page, 'budget');
+  }
+  if (r.q !== 'zq') throw new Error(`after "/" and typing "zq" the search box reads "${r.q}"`);
+  if (r.acct !== '') throw new Error('after "/" the account filter from the last search is still set');
+});
+
 // APP-LEDGER minor: Undo of a row deleted from the keyboard (Ctrl+Z, or Enter on the toast's Undo)
 // puts focus on the row it brings back, not on <body> or the next row.
 check('undo-delete-focus-on-row', async (page, ctx) => {
