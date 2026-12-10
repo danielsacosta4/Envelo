@@ -1645,12 +1645,21 @@
     }
     const problems = trusted ? [] : validateBudget(obj);
     if (problems.length) throw new Error(`This budget has data Envelo cannot accept: ${problems.slice(0, 3).join('; ')}.`);
+    // A month key like "2025-13" (a mistyped or foreign file) would hold money no month shows:
+    // fold it into the month it rolls over to ("2026-01"), adding to what is there.
+    const assignments = {};
+    for (const [m, row] of Object.entries(obj.assignments)) {
+      const key = MONTH_RE.test(m) || !/^\d{4}-\d{2}$/.test(m) ? m : shiftMonth(m, 0);
+      if (key === m && !(key in assignments)) { assignments[key] = row; continue; }
+      const into = (assignments[key] = { ...(assignments[key] || {}) });
+      for (const [id, v] of Object.entries(row)) into[id] = (into[id] || 0) + v;
+    }
     return ensureAccounts({
       version: 1,
       currency: obj.currency || 'EUR',
       envelopes: obj.envelopes,
       transactions: obj.transactions,
-      assignments: obj.assignments,
+      assignments,
       accounts: Array.isArray(obj.accounts) ? obj.accounts : [],
       recurring: Array.isArray(obj.recurring) ? obj.recurring : [],
       hiddenGroups: Array.isArray(obj.hiddenGroups) ? obj.hiddenGroups : [],
@@ -1727,8 +1736,10 @@
       let cents;
       if (iAmount >= 0) cents = parseMoney(get(iAmount));
       else cents = (parseMoney(get(iIn) || '0') || 0) - (parseMoney(get(iOut) || '0') || 0);
-      const payee = get(iPayee);
-      if (!date || Number.isNaN(cents) || cents === 0 || /^transfer\s*(?::|to\s|from\s)/i.test(payee)) {
+      // Cut to what a saved budget allows (as the Actual import does), so a long
+      // field cannot make the budget unsaveable; an amount past the limit is skipped.
+      const payee = get(iPayee).slice(0, 500);
+      if (!date || Number.isNaN(cents) || cents === 0 || Math.abs(cents) > MAX_CENTS || /^transfer\s*(?::|to\s|from\s)/i.test(payee)) {
         result.skipped++;
         continue;
       }
@@ -1740,7 +1751,9 @@
         group = category.slice(0, idx).trim();
         category = category.slice(idx + 1).trim();
       }
-      const notes = get(iNotes);
+      category = category.slice(0, 200);
+      group = group.slice(0, 200);
+      const notes = get(iNotes).slice(0, 2000);
       const key = [date, payee, cents, category, notes].join('|');
       if (have.get(key) > 0) {
         have.set(key, have.get(key) - 1);
@@ -1751,7 +1764,7 @@
       // The account first: a row in an off-budget account has no envelope.
       // Without an Account column rows go to the first budget account; an
       // account the file names that does not exist yet is made on budget.
-      const accountName = get(iAccount);
+      const accountName = get(iAccount).slice(0, 200);
       const acct = accountName
         ? b.accounts.find((a) => a.name.toLowerCase() === accountName.toLowerCase())
         : b.accounts.find((a) => !a.offBudget) || b.accounts[0];
@@ -2166,8 +2179,9 @@
 
   // What is overspent in `month` and comes off next month's Ready to Assign:
   // envelopes that carry their overspending do not count (it stays in them).
-  function overspentComingOff(b, month) {
-    const envs = viewIn(ledgerIndex(b), month).groups.flatMap((g) => g.envelopes);
+  // Pass the month's view when there is one: it is not built again.
+  function overspentComingOff(b, month, view) {
+    const envs = (view || viewIn(ledgerIndex(b), month)).groups.flatMap((g) => g.envelopes);
     return envs.filter((e) => e.available < 0 && !e.inbox && !carriesIn(b.envelopes.find((x) => x.id === e.id) || {}, month))
       .reduce((t, e) => t - e.available, 0);
   }

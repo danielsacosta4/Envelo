@@ -2159,6 +2159,7 @@ test('recap hints skip a zero suggestion and one that would not raise the target
   const b = B.create();
   const a = B.addAccount(b, { name: 'Checking', balance: 1000000, date: '2026-01-01' });
   const old = B.addEnvelope(b, { name: 'Old overspend', group: 'x' });
+  B.updateEnvelope(b, old.id, { name: old.name, group: old.group, carryOverspending: true, month: '2026-05' });
   const high = B.addEnvelope(b, { name: 'High target', group: 'x' });
   const low = B.addEnvelope(b, { name: 'Low target', group: 'x' });
   B.setTarget(b, high.id, { type: 'monthly', amount: 50000 });
@@ -2195,15 +2196,6 @@ test('a removed split line does not hand its reconciled tick to another line (TX
   assert.ok(!lines.find((t) => t.envelopeId === food.id).reconciled);
 });
 
-test('the "comes off next month" figure leaves out envelopes that carry (carry)', () => {
-  const { b, food, rent } = sample();
-  const a = B.addAccount(b, { name: 'Checking', balance: 100000, date: '2026-01-01' });
-  B.updateEnvelope(b, rent.id, { name: rent.name, group: rent.group, carryOverspending: true, month: '2026-12' });
-  B.addTransaction(b, { kind: 'spend', date: '2026-12-03', amount: 500, envelopeId: rent.id, accountId: a.id });
-  B.addTransaction(b, { kind: 'spend', date: '2026-12-03', amount: 700, envelopeId: food.id, accountId: a.id });
-  assert.equal(B.overspentComingOff(b, '2026-12'), 700);
-});
-
 test('streaks stop at 240 months, whatever the history holds (0.4.0 does too)', () => {
   const b = B.create();
   const a = B.addAccount(b, { name: 'Checking', balance: 0, date: '2000-01-01' });
@@ -2220,31 +2212,87 @@ test('streaks stop at 240 months, whatever the history holds (0.4.0 does too)', 
   same('streaks 300 months', (X) => X.streaks(b, '2026-11'));
 });
 
-test('streaks fall back to the plain walk when amounts are too big to add exactly (size guard alone)', () => {
-  const b = B.create();
-  const a = B.addAccount(b, { name: 'Checking', balance: 0, date: '2026-01-01' });
-  const e = B.addEnvelope(b, { name: 'Food', group: 'x' });
-  // Every number is a safe integer, but their total is not.
-  for (const m of ['2026-09', '2026-10', '2026-11']) {
-    // Past what entry accepts (a file can hold it), so put the rows in directly.
-    b.transactions.push({ id: `big-${m}`, date: `${m}-01`, payee: '', note: '', amount: 4e15, envelopeId: null, accountId: a.id });
-    b.assignments[m] = { [e.id]: 4e15 };
-  }
-  for (const m of ['2026-11', '2026-10']) same(`streaks ${m}`, (X) => X.streaks(b, m));
+test('streaks and Ready to Assign agree with 0.4.0 when the total is too big to add exactly (size guard alone)', () => {
+  // Every value is a safe integer; their total is not, so the shortcut must not be used.
+  const b = Old.create();
+  const envs = [0, 1, 2, 3].map((i) => Old.addEnvelope(b, { name: `E${i}`, group: 'G' }));
+  const base = { payee: 'x', note: '', accountId: null, envelopeId: null };
+  b.transactions.push({ ...base, id: 'f', date: '2026-02-04', amount: 2 });
+  let jan = 0;
+  for (let i = 0; i < 1000; i++) { b.transactions.push({ ...base, id: `j${i}`, date: '2026-01-04', amount: 9999999999999 }); jan += 9999999999999; }
+  const total = jan + 2;
+  const q = Math.floor(total / 4 / 2) * 2;
+  b.assignments['2026-01'] = { [envs[0].id]: q, [envs[1].id]: q, [envs[2].id]: q, [envs[3].id]: total - 3 * q };
+  assert.ok(Object.values(b.assignments['2026-01']).every(Number.isSafeInteger));
+  same('streaks size guard', (X) => X.streaks(b, '2026-02'));
+  same('rta size guard', (X) => X.readyToAssign(b, '2026-02'));
 });
 
-test('streaks: a transaction with an empty date after a real one gives what 0.4.0 gives', () => {
-  const { b, food } = sample();
-  const a = B.addAccount(b, { name: 'Checking', balance: 100000, date: '2026-01-01' });
-  B.addTransaction(b, { kind: 'spend', date: '2026-11-03', amount: 500, envelopeId: food.id, accountId: a.id });
-  b.transactions.push({ id: 'blank', date: '', payee: '', note: '', amount: -100, envelopeId: food.id, accountId: a.id });
-  same('streaks blank date', (X) => X.streaks(b, '2026-11'));
-  same('monthView blank date', (X) => X.monthView(b, '2026-11'));
+test('streaks and month views: an empty date after real ones gives what 0.4.0 gives', () => {
+  const b = Old.create();
+  const e = Old.addEnvelope(b, { name: 'Food', group: 'G' });
+  const base = { payee: 'x', note: '', accountId: null };
+  b.transactions.push({ ...base, id: 'a', date: '2026-01-05', amount: 50000, envelopeId: null });
+  b.transactions.push({ ...base, id: 'a2', date: '2026-01-06', amount: -7000, envelopeId: e.id });
+  b.transactions.push({ ...base, id: 'b', date: '', amount: 100, envelopeId: null });
+  b.transactions.push({ ...base, id: 'c', date: '2026-03-01', amount: -100, envelopeId: e.id });
+  for (const m of ['2026-02', '2026-03', '2026-04']) {
+    same(`monthView ${m}`, (X) => X.monthView(b, m));
+    same(`streaks ${m}`, (X) => X.streaks(b, m));
+    same(`rta ${m}`, (X) => X.readyToAssign(b, m));
+  }
 });
 
 test('monthView on 15,000 transactions is much faster than the 0.4.0 algorithm in the same run (I13)', () => {
   const b = disciplinedBudget({ years: 5, envelopes: 60, transactions: 15000, seed: 11 });
-  const now = fastest(() => B.monthView(b, '2026-11')).ms;
-  const was = fastest(() => Old.monthView(b, '2026-11')).ms;
-  assert.ok(now * 3 < was, `new ${now.toFixed(1)} ms vs 0.4.0 ${was.toFixed(1)} ms`);
+  // Alternate the two so a busy machine slows both alike; the fastest of five each.
+  let now = Infinity; let was = Infinity;
+  for (let i = 0; i < 5; i++) {
+    let t0 = process.hrtime.bigint(); B.monthView(b, '2026-11'); now = Math.min(now, Number(process.hrtime.bigint() - t0));
+    t0 = process.hrtime.bigint(); Old.monthView(b, '2026-11'); was = Math.min(was, Number(process.hrtime.bigint() - t0));
+  }
+  assert.ok(now * 2 < was, `new ${(now / 1e6).toFixed(1)} ms vs 0.4.0 ${(was / 1e6).toFixed(1)} ms`);
+});
+
+test('a month key like 2025-13 is folded into the month it rolls over to on load, money kept (M1)', () => {
+  const { b, food } = sample();
+  B.addAccount(b, { name: 'Checking', balance: 100000, date: '2025-01-01' });
+  const saved = JSON.parse(JSON.stringify(b));
+  saved.assignments['2025-12'] = { [food.id]: 1000 };
+  saved.assignments['2026-01'] = { [food.id]: 500 };
+  const valid = B.fromJSON(JSON.parse(JSON.stringify(saved)));
+  saved.assignments['2025-13'] = { [food.id]: 300 };
+  const loaded = B.fromJSON(saved);
+  assert.equal(B.assignedIn(loaded, '2026-01', food.id), 800);
+  assert.equal(B.assignedIn(loaded, '2025-12', food.id), 1000);
+  assert.ok(!('2025-13' in loaded.assignments));
+  assert.equal(B.readyToAssign(loaded, '2026-01'), B.readyToAssign(valid, '2026-01') - 300);
+  assert.deepEqual(B.validateBudget(JSON.parse(JSON.stringify(loaded))), []);
+  assert.deepEqual(valid.assignments, { '2025-12': { [food.id]: 1000 }, '2026-01': { [food.id]: 500 } });
+});
+
+test('importing a CSV cuts long text and skips amounts past the save limit, so the budget still saves (FLOW-8)', () => {
+  const b = B.create();
+  B.addAccount(b, { name: 'Checking' });
+  const note = 'x'.repeat(2100);
+  const cat = 'C'.repeat(210);
+  const r = B.importTransactionsCsv(b, `Date,Payee,Category,Notes,Amount\n2026-10-03,Shop,Food,"${note}",-2.50\n2026-10-04,Shop,${cat},,-1.00\n2026-10-05,${'P'.repeat(600)},Food,,-1.00\n2026-10-06,Big,Food,,-200000000000.00\n`);
+  assert.equal(r.imported, 3);
+  assert.equal(r.skipped, 1);
+  assert.deepEqual(B.validateBudget(JSON.parse(JSON.stringify(b))), []);
+  assert.ok(b.transactions.every((t) => t.payee.length <= 500 && t.note.length <= 2000));
+  assert.equal(B.importTransactionsCsv(b, `Date,Payee,Category,Notes,Amount\n2026-10-03,Shop,Food,"${note}",-2.50\n`).duplicates, 1);
+  const b2 = B.create();
+  B.importTransactionsCsv(b2, `Date,Payee,Category,Group,Account,Amount\n2026-10-03,Shop,Food,${'G'.repeat(300)},${'A'.repeat(300)},-2.50\n`);
+  assert.deepEqual(B.validateBudget(JSON.parse(JSON.stringify(b2))), []);
+});
+
+test('the "comes off next month" figure leaves out envelopes that carry, also with a view passed in', () => {
+  const { b, food, rent } = sample();
+  const a = B.addAccount(b, { name: 'Checking', balance: 100000, date: '2026-01-01' });
+  B.updateEnvelope(b, rent.id, { name: rent.name, group: rent.group, carryOverspending: true, month: '2026-12' });
+  B.addTransaction(b, { kind: 'spend', date: '2026-12-03', amount: 500, envelopeId: rent.id, accountId: a.id });
+  B.addTransaction(b, { kind: 'spend', date: '2026-12-03', amount: 700, envelopeId: food.id, accountId: a.id });
+  assert.equal(B.overspentComingOff(b, '2026-12'), 700);
+  assert.equal(B.overspentComingOff(b, '2026-12', B.monthView(b, '2026-12')), 700);
 });

@@ -916,7 +916,7 @@
     const hasTargets = budget.envelopes.some((e) => e.target && !B.isHidden(budget, e));
     // Overspending this month only comes off Ready to Assign next month; say so.
     // Envelopes that carry their overspending keep it: it does not come off.
-    const over = B.overspentComingOff(budget, month);
+    const over = B.overspentComingOff(budget, month, view);
     const overLine = over > 0 && month === thisMonth()
       ? `<div class="over-line">${esc(money(over))} overspent: it comes off next month. <button type="button" class="link" data-action="cover-all">Cover it now</button></div>`
       : '';
@@ -3078,7 +3078,9 @@
       case 'cover': openMove({ to: btn.dataset.id, cover: true }); break;
       case 'cover-all': {
         const back = focusAfter(btn, ev, { safe: ['#kpis .kpi.rta'] });
-        const over = viewFor(month).groups.flatMap((g) => g.envelopes).filter((e) => e.available < 0 && !e.inbox);
+        // Like the line says: an envelope that carries its overspending keeps it.
+        const over = viewFor(month).groups.flatMap((g) => g.envelopes)
+          .filter((e) => e.available < 0 && !e.inbox && !B.carriesIn(budget.envelopes.find((x) => x.id === e.id) || {}, month));
         const total = over.reduce((t, e) => t - e.available, 0);
         if (over.length) {
           attempt(() => { for (const e of over) B.setAssigned(budget, month, e.id, e.assigned - e.available); },
