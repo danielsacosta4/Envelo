@@ -409,3 +409,14 @@
   :root[data-style="studio"] #envelope-rows .env-row { align-items: start; }
   :root[data-style="studio"] #envelope-rows .env-row > .c[data-label] { display: grid; grid-template-rows: auto 34px; align-items: center; justify-items: start; min-width: 0; }
 }
+
+/* The tight bands keep the envelope name its 140px now that the table shares the header's edge (VIS-5): from 900 to 999px,
+   and from 1200 to 1399px beside the details column, the rows, group headers and column headings take the band's 12px inset
+   and 8px name gap (layout.css), and from 1200 to 1399px the page keeps the 24px gutter of 900-1199 (head, KPIs, every page). */
+@media (min-width: 900px) and (max-width: 999px), (min-width: 1200px) and (max-width: 1399px) {
+  :root[data-style="studio"] #envelope-rows :is(.env-row, .gh, .env-head) { padding-left: 12px; padding-right: 12px; }
+  :root[data-style="studio"] #envelope-rows .env-cell { gap: 8px; }
+}
+@media (min-width: 1200px) and (max-width: 1399px) {
+  :root[data-style="studio"] :is(#page-head, #kpis.kpis, .layout) { padding-left: 24px; padding-right: 24px; }
+}
