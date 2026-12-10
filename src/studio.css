@@ -92,7 +92,7 @@
 
 :root[data-style="studio"] #envelope-rows input.amt {
   width: 104px; font: 500 14.5px/1.2 var(--font-num); letter-spacing: 0; font-variant-numeric: tabular-nums; color: var(--ink);
-  border: var(--bw) solid transparent; border-radius: var(--radius); padding: 6px 8px;
+  border: var(--bw) solid transparent; border-radius: var(--radius); padding: 6px 8px; background: transparent;
 }
 :root[data-style="studio"] #envelope-rows input.amt:hover { border-color: var(--rule); background: var(--card); }
 :root[data-style="studio"] #envelope-rows input.amt:focus { border-color: var(--focus-c); background: var(--card); color: var(--ink); box-shadow: 0 0 0 2px var(--focus-c); outline: none; }
@@ -145,7 +145,7 @@
 
 /* ===== Studio global components (Task 8, core). Everything below is scoped to Studio so Classic is untouched. ===== */
 :root[data-style="studio"] body { font-weight: 400; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
-:root[data-style="studio"] h2 { font: 600 14px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; margin: 0 0 12px; }
+:root[data-style="studio"] h2:not(.side-h) { font: 600 14px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; margin: 0 0 12px; }
 :root[data-style="studio"] .sub-h { font: 600 12px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted); }
 :root[data-style="studio"] kbd { font: 600 12px/1 var(--font-ui); border: 1px solid var(--edge); border-radius: 5px; box-shadow: none; background: var(--card-2); padding: 3px 6px; }
 :root[data-style="studio"] .hint, :root[data-style="studio"] .optional { font-weight: 400; }
@@ -335,3 +335,73 @@
 :root[data-style="studio"] #kpis .kpi { container-type: inline-size; }
 :root[data-style="studio"] #kpis .amount { white-space: nowrap; overflow-wrap: normal; font-size: clamp(11px, calc(165cqi / var(--len, 9)), 28px); }
 :root[data-style="studio"] #kpis .kpi.rta .amount { font-size: clamp(11px, calc(165cqi / var(--len, 9)), 34px); }
+
+/* ===== 0.4.2 Studio polish ===== */
+/* VIS-17: every page title is the same 22px, Company and Settings included. */
+:root[data-style="studio"] h2.page-h { font: 600 22px/1.2 var(--font-ui); letter-spacing: -.01em; text-transform: none; color: var(--ink); }
+:root[data-style="studio"] #view-settings h2.settings-title { grid-column: 1 / -1; margin: 0; font: 600 22px/1.2 var(--font-ui); letter-spacing: -.01em; }
+:root[data-style="studio"] #view-settings.layout.settings { max-width: 1320px; } /* the same left edge as the other pages */
+:root[data-style="studio"] .grow-row { align-items: flex-end; } /* an input and its button share a bottom edge */
+
+/* VIS-6: the recap banner and the streak card are calm Studio cards (a light tint, a hairline, normal weight) that follow the theme. */
+:root[data-style="studio"] .recap-banner, :root[data-style="studio"] .side-streak {
+  background: color-mix(in srgb, var(--amber) 12%, var(--card)); color: var(--ink); border: var(--bw) solid var(--rule); border-radius: var(--radius-lg);
+  box-shadow: none; font-weight: 500; --focus-c: inherit; --focus-ring: inherit;
+}
+:root[data-style="studio"] .recap-banner .hint, :root[data-style="studio"] .side-streak .hint { color: var(--muted); }
+:root[data-style="studio"] .recap-banner b { font: 600 16px/1.2 var(--font-ui); }
+:root[data-style="studio"] .recap-banner .icon { color: currentColor; }
+:root[data-style="studio"] .bigbar { height: 6px; border: none; border-radius: 999px; background: var(--rule); }
+:root[data-style="studio"] .bigbar > i { border-radius: 999px; }
+:root[data-style="studio"] .bigbar b { top: -3px; bottom: -3px; width: 2px; }
+
+/* VIS-7: coral stays for Ready to Assign, the selected row and focus. The pace marker and the current-month bar are ink. */
+:root[data-style="studio"] #kpis .pbar b { background: var(--ink); }
+:root[data-style="studio"] .insp-bar.current .insp-fill { background: var(--ink); opacity: 1; }
+
+/* VIS-8: the font shorthand on many rules resets tabular figures, so money lists lost their column alignment. Keep them everywhere
+   except the big KPI amounts, which are sized by length (lining figures). */
+:root[data-style="studio"] :not(#kpis .amount, #kpis .amount *) { font-variant-numeric: tabular-nums !important; }
+
+/* VIS-23: the money that flies after Fund/Assign uses the Studio face, not Classic's serif. */
+:root[data-style="studio"] .bill span { font-family: var(--font-ui); font-style: normal; font-weight: 600; }
+
+/* The four KPI cards share one size, set by the longest amount, so Ready to Assign is never the smaller one for one extra character. */
+:root[data-style="studio"] #kpis .amount { font-size: clamp(11px, calc(165cqi / max(var(--len, 9), var(--kpi-len, 1))), 28px); }
+:root[data-style="studio"] #kpis .kpi.rta .amount { font-size: clamp(11px, calc(165cqi / max(var(--len, 9), var(--kpi-len, 1))), 34px); }
+
+/* iOS zooms into a focused field under 16px: form fields are 16px on tablets, phones and touch screens (the page families set their own sizes, hence !important). */
+@media (max-width: 899px), (pointer: coarse) {
+  :root[data-style="studio"] :is(input, select, textarea):not([type="checkbox"], [type="radio"], [type="range"], [type="file"]) { font-size: 16px !important; }
+}
+
+/* VIS-28: a very long amount shortens (its full value is in the tooltip) instead of overlapping its neighbour. */
+:root[data-style="studio"] #envelope-rows .gh .tot { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+:root[data-style="studio"] #envelope-rows .avail { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+:root[data-style="studio"] #envelope-rows .fund-cell .btn { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* F3: from 900px the numeric columns are 76-110px wide: Spent and the group totals shrink with the length of the amount
+   (Spent: no change up to 9 characters), so a 5-digit figure stays in its column. --num-w is the narrowest numeric column. */
+@media (min-width: 900px) {
+  :root[data-style="studio"] #envelope-rows { --num-w: 110px; }
+  :root[data-style="studio"] #envelope-rows .spent { font-size: max(10px, min(14px, calc(var(--num-w) / (.6 * var(--len, 9))))); }
+  :root[data-style="studio"] #envelope-rows .gh .tot { font-size: max(10px, min(13px, calc((var(--num-w) - 10px) / (.6 * var(--len, 9))))); }
+}
+@media (min-width: 900px) and (max-width: 999px) { :root[data-style="studio"] #envelope-rows { --num-w: 76px; } }
+@media (min-width: 1000px) and (max-width: 1499px) { :root[data-style="studio"] #envelope-rows { --num-w: 88px; } }
+@media (min-width: 1200px) and (max-width: 1399px) { :root[data-style="studio"] #envelope-rows { --num-w: 84px; } }
+
+/* VIS-14, desktop: the Assigned total ends where the typed amounts in the rows do (the input's border and padding). */
+@media (min-width: 900px) {
+  :root[data-style="studio"] #envelope-rows .gh .tot:nth-child(2) { padding-right: 9px; }
+}
+/* VIS-14, phones: the group header's total sits over the Available column, and Assigned, Spent and Available
+   labels share one line (each value gets the same 34px box instead of lining up by baseline). */
+@media (max-width: 899px) {
+  :root[data-style="studio"] #envelope-rows .gh { grid-template-columns: minmax(0, 1fr) auto calc((100% - 20px) / 3); gap: 10px; }
+  :root[data-style="studio"] #envelope-rows .gh .gh-name { grid-column: 1; }
+  :root[data-style="studio"] #envelope-rows .gh .g-act { grid-column: 2; grid-row: 1; }
+  :root[data-style="studio"] #envelope-rows .gh .tot-avail { grid-column: 3; grid-row: 1; text-align: left; }
+  :root[data-style="studio"] #envelope-rows .env-row { align-items: start; }
+  :root[data-style="studio"] #envelope-rows .env-row > .c[data-label] { display: grid; grid-template-rows: auto 34px; align-items: center; justify-items: start; min-width: 0; }
+}

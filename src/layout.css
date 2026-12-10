@@ -77,10 +77,14 @@
   #sidebar { display: none; }
   .bottom-nav:not([hidden]) { display: grid; }
   #page-head { padding: calc(16px + env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 0 max(14px, env(safe-area-inset-left)); }
+  .layout { padding-left: max(14px, env(safe-area-inset-left)); padding-right: max(14px, env(safe-area-inset-right)); } /* the header's edge, so the page lines up under it */
   html { scroll-padding-bottom: calc(96px + env(safe-area-inset-bottom)); } /* a focused control scrolls clear of the fixed bottom tabs */
   /* Pages with no month header (Settings, Loans, Company, Recap) start below the status bar. The doubled :root outranks Studio's page paddings. */
   :root:root #page-head[hidden] ~ .layout { padding-top: calc(30px + env(safe-area-inset-top)); }
   #page-actions .btn.primary[data-action="new-tx"] { display: none; } /* the + tab adds a transaction */
+}
+@media (max-width: 899px) {
+  :root[data-style="studio"]:root #page-head[hidden] ~ :is(#view-goals, #view-loans).layout { padding-top: calc(20px + env(safe-area-inset-top)); }
 }
 @media (max-width: 700px) {
   :root:root #page-head[hidden] ~ .layout { padding-top: calc(18px + env(safe-area-inset-top)); }
@@ -157,13 +161,11 @@
   #envelope-rows .gh, #envelope-rows .env { grid-template-columns: minmax(120px, 1fr) 92px 76px 96px 150px; gap: 6px; }
   #envelope-rows .env { padding-left: 12px; padding-right: 12px; }
   #envelope-rows .gh { padding-left: 12px; padding-right: 12px; }
-  #view-budget.layout { padding-left: 16px; padding-right: 16px; }
   #envelope-rows .env-cell { gap: 8px; }
   :root[data-style="classic"] #envelope-rows .tile { width: 30px; height: 30px; font-size: 16px; }
 }
 /* 1200-1399px: the inspector column takes 316px, so the table gets its tightest columns. */
 @media (min-width: 1200px) and (max-width: 1399px) {
-  #view-budget.layout { padding-left: 16px; padding-right: 16px; }
   #envelope-rows .gh, #envelope-rows .env { grid-template-columns: minmax(120px, 1fr) 88px 84px 100px 116px; gap: 8px; }
   #envelope-rows .env, #envelope-rows .gh { padding-left: 12px; padding-right: 12px; }
   #envelope-rows .env-cell { gap: 8px; }

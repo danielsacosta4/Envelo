@@ -855,7 +855,7 @@
     const fund = isHiddenRow
       ? `<button type="button" class="btn sm" data-action="unhide-envelope" data-id="${esc(e.id)}">Unhide</button>`
       : e.underfunded
-        ? `<button type="button" class="btn sm fund" data-action="fund" data-id="${esc(e.id)}" data-amount="${e.needed}">Assign ${esc(money(e.needed))}</button>`
+        ? `<button type="button" class="btn sm fund" data-action="fund" data-id="${esc(e.id)}" data-amount="${e.needed}" title="Assign ${esc(money(e.needed))}">Assign ${esc(money(e.needed))}</button>`
         : e.target ? '<span class="stamp pill funded done">Funded ✓</span>' : '';
     const { text } = splitEmoji(e.name);
     const kids = e.kids || [];
@@ -871,7 +871,7 @@
         <div class="env-name"><button type="button" class="env-link" data-action="select-envelope" data-id="${esc(e.id)}" title="${esc(text)}">${esc(text)}</button>${e.overspent ? '<span class="stamp pill over">Overspent</span>' : ''}${shared ? '<span class="stamp pill shared" title="Shared with someone">Shared</span>' : ''}</div>
         ${goal}${family}${inboxNote}</div></div>
       <div class="c" data-label="Assigned"><input type="text" inputmode="decimal" class="amt ${state}" aria-label="Assigned to ${esc(e.name)}" value="${B.toInput(e.assigned)}" data-env="${esc(e.id)}"></div>
-      <div class="c spent" data-label="Spent">${esc(money(e.activity))}</div>
+      <div class="c spent" data-label="Spent" style="--len:${money(e.activity).length}">${esc(money(e.activity))}</div>
       <div class="c" data-label="Available">${chip(e)}</div>
       <div class="c fund-cell">${cell}</div>
     </div>`;
@@ -888,9 +888,9 @@
           <button type="button" class="group-toggle" data-action="toggle-group" data-group="${esc(g.name)}" aria-expanded="${!isCollapsed}">
             <span class="chev">${isCollapsed ? '▸' : '▾'}</span>${esc(g.name)}</button>
         </div>
-        <div class="tot">${esc(money(sum('assigned')))}</div>
-        <div class="tot">${esc(money(sum('activity')))}</div>
-        <div class="tot tot-avail ${availSum < 0 ? 'neg' : ''}">${esc(money(availSum))}</div>
+        <div class="tot" style="--len:${money(sum('assigned')).length}" title="${esc(money(sum('assigned')))}">${esc(money(sum('assigned')))}</div>
+        <div class="tot" style="--len:${money(sum('activity')).length}" title="${esc(money(sum('activity')))}">${esc(money(sum('activity')))}</div>
+        <div class="tot tot-avail ${availSum < 0 ? 'neg' : ''}" style="--len:${money(availSum).length}" title="${esc(money(availSum))}">${esc(money(availSum))}</div>
         <div class="g-act">${reordering ? moveButtons('move-group', `data-group="${esc(g.name)}"`, g.name)
           : `<button type="button" class="icon-text" data-action="new-envelope" data-group="${esc(g.name)}" title="Add an envelope to this group" aria-label="Add an envelope to ${esc(g.name)}">+</button><button type="button" class="icon-text" data-action="hide-group" data-group="${esc(g.name)}" title="Hide this group">Hide</button>`}</div>
       </div>
@@ -947,7 +947,10 @@
       <div class="kpi"><div class="label">Spent</div><div class="amount">${esc(money(spent))}</div></div>
       ${paceHtml}`;
     // Studio sizes each amount by its length (studio.css), so a long one shrinks and a normal one does not.
-    $('#kpis').querySelectorAll('.amount').forEach((a) => a.style.setProperty('--len', a.textContent.length));
+    // The four cards share the longest length, so Ready to Assign and its siblings shrink together (--kpi-len).
+    const kpiAmounts = [...$('#kpis').querySelectorAll('.amount')];
+    kpiAmounts.forEach((a) => a.style.setProperty('--len', a.textContent.length));
+    $('#kpis').style.setProperty('--kpi-len', Math.max(1, ...kpiAmounts.map((a) => a.textContent.length)));
 
     // A persistent live region (the cards are rebuilt each render): announce only real changes.
     // It also says reorder moves: what it last said about Ready to Assign is kept apart.
@@ -1112,7 +1115,7 @@
     const bars = history.map((h, i) => {
       const height = Math.round((Math.max(0, h.spent) / max) * 100);
       return `<li class="insp-bar${i === history.length - 1 ? ' current' : ''}${h.spent < 0 ? ' neg' : ''}">
-        <span class="sr-only">${esc(fmtMonth(h.month))}: </span><span class="insp-val">${esc(shortMoney(h.spent))}</span>
+        <span class="sr-only">${esc(fmtMonth(h.month))}: </span><span class="insp-val" title="${esc(money(h.spent))}">${esc(shortMoney(h.spent))}</span>
         <span class="insp-track" aria-hidden="true"><i class="insp-fill" style="height:${height}%"></i></span>
         <span class="insp-mon" aria-hidden="true">${esc(new Date(Number(h.month.slice(0, 4)), Number(h.month.slice(5, 7)) - 1, 1).toLocaleString(undefined, { month: 'short' }))}</span></li>`;
     }).join('');
@@ -1120,7 +1123,7 @@
     const paceLine = paceParts ? `<p class="insp-pace">${esc(paceParts.charAt(0).toUpperCase() + paceParts.slice(1))}</p>` : '';
     const recentHtml = recent.length
       ? `<ul class="insp-recent">${recent.map((t) => `<li><button type="button" class="insp-tx" data-action="edit-tx" data-id="${esc(t.id)}">
-          <span class="insp-tx-main"><span class="insp-tx-payee">${esc(t.payee || (t.amount > 0 ? 'Income' : 'Spending'))}</span><span class="insp-tx-date">${esc(fmtDay(t.date))}</span></span>
+          <span class="insp-tx-main"><span class="insp-tx-payee" title="${esc(t.payee || (t.amount > 0 ? 'Income' : 'Spending'))}">${esc(t.payee || (t.amount > 0 ? 'Income' : 'Spending'))}</span><span class="insp-tx-date">${esc(fmtDay(t.date))}</span></span>
           <span class="insp-tx-amt${t.amount > 0 ? ' in' : ''}">${t.amount > 0 ? '+' : ''}${esc(money(t.amount))}</span></button></li>`).join('')}</ul>`
       : '<p class="insp-empty">No transactions yet.</p>';
     const availCls = e.available < 0 ? 'neg' : e.available === 0 ? 'zero' : 'pos';
@@ -1659,12 +1662,14 @@
     // Printed, the page says which months it covers (the month picker is not printed).
     $('#report-range').textContent = `Last ${count} months: ${fmtMonth(r.months[0])} – ${fmtMonth(r.months[r.months.length - 1])}`;
 
+    const nb = (text) => `<span style="white-space:nowrap">${esc(text)}</span>`;
     $('#report-kpis').innerHTML = [
       ['Average income', money(Math.round(income / count)), 'per month'],
       ['Average spending', money(Math.round(spending / count)), 'per month'],
       ['Saved', money(net), income > 0 ? `${Math.round((net / income) * 100)}% of income` : ''],
-      ['Net worth', money(now.total), `on budget ${money(now.onBudget)} · off ${money(now.offBudget)}`],
-    ].map(([k, v, sub]) => `<div class="kpi"><div class="kpi-label">${esc(k)}</div><div class="kpi-value">${esc(v)}</div><div class="kpi-sub">${esc(sub)}</div></div>`).join('');
+      // The amounts here never break after their minus sign ("off -" / "€12,790.00"): each sits in a no-wrap span.
+      ['Net worth', money(now.total), `on budget ${nb(money(now.onBudget))} · off ${nb(money(now.offBudget))}`],
+    ].map(([k, v, sub]) => `<div class="kpi"><div class="kpi-label">${esc(k)}</div><div class="kpi-value">${esc(v)}</div><div class="kpi-sub">${sub.includes('<span') ? sub : esc(sub)}</div></div>`).join('');
     sizeKpiValues($('#report-kpis'));
 
     Charts.columns($('#chart-income'), {
@@ -2252,6 +2257,8 @@
     stopLive();
     shares = { outgoing: [], incoming: [] };
     document.querySelectorAll('.nav-shared').forEach((el) => { el.hidden = true; });
+    rememberNav('shared', false);
+    rememberNav('company', false);
     forgetCrm();
     currentView = 'budget';
     budget = B.create();
@@ -2283,10 +2290,25 @@
     inviteOnAuth(); // opened from an invite link: sign up for the invited email
   }
 
+  // Company and Shared appear once their data is known. This browser remembers what it saw last time, so
+  // the sidebar draws them at first paint instead of pushing the account list down twice a moment later.
+  const NAV_HINT_KEY = 'envelo.nav.';
+  function rememberNav(page, show) {
+    try { if (show) localStorage.setItem(NAV_HINT_KEY + page, '1'); else localStorage.removeItem(NAV_HINT_KEY + page); } catch { /* storage blocked: the page just pops in */ }
+  }
+  function restoreNav() {
+    for (const page of ['company', 'shared']) {
+      let on = false;
+      try { on = localStorage.getItem(NAV_HINT_KEY + page) === '1'; } catch { /* ignore */ }
+      if (on) document.querySelectorAll(`.nav-${page}`).forEach((el) => { el.hidden = false; });
+    }
+  }
+
   function showApp() {
     document.getElementById('boot')?.remove();
     $('#auth').hidden = true;
     $('#app').hidden = false;
+    restoreNav();
     // A link to a page (#reports), opened directly or before signing in, opens that page.
     const link = bootLink;
     bootLink = null;
@@ -4242,6 +4264,7 @@
     }));
     for (const id of Object.keys(sharedData)) if (!shares.incoming.some((sh) => sh.id === id)) delete sharedData[id];
     document.querySelectorAll('.nav-shared').forEach((el) => { el.hidden = !shares.incoming.length; });
+    rememberNav('shared', shares.incoming.length > 0);
     if (currentView === 'shared' && !shares.incoming.length) currentView = 'budget';
     else if (same) return;
     render();
@@ -4380,8 +4403,8 @@
         </form>` : ''}
         <h3 class="sub-h">This month</h3>
         <ul class="tx-list">${txs.length ? txs.map((t) => `<li>
-          <div class="tx-meta">${esc(t.date)} · ${esc(envName[t.envelopeId] || '')}${t.createdBy && t.createdBy !== me ? ` · by ${esc(t.createdBy)}` : ' · by you'}${t.note ? ` · ${esc(t.note)}` : ''}</div>
           <div><strong>${esc(t.payee || (t.amount > 0 ? 'Money added' : 'Spending'))}</strong></div>
+          <div class="tx-meta">${esc(fmtDay(t.date))} · ${esc(envName[t.envelopeId] || '')}${t.createdBy && t.createdBy !== me ? ` · by ${esc(t.createdBy)}` : ' · by you'}${t.note ? ` · ${esc(t.note)}` : ''}</div>
           <div class="tx-amt ${t.amount > 0 ? 'in' : ''}">${t.amount > 0 ? '+' : ''}${esc(fmt(t.amount))}</div>
           ${canEdit && t.createdBy === me ? `<button type="button" class="icon tx-del" data-action="delete-shared-tx" data-share="${esc(sh.id)}" data-id="${esc(t.id)}" aria-label="Delete">&times;</button>` : ''}
         </li>`).join('') : '<li class="tx-meta">Nothing added or spent this month.</li>'}</ul>
@@ -4947,7 +4970,7 @@
     $('#payee-rows').innerHTML = shown.length ? shown.map((p) => `<tr>
       <td class="sel"><input type="checkbox" data-payee-sel="${esc(p.name)}" ${payeeSelection.has(p.name) ? 'checked' : ''} aria-label="Select ${esc(p.name)}"></td>
       <td><button type="button" class="env-link" data-action="payee-transactions" data-payee="${esc(p.name)}" title="See its transactions">${esc(p.name)}</button>${p.rule ? ' <span class="stamp shared">Rule</span>' : ''}
-        <div class="payee-meta tx-meta">${p.count}× · ${esc(envName(p.envelopeId) || 'no envelope')} · ${esc(p.last)}</div></td>
+        <div class="payee-meta tx-meta">${p.count}× · ${esc(envName(p.envelopeId) || 'no envelope')} · ${esc(p.last ? fmtDay(p.last) : '')}</div></td>
       <td class="num">${p.count}</td>
       <td class="num ${p.total > 0 ? 'in' : ''}">${esc(money(p.total))}</td>
       <td>${esc(envName(p.envelopeId))}</td>
@@ -5306,7 +5329,7 @@
       <section class="card wide"><h2>Where it went</h2>
         ${r.top.length ? `<ul class="insight-list">${r.top.map((t) => `<li class="row" style="justify-content:space-between"><b>${esc(t.name)}</b>
           <span>${esc(money(t.amount))}${t.before ? ` <span class="hint">(${t.amount > t.before ? '▲' : '▼'} ${esc(money(Math.abs(t.amount - t.before)))})</span>` : ''}</span></li>`).join('')}</ul>` : '<p class="hint">No spending this month.</p>'}
-        ${r.biggest ? `<p class="hint">Biggest purchase: <b>${esc(r.biggest.payee || 'Unnamed')}</b>, ${esc(money(r.biggest.amount))} on ${esc(r.biggest.date)}${r.biggest.envelopeId ? ` (${esc(names[r.biggest.envelopeId] || '')})` : ''}.</p>` : ''}
+        ${r.biggest ? `<p class="hint">Biggest purchase: <b>${esc(r.biggest.payee || 'Unnamed')}</b>, ${esc(money(r.biggest.amount))} on ${esc(fmtDay(r.biggest.date))}${r.biggest.envelopeId ? ` (${esc(names[r.biggest.envelopeId] || '')})` : ''}.</p>` : ''}
       </section>
       ${r.goals.length ? `<section class="card full recap-mint"><h2>Goals</h2><ul class="insight-list">${r.goals.map((g) => `<li class="row" style="justify-content:space-between">
         <b>${esc(g.name)}</b><span>${Math.round(g.progress * 100)}% · ${g.change >= 0 ? '▲' : '▼'} ${esc(money(Math.abs(g.change)))}</span></li>`).join('')}</ul></section>` : ''}
@@ -6147,6 +6170,7 @@
     crm = status && typeof status === 'object' ? { ...CRM_OFF, ...status } : { ...CRM_OFF };
     crmKnown = true;
     document.querySelectorAll('.nav-company').forEach((el) => { el.hidden = !crm.configured; });
+    rememberNav('company', !!crm.configured);
     const field = $('#crm-url');
     if (crm.url && !crmUrlEdited && document.activeElement !== field) field.value = String(crm.url).replace(/\/$/, '');
     // Nothing from another CRM is shown (I9): after the address changes, or once the server says
