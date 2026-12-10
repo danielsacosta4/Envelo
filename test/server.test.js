@@ -3822,3 +3822,32 @@ test('with ALLOWED_HOSTS set, a proxy in the TRUST_PROXY list may name the host 
     console.warn = realWarn;
   }
 });
+
+test('with ALLOWED_HOSTS set, a listed proxy\'s X-Forwarded-Host must itself be listed: a local name, an IP or an empty value does not let another Host through', async () => {
+  const realWarn = console.warn;
+  console.warn = () => {};
+  const upstream = 'envelo-ct.home.example.net:3000';
+  try {
+    const s = await start({ allowedHosts: ['budget.example.com'], publicOrigin: 'https://own.example.org', trustProxy: ['127.0.0.1'] });
+    try {
+      for (const name of ['envelo', '127.0.0.1', '', 'localhost', 'budget.example.com, envelo']) {
+        const headers = `X-Forwarded-Host: ${name}\r\nX-Forwarded-For: 203.0.113.9\r\n`;
+        assert.equal(statusOf(await requestFor(s.base, upstream, '/', { headers })), 403, `X-Forwarded-Host: "${name}"`);
+        assert.equal(statusOf(await requestFor(s.base, upstream, '/api/registration', { headers })), 403, `X-Forwarded-Host: "${name}"`);
+      }
+      // A listed name, or PUBLIC_ORIGIN's, still passes.
+      for (const name of ['budget.example.com', 'own.example.org']) {
+        const headers = `X-Forwarded-Host: ${name}\r\nX-Forwarded-For: 203.0.113.9\r\n`;
+        assert.equal(statusOf(await requestFor(s.base, upstream, '/', { headers })), 200, `X-Forwarded-Host: "${name}"`);
+      }
+      // The Host header keeps its own rules: a local name or an IP there passes.
+      for (const host of ['envelo:3000', '127.0.0.1']) {
+        assert.equal(statusOf(await requestFor(s.base, host, '/', { headers: 'X-Forwarded-Host: rebind.attacker.example\r\n' })), 200, `Host: ${host}`);
+      }
+    } finally {
+      await s.close();
+    }
+  } finally {
+    console.warn = realWarn;
+  }
+});

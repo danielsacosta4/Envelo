@@ -2543,8 +2543,8 @@ function createApp({
   // and to the browser its requests are "same-origin". Local names
   // (localHostName) and a missing Host always pass, so the machine's own
   // address and `envelo` itself still work. From a proxy in TRUST_PROXY's
-  // list, the name in X-Forwarded-Host counts too (the last one: the nearest
-  // proxy's); with TRUST_PROXY=1 anyone could send that header.
+  // list, a listed name in X-Forwarded-Host counts too (the last one: the
+  // nearest proxy's); with TRUST_PROXY=1 anyone could send that header.
   const refusedHosts = new Set(); // logged once each (at most 20)
   function refusedHost(req) {
     if (!allowedNames || req.headers.host === undefined) return null;
@@ -2553,9 +2553,11 @@ function createApp({
       return name !== null && (allowedNames.has(name) || localHostName(name));
     };
     if (passes(req.headers.host)) return null;
+    // The forwarded name must be listed itself (PUBLIC_ORIGIN's counts): a
+    // local name, an IP or an empty value there proves nothing.
     const xfh = req.headers['x-forwarded-host'];
     const forwarded = trustedProxies && xfh !== undefined && viaTrustedProxy(req) ? String(xfh).split(',').pop() : null;
-    if (forwarded !== null && passes(forwarded)) return null;
+    if (forwarded !== null && allowedNames.has(hostName(forwarded))) return null;
     const asked = forwarded ?? req.headers.host;
     const shown = JSON.stringify(String(hostName(asked) ?? asked).trim().slice(0, 100));
     if (refusedHosts.size < 20 && !refusedHosts.has(shown)) {
@@ -2575,7 +2577,7 @@ function createApp({
   // Advice about how this Envelo is set up, in the health details.
   function setupNotes() {
     const notes = [];
-    if (!allowedNames) notes.push('ALLOWED_HOSTS is not set, so Envelo answers requests for any host name, also one that a site on the internet points at this machine (DNS rebinding). To refuse other names, set ALLOWED_HOSTS to the names people open Envelo at (ALLOWED_HOSTS=budget.example.com in /etc/envelo/envelo.env, then systemctl restart envelo); IP addresses, localhost and local names are always answered.');
+    if (!allowedNames) notes.push('ALLOWED_HOSTS is not set, so Envelo answers requests for any host name, also one that a site on the internet points at this machine (DNS rebinding). To refuse other names, set ALLOWED_HOSTS to the names people open Envelo at (ALLOWED_HOSTS=budget.example.com in /etc/envelo/envelo.env, then systemctl restart envelo); behind a proxy that rewrites Host, also add the name it passes on, or list the proxy in TRUST_PROXY. IP addresses, localhost and local names are always answered.');
     const trust = openTrustNote();
     if (trust) notes.push(trust);
     return notes;
