@@ -435,8 +435,54 @@
     return { cash, avgMonthlyBurn, months };
   }
 
-  // Daily projected balance for `days` days starting today. Scheduled items,
-  // transactions already entered with a future date, open sales invoices (on
+  // Repayments of the loans tracked on off-budget accounts (account.loan, see
+  // loans.js) from `today` to `end`: { date, amount } with amount positive. A
+  // loan is repaid from the budget when its last repayment came from a budget
+  // account (or none came in yet); one repaid from outside the budget is left
+  // out. The monthly payment falls on the day of the month of the last
+  // repayment, from the month after it (with none yet, on the day of the start
+  // date, after it); a day that has passed this month unpaid is not counted.
+  // The last one is only what is left, with the interest at the loan's rate.
+  // A month in `covered` ("<account id> YYYY-MM") already has a transfer to
+  // the loan in the forecast (scheduled, or entered with a future date), so it
+  // is not counted twice.
+  function loanRepayments(b, today, end, covered) {
+    const out = [];
+    for (const a of b.accounts || []) {
+      const loan = a && a.loan;
+      const payment = loan ? Number(loan.payment) : 0;
+      if (!a || !a.offBudget || !Number.isInteger(payment) || payment <= 0) continue;
+      const txs = (b.transactions || []).filter((t) => t.accountId === a.id);
+      let owed = -txs.reduce((s, t) => s + (Number(t.amount) || 0), 0);
+      if (!(owed > 0)) continue;
+      let last = null;
+      for (const t of txs) {
+        if (!(t.amount > 0) || t.adjustment || t.payee === 'Starting balance') continue;
+        if (!last || t.date > last.date) last = t;
+      }
+      if (last && !(last.transferId && budget().isOnBudget(b, last.toAccountId))) continue;
+      const anchor = last ? last.date : loan.startDate || txs.map((t) => t.date).sort()[0];
+      if (!anchor || !ISO_DAY.test(anchor)) continue;
+      const day = Number(anchor.slice(8, 10));
+      const rate = Number(loan.rate) || 0;
+      let month = last ? shiftMonth(monthOf(last.date), 1) : monthOf(anchor);
+      if (month < monthOf(today)) month = monthOf(today);
+      for (let guard = 0; owed > 0 && guard < 60; guard++, month = shiftMonth(month, 1)) {
+        const date = `${month}-${pad(Math.min(day, Number(lastDayOf(month).slice(8))))}`;
+        if (date > end) break;
+        if (date < today || (!last && date <= anchor)) continue;
+        const interest = Math.round((owed * rate) / 1200);
+        const pay = Math.min(owed + interest, payment);
+        owed += interest - pay;
+        if (!covered.has(`${a.id} ${month}`)) out.push({ date, amount: pay });
+      }
+    }
+    return out;
+  }
+
+  // Daily projected balance for `days` days starting today. Scheduled items
+  // (repeating transfers too), transactions already entered with a future
+  // date, repayments of tracked loans (loanRepayments), open sales invoices (on
   // their due date, overdue ones a week from today) and open bills (on their
   // due date, overdue ones today: they are still owed). An invoice without a
   // due date is due 30 days after its date. Documents in `linkedDocIds` are
@@ -453,11 +499,16 @@
       if (date > end) return;
       delta.set(date, (delta.get(date) || 0) + cents);
     };
+    // Months that already have a transfer into an account: "<account id> YYYY-MM".
+    const covered = new Set();
     for (const t of b.transactions || []) {
-      if (t.date > today && budget().isOnBudget(b, t.accountId)) put(t.date, t.amount);
+      if (t.date <= today) continue;
+      if (t.transferId && t.amount > 0) covered.add(`${t.accountId} ${monthOf(t.date)}`);
+      if (budget().isOnBudget(b, t.accountId)) put(t.date, t.amount);
     }
     for (const u of budget().upcoming(b, '0000-01-01', end)) {
       if (u.kind === 'transfer') {
+        covered.add(`${u.toAccountId} ${monthOf(u.date < today ? today : u.date)}`);
         const from = budget().isOnBudget(b, u.accountId);
         const to = budget().isOnBudget(b, u.toAccountId);
         if (from && !to) put(u.date, u.amount);
@@ -466,6 +517,7 @@
         put(u.date, u.amount);
       }
     }
+    for (const r of loanRepayments(b, today, end, covered)) put(r.date, -r.amount);
     for (const r of owedToYou(docs, today, { linkedDocIds }).rows) if (r.dueDate) put(r.overdue ? addDays(today, 7) : r.dueDate, r.outstanding);
     for (const r of billsToPay(docs, today, { linkedDocIds }).rows) if (r.dueDate) put(r.overdue ? today : r.dueDate, -r.outstanding);
     let balance = cashOnBudget(b, today);

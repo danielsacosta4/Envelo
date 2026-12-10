@@ -6037,7 +6037,7 @@
     }
     const last = pts[pts.length - 1];
     $('#co-forecast-note').textContent = last
-      ? `In 90 days: ${money(last.balance)}.${!fc.firstNegative && low.date ? ` Lowest ${money(low.balance)} on ${fmtDate(low.date)}.` : ''} From scheduled transactions, open invoices and open bills by due date.`
+      ? `In 90 days: ${money(last.balance)}.${!fc.firstNegative && low.date ? ` Lowest ${money(low.balance)} on ${fmtDate(low.date)}.` : ''} From scheduled transactions, loan repayments, open invoices and open bills by due date.`
       : '';
   }
 

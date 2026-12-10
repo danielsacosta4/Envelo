@@ -1088,3 +1088,86 @@ test('credit notes: same party only, earliest due first, never below zero; settl
   const part = doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 100000 }], { over: { status: 'partial', paid_amount: 120000 } });
   assert.equal(F.owedToYou([part], today).rows[0].vat, 561);
 });
+
+// A van loan tracked on an off-budget account, 285.00 a month paid from the bank on the 26th.
+function loanBudget() {
+  const L = require('../src/loans.js');
+  const b = B.create();
+  const chk = B.addAccount(b, { name: 'Conta', balance: 300000, date: '2026-06-01' });
+  const loan = B.addAccount(b, { name: 'Empréstimo carrinha', balance: -1450000, date: '2026-06-01', offBudget: true });
+  loan.loan = L.normalizeLoan({ rate: 4.2, payment: 28500, original: 1800000, startDate: '2026-06-01' });
+  const env = B.addEnvelope(b, { name: 'Prestação', group: 'Negócio' });
+  for (const m of ['06', '07', '08', '09', '10', '11']) {
+    B.addTransaction(b, { kind: 'income', date: `2026-${m}-01`, payee: 'Vendas', amount: 28500, accountId: chk.id });
+    B.addTransaction(b, { kind: 'transfer', date: `2026-${m}-26`, payee: 'Prestação', amount: 28500, envelopeId: env.id, accountId: chk.id, toAccountId: loan.id });
+  }
+  return { b, chk, loan, env, L };
+}
+// A repeating transfer as a scheduled rule stores it (batch TX lets transfers repeat).
+const monthlyTransfer = (b, from, to, amount, next, envelopeId = null) => {
+  const rule = { id: `rule-${to}-${next}`, kind: 'transfer', amount, payee: 'Transfer', note: '', envelopeId, accountId: from, toAccountId: to, freq: 'monthly', every: 1, next, day: Number(next.slice(8, 10)) };
+  b.recurring.push(rule);
+  return rule;
+};
+
+test('forecast: tracked loan repayments come off on the day the loan is paid each month', () => {
+  const { b } = loanBudget();
+  const today = '2026-12-10';
+  const f = F.forecast(b, [], { days: 90, today });
+  const at = (d) => f.points.find((p) => p.date === d).balance;
+  assert.equal(at('2026-12-25'), 300000);
+  assert.equal(at('2026-12-26'), 300000 - 28500);
+  assert.equal(at('2027-01-26'), 300000 - 2 * 28500);
+  assert.equal(at('2027-02-26'), 300000 - 3 * 28500);
+  assert.equal(f.points.at(-1).balance, 214500); // 9 Mar 2027
+});
+
+test('forecast: a loan repayment already scheduled or entered is not counted twice', () => {
+  const { b, chk, loan, env } = loanBudget();
+  const today = '2026-12-10';
+  const last = () => F.forecast(b, [], { days: 90, today }).points.at(-1).balance;
+  // December's repayment entered ahead with a future date: January and February come from the loan.
+  B.addTransaction(b, { kind: 'transfer', date: '2026-12-26', payee: 'Prestação', amount: 28500, envelopeId: env.id, accountId: chk.id, toAccountId: loan.id });
+  assert.equal(last(), 214500);
+  // The repayment as a monthly scheduled transfer from January: still three in all.
+  monthlyTransfer(b, chk.id, loan.id, 28500, '2027-01-26', env.id);
+  const f = F.forecast(b, [], { days: 90, today });
+  assert.equal(f.points.at(-1).balance, 214500);
+  assert.equal(f.points.find((p) => p.date === '2027-01-26').balance, 300000 - 2 * 28500);
+});
+
+test('forecast: monthly transfers to an off-budget account repeat; between budget accounts they cancel', () => {
+  const { b, chk } = loanBudget();
+  const savings = B.addAccount(b, { name: 'Poupança', balance: 0, date: '2026-06-01', offBudget: true });
+  const other = B.addAccount(b, { name: 'Conta 2', balance: 0, date: '2026-06-01' });
+  monthlyTransfer(b, chk.id, savings.id, 10000, '2026-12-15', b.envelopes[0].id);
+  monthlyTransfer(b, chk.id, other.id, 50000, '2026-12-16');
+  const f = F.forecast(b, [], { days: 90, today: '2026-12-10' });
+  assert.equal(f.points.find((p) => p.date === '2026-12-15').balance, 290000);
+  assert.equal(f.points.find((p) => p.date === '2027-01-15').balance, 300000 - 28500 - 20000);
+  assert.equal(f.points.at(-1).balance, 214500 - 3 * 10000);
+});
+
+test('forecast: loans paid from outside the budget, paid off or on budget are not projected; the last payment is what is left', () => {
+  const today = '2026-12-10';
+  const L = require('../src/loans.js');
+  const make = ({ owed, payment = 28500, offBudget = true, from = 'budget', rate = 0 }) => {
+    const b = B.create();
+    const chk = B.addAccount(b, { name: 'Conta', balance: 300000, date: '2026-06-01' });
+    const ext = B.addAccount(b, { name: 'Conta pessoal', balance: 900000, date: '2026-06-01', offBudget: true });
+    const loan = B.addAccount(b, { name: 'Empréstimo', balance: -(owed + 28500), date: '2026-06-01', offBudget });
+    loan.loan = L.normalizeLoan({ rate, payment, original: null, startDate: null });
+    B.addTransaction(b, { kind: 'transfer', date: '2026-11-03', amount: 28500, accountId: from === 'budget' ? chk.id : ext.id, toAccountId: loan.id,
+      envelopeId: from === 'budget' && offBudget ? B.addEnvelope(b, { name: 'Prestação', group: 'Negócio' }).id : null });
+    return F.forecast(b, [], { days: 90, today }).points;
+  };
+  const end = (points) => points.at(-1).balance;
+  assert.equal(end(make({ owed: 1000000 })), 300000 - 28500 - 3 * 28500); // 3 Dec passed unpaid: 3 Jan, 3 Feb, 3 Mar
+  assert.equal(end(make({ owed: 1000000, from: 'outside' })), 300000);
+  assert.equal(end(make({ owed: 0 })), 300000 - 28500);
+  assert.equal(end(make({ owed: 1000000, offBudget: false })), 300000 - 28500 - 1000000 - 28500 + 28500); // on budget: only its balance counts
+  // 300.00 left at 0%: 285.00 on 3 Jan and the last 15.00 on 3 Feb.
+  const short = make({ owed: 30000 });
+  assert.equal(short.find((p) => p.date === '2027-01-03').balance, 300000 - 28500 - 28500);
+  assert.equal(end(short), 300000 - 28500 - 30000);
+});
