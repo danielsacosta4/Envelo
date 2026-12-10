@@ -3936,7 +3936,7 @@
     } else if (f.date.value <= todayISO()) {
       const c = B.parseMoney(f.amount.value);
       if (!Number.isNaN(c) && c > 0 && f.date.value) {
-        txSuggestion = invoiceSuggestion({ date: f.date.value, amount: f.kind.value === 'spend' ? -c : c, payee: f.payee.value, memo: f.note.value });
+        txSuggestion = invoiceSuggestion({ date: f.date.value, amount: f.kind.value === 'spend' ? -c : c, payee: f.payee.value, memo: f.note.value }, undefined, txInvoicePool());
         if (txSuggestion) html = invoiceHint(txSuggestion, false);
       }
     }
@@ -4825,6 +4825,20 @@
     const found = pool.matcher ? pool.matcher(tx, { linkedDocIds: pool.skip }) : F.matchInvoice(tx, pool.docs, { linkedDocIds: pool.skip, today: todayISO() });
     const best = Array.isArray(found) ? found[0] : found;
     return best && usableDoc(best) ? best : null;
+  }
+  // The transaction form matches on every typing pause, so it keeps one pool and its matcher (with
+  // open credit notes, slow to build for a large CRM) until the documents, the budget (links are
+  // on its transactions: every change goes through scheduleSave) or the day change.
+  let txPool = null;
+  function txInvoicePool() {
+    if (!F || !financeCache || !financeCache.docs) return null;
+    const today = todayISO();
+    const p = txPool;
+    if (p && p.from === financeCache.docs && p.budget === budget && p.changeCount === changeCount && p.today === today) return p.pool;
+    const pool = invoicePool();
+    pool.matcher = F.invoiceMatcher(pool.docs, { today });
+    txPool = { from: financeCache.docs, budget, changeCount, today, pool };
+    return pool;
   }
   function invoiceHint(m, linked) {
     const what = `${esc(m.number || 'an invoice')}${partyName(m) ? ` from ${esc(partyName(m))}` : ''}`;

@@ -9472,4 +9472,43 @@ check('company-proxy-error-plain', async (page, ctx) => {
   });
 });
 
+// FINAL M4: the Add-transaction form builds its invoice matcher once per documents and budget version, not on every
+// typing pause; a change to the budget (a transaction linked to the invoice) builds it again, and that invoice is no
+// longer suggested. Saves are intercepted.
+check('tx-invoice-matcher-once', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  try {
+    await page.evaluate(() => {
+      window.__builds = 0;
+      for (const name of ['invoiceMatcher', 'matchInvoice']) {
+        const real = Finance[name];
+        Finance[name] = function counted(...args) { window.__builds++; return real.apply(this, args); };
+      }
+    });
+    const builds = () => page.evaluate(() => window.__builds);
+    await openTxIncome(page, '1230.00');
+    await page.waitForSelector('#tx-invoice .inv-suggest button', { timeout: 3000 });
+    for (const amount of ['55.00', '1230', '1230.00']) {
+      await page.fill('#tx-form input[name="amount"]', amount);
+      await page.waitForTimeout(250);
+    }
+    await page.fill('#tx-form input[name="payee"]', 'Cliente');
+    await page.waitForTimeout(250);
+    const hint = await page.textContent('#tx-invoice');
+    if (!/Looks like FT 26\/284 from Cliente Exemplo Lda/.test(hint.replace(/\s+/g, ' '))) throw new Error(`suggestion text: "${hint}"`);
+    const typed = await builds();
+    if (typed !== 1) throw new Error(`typing in the form built the invoice matcher ${typed} times, expected once`);
+    await page.click('#tx-invoice .inv-suggest button');
+    await page.click('#tx-submit');
+    await waitSaved(mock, (b) => b.transactions.some((t) => t.docId === 'moloni:FT 26/284'));
+    await openTxIncome(page, '1230.00');
+    await page.waitForTimeout(400);
+    if (await page.locator('#tx-invoice .inv-suggest').count()) throw new Error(`an invoice already linked is suggested again: "${await page.textContent('#tx-invoice')}"`);
+    if (await builds() !== 2) throw new Error(`after linking a transaction the matcher was built ${await builds() - 1} more times, expected once`);
+  } finally {
+    await mock.done();
+  }
+});
+
 main().catch((err) => { console.error(err); process.exit(1); });
