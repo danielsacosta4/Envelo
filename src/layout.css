@@ -337,3 +337,8 @@
 }
 @media print { :root[data-style="classic"] #kpis .kpi.rta { transform: none; } }
 @media (min-width: 900px) and (max-width: 1199px) { :root[data-style="classic"] #kpis .kpi.rta .amount { font-size: clamp(14px, calc(100cqw / 6.2), 28px); } }
+
+/* ---- 0.4.2 accessibility ---- */
+/* A11Y-8: the skip link stays off-screen (and out of the shell grid) until it has focus. */
+.skip-link { position: absolute; left: 8px; top: 8px; z-index: 1000; padding: 10px 14px; background: var(--ink); color: var(--paper); font: 700 14px/1 var(--font-ui); text-decoration: none; border-radius: var(--radius); transform: translateY(-200%); }
+.skip-link:focus { transform: none; outline: 2px solid var(--focus-c, var(--coral)); outline-offset: 2px; }

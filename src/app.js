@@ -955,7 +955,9 @@
     // A persistent live region (the cards are rebuilt each render): announce only real changes.
     // It also says reorder moves: what it last said about Ready to Assign is kept apart.
     const live = $('#rta-live');
-    const liveText = `${view.readyToAssign < 0 ? 'Assigned too much' : 'Ready to Assign'} ${money(view.readyToAssign)}`;
+    const newMonth = live && live.dataset.month && live.dataset.month !== month;
+    const liveText = `${newMonth ? `${fmtMonthLong(month)} ${month.slice(0, 4)}: ` : ''}${view.readyToAssign < 0 ? 'Assigned too much' : 'Ready to Assign'} ${money(view.readyToAssign)}`;
+    if (live) live.dataset.month = month;
     if (live && live.dataset.said !== liveText) { live.dataset.said = liveText; live.textContent = liveText; }
     const ready = $('#kpis .kpi.rta');
     const key = `envelo.cheered.${account ? account.email : ''}`;
@@ -1081,13 +1083,17 @@
   const sheetMQ = window.matchMedia('(max-width: 1199px)');
   const envNameButton = (id) => document.querySelector(`#envelope-rows button.env-link[data-action="select-envelope"][data-id="${CSS.escape(id)}"]`);
 
-  function selectEnvelope(id) {
+  function selectEnvelope(id, { keyboard = false } = {}) {
     const prev = selectedEnv;
     selectedEnv = id && budget.envelopes.some((e) => e.id === id) ? id : null;
     renderInspector();
     if (selectedEnv && sheetMQ.matches) {
       const close = $('#inspector-detail [data-action="close-inspector"]');
       if (close) close.focus();
+    } else if (selectedEnv && keyboard) {
+      // The column (1200px and up) comes last in the page: from the keyboard, go to it (Escape comes back).
+      const name = $('#insp-name');
+      if (name) { name.tabIndex = -1; name.focus(); }
     } else if (!selectedEnv && prev) {
       const b = envNameButton(prev);
       if (b) b.focus();
@@ -1297,6 +1303,10 @@
     for (const v of VIEWS) $(`#view-${v}`).hidden = v !== currentView;
     const tab = currentView === 'account' ? 'accounts' : currentView === 'recap' ? 'reports' : currentView;
     document.querySelectorAll('.bottom-nav [data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === tab));
+    // A11Y-8: the page's level-1 heading (read by screen readers) and the browser title name it.
+    const pageName = currentView === 'account' ? accountName(openAccountId) : PAGE_NAMES[currentView] || 'Envelo';
+    if ($('#view-title').textContent !== pageName) $('#view-title').textContent = pageName;
+    document.title = `${pageName} · Envelo`;
     // The page header: the month switcher where the month matters, and this page's actions.
     const monthless = ['settings', 'search', 'shared', 'accounts', 'loans', 'recap', 'company'].includes(currentView);
     $('#page-head .month-nav').hidden = monthless;
@@ -1333,6 +1343,11 @@
     renderSaveStatus();
     syncHistory(); // the address follows the page (also when it moved on its own, e.g. an account deleted)
   }
+
+  const PAGE_NAMES = {
+    budget: 'Budget', accounts: 'Accounts', search: 'Transactions', reports: 'Reports', recap: 'Monthly recap', goals: 'Goals',
+    loans: 'Loans', payees: 'Payees', shared: 'Shared with you', company: 'Company', settings: 'Settings',
+  };
 
   // The sidebar: the current page, and every account with its balance (on budget first).
   function renderSidebar(tab) {
@@ -2833,12 +2848,21 @@
     new MutationObserver(() => nameByHeading(d)).observe(d, { childList: true, subtree: true });
   }
 
+  // A11Y-8: "Skip to content" lands on the page's heading (the address is left alone: it names the page).
+  $('#app .skip-link').addEventListener('click', (ev) => {
+    ev.preventDefault();
+    $('#view-title').focus();
+  });
+
   function goTo(view) {
     currentView = view;
     closeDialogs();
     histPush = true; // a new page: a new history entry (render writes it)
     render();
     window.scrollTo(0, 0);
+    // A11Y-21: the new page's heading takes focus, so a screen reader says where you are and Tab
+    // goes on from the page (Transactions puts it in its search box instead).
+    if (view !== 'search') $('#view-title').focus({ preventScroll: true });
     viewOpened(view);
   }
   function viewOpened(view) {
@@ -3131,7 +3155,7 @@
         break;
       }
       case 'move-money': openMove({ from: btn.dataset.from || '' }); break;
-      case 'select-envelope': selectEnvelope(btn.dataset.id); break;
+      case 'select-envelope': selectEnvelope(btn.dataset.id, { keyboard: ev.detail === 0 && !ev.pointerType }); break;
       case 'close-inspector': selectEnvelope(null); break;
       case 'edit-target': openTarget(btn.dataset.id); break;
       case 'edit-tx': editTransaction(btn.dataset.id); txOpener = btn; break;

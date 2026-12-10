@@ -7496,6 +7496,83 @@ check('a11y-dialogs-named', async (page, ctx) => {
   }
 });
 
+// A11Y-8: one <main>, one level-1 heading naming the page, a page title naming it, and a skip
+// link (the first stop of the page) that lands on that heading.
+check('a11y-page-structure', async (page, ctx) => {
+  if (!A11Y_TWO(ctx) || !A11Y_VIEW_NAMES[ctx.view]) return;
+  const want = A11Y_VIEW_NAMES[ctx.view];
+  const r = await page.evaluate((v) => {
+    const shown = (e) => !e.closest('[hidden]') && getComputedStyle(e).display !== 'none';
+    const mains = [...document.querySelectorAll('main, [role="main"]')].filter(shown);
+    const h1 = [...document.querySelectorAll('h1, [role="heading"][aria-level="1"]')]
+      .filter((e) => shown(e) && (!e.hasAttribute('aria-level') || e.getAttribute('aria-level') === '1'));
+    const first = [...document.querySelectorAll('#app a[href], #app button, #app input, #app select')].find((e) => !e.closest('[hidden]') && !e.disabled);
+    return {
+      mains: mains.length,
+      inMain: mains.length === 1 && mains[0].contains(document.getElementById(`view-${v}`)),
+      h1: h1.map((e) => e.textContent.replace(/\s+/g, ' ').trim()),
+      title: document.title,
+      first: first ? `${first.tagName}.${first.className} ${first.getAttribute('href') || ''}` : '',
+    };
+  }, ctx.view);
+  const bad = [];
+  if (r.mains !== 1 || !r.inMain) bad.push(`${r.mains} visible <main> (view inside: ${r.inMain})`);
+  if (r.h1.length !== 1 || r.h1[0] !== want) bad.push(`level-1 headings ${JSON.stringify(r.h1)}, expected ["${want}"]`);
+  if (r.title !== `${want} · Envelo`) bad.push(`title "${r.title}"`);
+  if (!/^A\.skip-link/.test(r.first)) bad.push(`first stop is ${r.first}, not the skip link`);
+  else {
+    await page.keyboard.press('Shift');
+    await page.focus('#app a.skip-link');
+    await page.keyboard.press('Enter');
+    const at = await page.evaluate(() => { const a = document.activeElement; return a ? `${a.tagName} ${a.textContent.trim()}` : ''; });
+    if (at !== `H1 ${want}`) bad.push(`the skip link lands on "${at}"`);
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  }
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
+// A11Y-21: a page change moves focus to the new page's heading; a month change says the month;
+// the details panel takes focus when opened from the keyboard; the Company sync line is live.
+check('a11y-changes-announced', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const active = () => page.evaluate(() => { const a = document.activeElement; return a ? { id: a.id, text: a.textContent.trim().slice(0, 40), inInspector: !!a.closest('#inspector-detail') } : {}; });
+  const bad = [];
+  try {
+    await page.keyboard.press('Shift');
+    await page.focus('#sidebar .side-nav [data-view="reports"]');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !document.getElementById('view-reports').hidden, null, { timeout: 3000 });
+    let a = await active();
+    if (a.id !== 'view-title' || a.text !== 'Reports') bad.push(`after Reports focus is on #${a.id} "${a.text}"`);
+    await page.focus('#sidebar .side-nav [data-view="budget"]');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !document.getElementById('view-budget').hidden, null, { timeout: 3000 });
+    a = await active();
+    if (a.id !== 'view-title' || a.text !== 'Budget') bad.push(`after Budget focus is on #${a.id} "${a.text}"`);
+    // The month is said with Ready to Assign.
+    const next = await page.evaluate(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth() + 1, 1).toLocaleString(undefined, { month: 'long' }); });
+    await page.focus('#page-head [data-action="next-month"]');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(150);
+    const live = await page.evaluate(() => document.getElementById('rta-live').textContent);
+    if (!live.includes(next) || !/Ready to Assign/.test(live)) bad.push(`next month announced "${live}", expected the month ${next}`);
+    await page.focus('#page-head [data-action="this-month"]');
+    await page.keyboard.press('Enter');
+    // The details panel (a column at 1440) takes focus when opened with the keyboard.
+    await page.focus('#envelope-rows .env-link[data-action="select-envelope"]');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#inspector-detail:not([hidden])', { timeout: 3000 });
+    a = await active();
+    if (!a.inInspector) bad.push(`details opened from the keyboard: focus on #${a.id} "${a.text}"`);
+    await page.keyboard.press('Escape');
+    const liveSync = await page.evaluate(() => document.getElementById('co-sync-line').getAttribute('aria-live'));
+    if (liveSync !== 'polite') bad.push(`#co-sync-line aria-live is ${liveSync}`);
+  } finally {
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  }
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
   const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });

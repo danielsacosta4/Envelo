@@ -53,6 +53,7 @@
   </section>
 
   <div id="app" class="app-shell" hidden>
+  <a class="skip-link" href="#view-title">Skip to content</a>
   <aside id="sidebar" aria-label="Envelo">
     <button type="button" class="side-brand" data-view="budget" aria-label="Envelo, go to the budget">
       <img src="src/brand/logo.svg" alt="" width="28" height="28"><span>Envelo</span>
@@ -78,12 +79,13 @@
     </div>
   </aside>
 
-  <div class="shell-main">
+  <main class="shell-main" id="main">
+  <h1 id="view-title" class="sr-only" tabindex="-1">Budget</h1>
   <p id="save-status" class="save-status" role="status"></p>
   <header id="page-head">
     <nav class="month-nav" aria-label="Month">
       <button type="button" class="arr" data-action="prev-month" aria-label="Previous month">&lsaquo;</button>
-      <h1 id="month-label"></h1>
+      <h1 id="month-label" aria-level="2"></h1>
       <button type="button" class="arr" data-action="next-month" aria-label="Next month">&rsaquo;</button>
       <button type="button" class="today" data-action="this-month">Today</button>
     </nav>
@@ -106,7 +108,7 @@
 
   <h1 class="print-title">Envelo · <span id="print-month"></span></h1>
 
-  <main class="layout" id="view-budget">
+  <section class="layout" id="view-budget">
     <section class="budget-main">
       <div id="recap-banner"></div>
       <div class="toolbar">
@@ -134,7 +136,7 @@
       </div>
     </aside>
     <div id="inspector-backdrop" class="insp-backdrop" data-action="close-inspector" hidden></div>
-  </main>
+  </section>
 
   <section id="view-accounts" class="layout" hidden>
     <section class="card">
@@ -361,7 +363,7 @@
     <div class="toolbar co-toolbar">
       <div class="co-titles">
         <h2 class="page-h" id="co-title">Company</h2>
-        <p class="co-sync" id="co-sync-line"></p>
+        <p class="co-sync" id="co-sync-line" aria-live="polite"></p>
       </div>
       <button type="button" class="btn sm" id="co-sync-btn" data-action="crm-sync">Sync now</button>
     </div>
@@ -563,7 +565,7 @@
       </section>
     </div>
   </section>
-  </div>
+  </main>
   </div>
 
   <nav class="bottom-nav" aria-label="Sections" hidden>
