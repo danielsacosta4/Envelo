@@ -467,7 +467,7 @@
 
   function fundFx(prev, envIds) {
     const before = new Map(prev.groups.flatMap((g) => g.envelopes).map((e) => [e.id, e]));
-    const after = B.monthView(budget, month);
+    const after = viewFor(month);
     const now = new Map(after.groups.flatMap((g) => g.envelopes).map((e) => [e.id, e]));
     const changed = envIds.filter((id) => before.has(id) && now.has(id) && now.get(id).assigned > before.get(id).assigned);
     if (!changed.length) return;
@@ -598,6 +598,16 @@
   }
   let showHidden = false;
   let reordering = false; // Reorder mode: arrows on groups and envelopes
+
+  // A month's figures, worked out once per change of the budget (like the streaks): the redraw,
+  // the money animation and the checks around a change share them. Read-only.
+  const viewCache = new WeakMap();
+  function viewFor(m) {
+    let c = viewCache.get(budget);
+    if (!c || c.changeCount !== changeCount) { c = { changeCount, byMonth: new Map() }; viewCache.set(budget, c); }
+    if (!c.byMonth.has(m)) c.byMonth.set(m, B.monthView(budget, m));
+    return c.byMonth.get(m);
+  }
 
   // Funding state of an envelope with a target: full, partial or none.
   function fundState(e) {
@@ -1078,7 +1088,7 @@
   });
 
   function render() {
-    const view = B.monthView(budget, month);
+    const view = viewFor(month);
     const [y] = month.split('-');
     $('#month-label').innerHTML = `${esc(fmtMonthLong(month))} <span class="yr">${esc(y)}</span>`;
     $('#currency').value = budget.currency;
@@ -2215,7 +2225,7 @@
       case 'this-month': month = thisMonth(); render(); break;
       case 'fund': {
         const cur = B.assignedIn(budget, month, btn.dataset.id);
-        const prev = B.monthView(budget, month);
+        const prev = viewFor(month);
         const amount = Number(btn.dataset.amount);
         if (attempt(() => B.setAssigned(budget, month, btn.dataset.id, cur + amount), `Assigned ${money(amount)} to ${envName(btn.dataset.id)}`)) {
           fundFx(prev, [btn.dataset.id]);
@@ -2232,7 +2242,7 @@
       }
       case 'fund-all': {
         let total = 0;
-        const prev = B.monthView(budget, month);
+        const prev = viewFor(month);
         const snapshot = JSON.stringify(budget);
         const ok = attempt(() => { total = B.fundAllTargets(budget, month); });
         if (ok && total === 0) showError('There is no money in Ready to Assign to fund targets.');
@@ -2245,7 +2255,7 @@
       }
       case 'cover': openMove({ to: btn.dataset.id, cover: true }); break;
       case 'cover-all': {
-        const over = B.monthView(budget, month).groups.flatMap((g) => g.envelopes).filter((e) => e.available < 0 && !e.inbox);
+        const over = viewFor(month).groups.flatMap((g) => g.envelopes).filter((e) => e.available < 0 && !e.inbox);
         const total = over.reduce((t, e) => t - e.available, 0);
         if (over.length) {
           attempt(() => { for (const e of over) B.setAssigned(budget, month, e.id, e.assigned - e.available); },
@@ -2645,12 +2655,14 @@
       }
       const before = B.assignedIn(budget, month, t.dataset.env);
       if (cents === before) return;
-      const prev = B.monthView(budget, month);
-      const wasOk = prev.groups.flatMap((g) => g.envelopes).find((e) => e.id === t.dataset.env);
+      // One month view per change: the one from before (already drawn) and the redraw's.
+      const prev = viewFor(month);
+      const find = (v) => v.groups.flatMap((g) => g.envelopes).find((e) => e.id === t.dataset.env);
+      const wasOk = find(prev);
       if (attempt(() => B.setAssigned(budget, month, t.dataset.env, cents), `${envName(t.dataset.env)}: ${money(before)} → ${money(cents)}`)) {
         fundFx(prev, [t.dataset.env]);
-        const after = B.envelopeStatus(budget, t.dataset.env, month);
-        if (wasOk && wasOk.available >= 0 && after.available < 0) Sounds.play('thud');
+        const after = find(viewFor(month));
+        if (wasOk && wasOk.available >= 0 && after && after.available < 0) Sounds.play('thud');
       }
     } else if (t.id === 'currency') {
       attempt(() => { budget.currency = t.value; }, `Currency set to ${t.value}`);

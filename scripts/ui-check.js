@@ -4004,6 +4004,41 @@ check('print-from-settings', async (page, ctx) => {
   }
 });
 
+// I13: Assigned + Tab and Assign work out the month's figures once (the redraw), not again for
+// the money animation and the overspending check. Saves are intercepted.
+check('assign-one-month-view', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  await page.evaluate(() => {
+    window.__mv = 0;
+    window.__realMV = Budget.monthView;
+    Budget.monthView = function (...args) { window.__mv++; return window.__realMV.apply(this, args); };
+  });
+  try {
+    const ids = await page.evaluate(() => [...document.querySelectorAll('#envelope-rows input[data-env]')].filter((i) => i.offsetParent).map((i) => i.dataset.env));
+    const input = page.locator(`#envelope-rows input[data-env="${ids[0]}"]`);
+    const old = Number(await input.inputValue()) || 0;
+    await input.focus();
+    await page.keyboard.type((old + 25).toFixed(2));
+    await page.evaluate(() => { window.__mv = 0; });
+    await page.keyboard.press('Tab');
+    await page.waitForFunction((id) => document.activeElement && document.activeElement.dataset.env === id, ids[1], { timeout: 3000 });
+    let n = await page.evaluate(() => window.__mv);
+    if (n > 1) throw new Error(`Assigned + Tab worked out the month view ${n} times`);
+    const fund = page.locator('#envelope-rows [data-action="fund"]').first();
+    if (await fund.count()) {
+      await page.evaluate(() => { window.__mv = 0; });
+      await fund.click();
+      n = await page.evaluate(() => window.__mv);
+      if (n > 1) throw new Error(`Assign worked out the month view ${n} times`);
+    }
+  } finally {
+    await page.evaluate(() => { Budget.monthView = window.__realMV; });
+    await savedToMock(page);
+    await mock.done();
+  }
+});
+
 // ---- runner ----
 
 // 0.4.1 CSS-STUDIO: every text input shows a focus indicator (outline, ring or border change) that stands
