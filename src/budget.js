@@ -526,9 +526,12 @@
     });
   }
 
+  // Where a transaction given no account goes: the first budget account, made
+  // if there is no account at all. An off-budget account only when there is
+  // nothing else.
   function defaultAccountId(b) {
     if (!Array.isArray(b.accounts)) b.accounts = [];
-    return (b.accounts[0] || addAccount(b, { name: 'Main account' })).id;
+    return (b.accounts.find((a) => !a.offBudget) || b.accounts[0] || addAccount(b, { name: 'Main account' })).id;
   }
 
   // Bring an account in line with the bank. Any difference becomes an
@@ -1490,8 +1493,13 @@
       throw new Error('The CSV needs at least Date and Amount columns.');
     }
 
-    const seen = new Set(b.transactions.map((t) => t.importKey).filter(Boolean));
+    // Rows already imported, counted: a file can hold the same purchase twice
+    // on one day, and only copies beyond what the budget holds are new (as in
+    // the bank file import).
+    const have = new Map();
+    for (const t of b.transactions) if (t.importKey) have.set(t.importKey, (have.get(t.importKey) || 0) + 1);
     const byName = new Map(b.envelopes.map((e) => [e.name.toLowerCase(), e]));
+    if (!Array.isArray(b.accounts)) b.accounts = [];
     const result = { imported: 0, income: 0, duplicates: 0, skipped: 0, envelopesCreated: 0 };
 
     for (const r of rows.slice(1)) {
@@ -1515,13 +1523,25 @@
       }
       const notes = get(iNotes);
       const key = [date, payee, cents, category, notes].join('|');
-      if (seen.has(key)) { result.duplicates++; continue; }
+      if (have.get(key) > 0) {
+        have.set(key, have.get(key) - 1);
+        result.duplicates++;
+        continue;
+      }
 
+      // The account first: a row in an off-budget account has no envelope.
+      // Without an Account column rows go to the first budget account; an
+      // account the file names that does not exist yet is made on budget.
+      const accountName = get(iAccount);
+      const acct = accountName
+        ? b.accounts.find((a) => a.name.toLowerCase() === accountName.toLowerCase())
+        : b.accounts.find((a) => !a.offBudget) || b.accounts[0];
+      const onBudget = !acct || !acct.offBudget;
       const isIncome = INCOME_CATEGORIES.includes(category.toLowerCase())
         || group.toLowerCase() === 'income'
         || (!category && cents > 0);
       let envelopeId = null;
-      if (!isIncome) {
+      if (!isIncome && onBudget) {
         if (!category) { result.skipped++; continue; }
         let env = byName.get(category.toLowerCase());
         if (!env) {
@@ -1531,20 +1551,10 @@
         }
         envelopeId = env.id;
       }
-      const accountName = get(iAccount);
-      let accountId;
-      if (accountName) {
-        if (!Array.isArray(b.accounts)) b.accounts = [];
-        const acct = b.accounts.find((a) => a.name.toLowerCase() === accountName.toLowerCase())
-          || addAccount(b, { name: accountName });
-        accountId = acct.id;
-      } else {
-        accountId = defaultAccountId(b);
-      }
+      const accountId = acct ? acct.id : accountName ? addAccount(b, { name: accountName }).id : defaultAccountId(b);
       b.transactions.push({ id: newId(), date, payee, note: notes, amount: cents, envelopeId, accountId, importKey: key });
-      seen.add(key);
       result.imported++;
-      if (isIncome) result.income++;
+      if (isIncome && onBudget) result.income++;
     }
     return result;
   }

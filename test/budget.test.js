@@ -1330,6 +1330,52 @@ test('a split edited from any line keeps its bank import key: the same file impo
   assert.deepEqual(B.validateBudget(b), []);
 });
 
+test('transactions CSV: identical rows on one day all import, and the same file again adds none', () => {
+  const b = B.create();
+  B.addAccount(b, { name: 'Checking' });
+  const csv = [
+    'Account,Date,Payee,Notes,Category,Amount',
+    'Checking,2026-10-01,Employer,,Income,1000.00',
+    'Checking,2026-10-03,Cafe Central,,Food,-2.50',
+    'Checking,2026-10-03,Cafe Central,,Food,-2.50',
+    'Checking,2026-10-03,Parking,,Car,-1.20',
+    'Checking,2026-10-03,Parking,,Car,-1.20',
+    'Checking,2026-10-03,Parking,,Car,-1.20',
+  ].join('\n');
+  const r = B.importTransactionsCsv(b, csv);
+  assert.equal(r.imported, 6);
+  assert.equal(r.duplicates, 0);
+  assert.equal(b.transactions.reduce((s, t) => s + t.amount, 0), 100000 - 250 * 2 - 120 * 3);
+  const again = B.importTransactionsCsv(b, csv);
+  assert.equal(again.imported, 0);
+  assert.equal(again.duplicates, 6);
+  // A file with one more of them adds just that one.
+  const more = B.importTransactionsCsv(b, `${csv}\nChecking,2026-10-03,Parking,,Car,-1.20`);
+  assert.equal(more.imported, 1);
+  assert.equal(more.duplicates, 6);
+});
+
+test('transactions CSV: rows in an off-budget account get no envelope; without an Account column they go to a budget account', () => {
+  const b = B.create();
+  B.addAccount(b, { name: 'Checking', balance: 300000, date: '2026-10-01' });
+  const line = B.addAccount(b, { name: 'Credit line', balance: 0, offBudget: true });
+  const r = B.importTransactionsCsv(b, 'Account,Date,Payee,Category,Amount\nCredit line,2026-10-05,Hardware store,Home,-400.00\nCredit line,2026-10-06,Bank,,-3.00\n');
+  assert.equal(r.imported, 2);
+  for (const t of b.transactions.filter((x) => x.accountId === line.id)) assert.equal(t.envelopeId, null);
+  assert.equal(b.envelopes.length, 0, 'no envelope is created for off-budget rows');
+  assert.equal(B.readyToAssign(b, '2026-11'), 300000);
+
+  const c = B.create();
+  B.addAccount(c, { name: 'Car loan', balance: -1500000, date: '2026-10-01', offBudget: true });
+  const chk = B.addAccount(c, { name: 'Checking', balance: 300000, date: '2026-10-01' });
+  B.importTransactionsCsv(c, 'Date,Payee,Category,Amount\n2026-10-02,Employer,Income,2000.00\n2026-10-05,Grocer,Food,-150.00\n');
+  assert.equal(c.transactions.find((t) => t.payee === 'Employer').accountId, chk.id);
+  assert.equal(c.transactions.find((t) => t.payee === 'Grocer').accountId, chk.id);
+  const food = c.envelopes.find((e) => e.name === 'Food');
+  assert.equal(B.readyToAssign(c, '2026-10') + B.envelopeStatus(c, food.id, '2026-10').available, B.accountBalance(c, chk.id));
+  assert.deepEqual(B.validateBudget(c), []);
+});
+
 test('an unchanged edit of an Actual off-budget → budget transfer keeps its envelope', () => {
   const { b, car, chk, sav, loan } = everyKind();
   const carBefore = B.envelopeStatus(b, car.id, '2026-10').available;
