@@ -275,6 +275,7 @@
       dropPending();
       setSaveIssue(null);
       const { savedAt } = res;
+      refreshCachedBudget(body, res.revision, savedAt);
       setSync(`Saved ${new Date(savedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`);
     } catch (err) {
       if (err.status === 401) {
@@ -2334,6 +2335,18 @@
     return null;
   }
 
+  // The service worker keeps the last budget it fetched, for opening Envelo offline. After a save
+  // that copy is out of date: it is replaced, so an offline reload shows what was saved, with its
+  // revision, and not the copy from when the page was opened.
+  function refreshCachedBudget(body, rev, savedAt) {
+    if (!window.caches || !navigator.serviceWorker || !navigator.serviceWorker.controller) return;
+    const text = `{"budget":${body},"savedAt":${JSON.stringify(savedAt || null)},"revision":${Number(rev) || 0}}`;
+    caches.keys().then((names) => Promise.all(names.filter((n) => n.startsWith('envelo-')).map(async (n) => {
+      const c = await caches.open(n);
+      if (await c.match('/api/budget')) await c.put('/api/budget', new Response(text, { headers: { 'Content-Type': 'application/json' } }));
+    }))).catch(() => { /* storage blocked */ });
+  }
+
   async function loadBudget() {
     const res = await api('GET', '/api/budget');
     financeCache = null;
@@ -2350,7 +2363,12 @@
       if (pending && pending.budget) {
         const latest = { budget: res.budget, revision: res.revision || 0, savedAt: res.savedAt };
         budget = B.fromJSON(pending.budget, { trusted: true });
-        if (pending.revision === revision) {
+        // Based on the copy loaded, or on a newer one this device saved itself: opened offline,
+        // the service worker's copy can be older than this device's last save. Either way it is
+        // sent as it is; if another device has saved meanwhile, the server refuses it and the
+        // choice is asked then, with the server's copy.
+        if ((Number(pending.revision) || 0) >= revision) {
+          revision = Number(pending.revision) || 0;
           scheduleSave();
           setSync('Sending changes made offline…');
         } else {

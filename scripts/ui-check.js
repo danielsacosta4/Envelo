@@ -5309,6 +5309,67 @@ check('toast-hidden-not-focusable', async (page, ctx) => {
   });
 });
 
+// FLOW-2: a reload while offline, after an earlier save, shows this device's latest copy (not an
+// older cached one) and no "changed on another device" choice; the change is sent once back online.
+// Runs on localhost (the service worker only registers there) with its own fictional account.
+check('offline-reload-no-false-conflict', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const api = new URL(page.url()).origin;
+  const local = api.replace('127.0.0.1', 'localhost');
+  const email = `offline-${Date.now()}@example.com`;
+  const reg = await fetch(`${api}/api/register`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: api }, body: JSON.stringify({ email, password: 'fictional-password-1' }) });
+  if (reg.status !== 201) throw new Error(`register ${reg.status}`);
+  const cookie = reg.headers.get('set-cookie').split(';')[0];
+  const month = new Date().toISOString().slice(0, 7);
+  const put = await fetch(`${api}/api/budget`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: api }, body: JSON.stringify(demoBudget({ month })) });
+  if (put.status !== 200) throw new Error(`PUT ${put.status}`);
+  const server = async () => (await fetch(`${api}/api/budget`, { headers: { Cookie: cookie } })).json();
+  const B = require('../src/budget.js');
+  const groceries = (await server()).budget.envelopes.find((e) => e.name === 'Groceries').id;
+  const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addCookies([{ name: cookie.slice(0, cookie.indexOf('=')), value: cookie.slice(cookie.indexOf('=') + 1), url: local }]);
+  const p = await context.newPage();
+  const statuses = [];
+  p.on('response', (r) => { if (r.request().method() === 'PUT') statuses.push(r.status()); });
+  const value = () => p.$eval(`#envelope-rows input[data-env="${groceries}"]`, (i) => i.value);
+  const set = async (v) => { const i = p.locator(`#envelope-rows input[data-env="${groceries}"]`); await i.fill(v); await i.press('Tab'); };
+  const open = async () => { await p.waitForSelector('#app:not([hidden])', { timeout: 8000 }); await p.waitForTimeout(600); };
+  try {
+    await p.goto(`${local}/`);
+    await open();
+    await p.waitForFunction(() => navigator.serviceWorker && navigator.serviceWorker.controller, null, { timeout: 10000 });
+    await p.reload(); // the service worker now keeps /api/budget
+    await open();
+    await set('411');
+    await p.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent), null, { timeout: 4000 });
+    await p.waitForTimeout(400);
+    // Offline reload with nothing unsent: the copy just saved, not the one from when the page opened.
+    await context.setOffline(true);
+    await p.reload();
+    await open();
+    if (await p.evaluate(() => document.getElementById('conflict-dialog').open)) throw new Error('offline reload after a save asks which version to keep');
+    if (await value() !== '411.00') throw new Error(`offline reload after a save shows ${await value()}, not the saved 411.00`);
+    // An offline change, then an offline reload: the change stays, with no false conflict.
+    await set('412');
+    await p.waitForTimeout(800);
+    await p.reload();
+    await open();
+    if (await p.evaluate(() => document.getElementById('conflict-dialog').open)) throw new Error('offline reload with an unsent change asks "Changed on another device"');
+    if (await value() !== '412.00') throw new Error(`offline reload shows ${await value()}, not this device's 412.00`);
+    await context.setOffline(false);
+    await p.evaluate(() => window.dispatchEvent(new Event('online')));
+    await p.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent), null, { timeout: 8000 })
+      .catch(async () => { throw new Error(`not saved back online: ${await p.evaluate(() => document.getElementById('sync').textContent)}`); });
+    const s = await server();
+    const saved = B.assignedIn(B.fromJSON(s.budget), month, groceries);
+    if (saved !== 41200) throw new Error(`the server has ${saved}, not the offline 41200`);
+    if (statuses.includes(409)) throw new Error('a save was refused as a conflict');
+    if (await p.evaluate(() => document.getElementById('conflict-dialog').open)) throw new Error('a conflict dialog opened back online');
+  } finally {
+    await context.close();
+  }
+});
+
 // ---- runner ----
 
 // 0.4.1 CSS-STUDIO: every text input shows a focus indicator (outline, ring or border change) that stands
