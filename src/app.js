@@ -474,23 +474,29 @@
   }
 
   // Run a change, surface any validation error, then re-render and save.
-  // With `undoLabel`, the budget before the change is kept so the change can
-  // be undone from the toast or with Ctrl+Z.
+  // The budget before the change is kept so the change can be undone from
+  // the toast or with Ctrl+Z.
   const undoStack = [];
+  // The caller keeps the undo step itself (pushed before or after the change).
+  const OWN_UNDO = Symbol('own undo');
   // Run a change to the budget. All or nothing: if it fails part way, the
   // budget goes back to exactly how it was, so a half-done change (a split
   // removed but not re-added, money taken from one envelope but not given to
   // the other) can never be saved.
-  function attempt(fn, undoLabel = null) {
+  // Every change is an undo step of its own, so Ctrl+Z never takes one back unnamed along with
+  // the change before it. `undoLabel` names the step and is said in a toast with Undo; without
+  // one, the step is named `quiet` and nothing is said. `focus` ({ action, id }): the control
+  // Undo from the keyboard puts focus on (the row a delete took away).
+  function attempt(fn, undoLabel = null, { quiet = 'the last change', focus = null } = {}) {
     const snapshot = budgetJSON();
     try {
       fn();
       showError('');
-      if (undoLabel) {
-        undoStack.push({ label: undoLabel, snapshot });
+      if (undoLabel !== OWN_UNDO) {
+        undoStack.push({ label: undoLabel || quiet, snapshot, focus });
         if (undoStack.length > 25) undoStack.shift();
-        toast(undoLabel, { action: 'Undo', onAction: undo });
       }
+      if (typeof undoLabel === 'string' && undoLabel) toast(undoLabel, { action: 'Undo', onAction: undo });
       scheduleSave();
       render();
       return true;
@@ -520,19 +526,30 @@
     return null;
   }
 
-  function undo() {
+  // `ev`: Ctrl+Z, or the click on the toast's Undo.
+  function undo(ev = null) {
     if (!account) return; // signed out: the next session starts with nothing to undo
     const last = undoStack.pop();
     if (!last) {
       toast('Nothing to undo');
       return;
     }
+    const had = document.activeElement;
+    const fromToast = !!had && $('#toast').contains(had);
     budget = B.fromJSON(JSON.parse(last.snapshot), { trusted: true });
     showError('');
     scheduleSave();
     render();
     Sounds.play('undo');
     toast(`Undone: ${last.label}`);
+    // From the keyboard, focus the redraw took away comes back: to the row the undone change had
+    // taken away (a delete), else the same control drawn anew. After a click or tap on Undo the
+    // toast puts it back (never on a row's button, where an unseen focus would let Space act).
+    const lost = () => !document.activeElement || document.activeElement === document.body || $('#toast').contains(document.activeElement);
+    if (byPointer(ev) || !had || had === document.body || !lost()) return;
+    const row = last.focus && [...document.querySelectorAll(`[data-action="${CSS.escape(last.focus.action)}"][data-id="${CSS.escape(last.focus.id)}"]`)].find(canFocus);
+    if (row) row.focus();
+    else if (!fromToast) focusAgain(had);
   }
 
   // Animations. Skipped entirely when the device asks for reduced motion.
@@ -594,10 +611,10 @@
     el.innerHTML = `<span>${esc(message)}</span>${action ? `<button type="button">${esc(action)}</button>` : ''}`;
     toastState.back = null;
     if (action) {
-      el.querySelector('button').addEventListener('click', () => {
+      el.querySelector('button').addEventListener('click', (ev) => {
         const back = toastState.back;
         hideToast();
-        onAction();
+        onAction(ev);
         // Unless the action moved focus itself, it goes back to where it was before the toast
         // (drawn anew by the action, as Undo does), else to the page's heading: never to nothing.
         const now = document.activeElement;
@@ -3175,7 +3192,7 @@
         const t = budget.transactions.find((x) => x.id === btn.dataset.id);
         if (!t) break;
         const refocus = focusAfterRowDelete(btn, ev); // a mouse delete leaves focus on the list and does not scroll
-        if (attempt(() => B.removeTransaction(budget, t.id), `Deleted ${t.payee || 'transaction'} ${money(t.amount)}`)) Sounds.play('crumple');
+        if (attempt(() => B.removeTransaction(budget, t.id), `Deleted ${t.payee || 'transaction'} ${money(t.amount)}`, { focus: { action: 'delete-tx', id: t.id } })) Sounds.play('crumple');
         refocus();
         break;
       }
@@ -3184,7 +3201,7 @@
         let total = 0;
         const prev = viewFor(month);
         const snapshot = JSON.stringify(budget);
-        const ok = attempt(() => { total = B.fundAllTargets(budget, month); });
+        const ok = attempt(() => { total = B.fundAllTargets(budget, month); }, OWN_UNDO);
         if (ok && total === 0) showError('There is no money in Ready to Assign to fund targets.');
         if (ok && total > 0) {
           undoStack.push({ label: `Assigned ${money(total)} to your targets`, snapshot });
@@ -3315,7 +3332,7 @@
         const dir = Number(btn.dataset.dir);
         const back = focusAfter(btn, ev, { attr: isGroup ? 'group' : 'id' });
         let moved = false;
-        if (attempt(() => { moved = isGroup ? B.moveGroup(budget, key, dir) : B.moveEnvelope(budget, key, dir); })) {
+        if (attempt(() => { moved = isGroup ? B.moveGroup(budget, key, dir) : B.moveEnvelope(budget, key, dir); }, null, { quiet: `Moved ${isGroup ? key : envName(key)}` })) {
           Sounds.play('tick');
           announceMove(isGroup ? 'group' : 'envelope', key, dir, moved);
         }
@@ -3338,7 +3355,7 @@
       }
       case 'group-color': openColor(btn.dataset.group); break;
       case 'set-color':
-        if (attempt(() => B.setGroupColor(budget, colorGroup, Number(btn.dataset.color)))) $('#color-dialog').close();
+        if (attempt(() => B.setGroupColor(budget, colorGroup, Number(btn.dataset.color)), null, { quiet: `Changed the colour of ${colorGroup}` })) $('#color-dialog').close();
         break;
       case 'hide-group': {
         const back = focusAfter(btn, ev, { attr: 'group', next: ['#envelope-rows [data-action="toggle-hidden"]'] });
@@ -3346,14 +3363,14 @@
         back();
         break;
       }
-      case 'show-group': attempt(() => B.setGroupHidden(budget, btn.dataset.group, false)); break;
+      case 'show-group': attempt(() => B.setGroupHidden(budget, btn.dataset.group, false), null, { quiet: `Showed ${btn.dataset.group}` }); break;
       case 'unhide-envelope': {
         const env = budget.envelopes.find((x) => x.id === btn.dataset.id);
         if (env) {
           attempt(() => {
             B.updateEnvelope(budget, env.id, { name: env.name, group: env.group, hidden: false });
             B.setGroupHidden(budget, env.group, false);
-          });
+          }, null, { quiet: `Showed ${env.name}` });
         }
         break;
       }
@@ -3372,7 +3389,7 @@
         }
         $('#target-dialog').close();
         undoStack.push({ label: `Deleted ${env.name}`, snapshot });
-        attempt(() => {});
+        attempt(() => {}, OWN_UNDO);
         toast(`Deleted ${env.name}`, { action: 'Undo', onAction: undo });
         Sounds.play('crumple');
         break;
@@ -3595,7 +3612,7 @@
     }
     $('#reconcile-dialog').close();
     undoStack.push({ label: 'Reconciled', snapshot });
-    attempt(() => {});
+    attempt(() => {}, OWN_UNDO);
     const acct = budget.accounts.find((a) => a.id === reconcilingAccount);
     Sounds.play('register');
     celebrate(diff === 0
@@ -3708,7 +3725,7 @@
     const typing = ev.target.closest && ev.target.closest('input, textarea, select, [contenteditable="true"]');
     if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && ev.key.toLowerCase() === 'z' && !typing) {
       ev.preventDefault();
-      undo();
+      undo(ev);
       return;
     }
     if (typing || ev.ctrlKey || ev.metaKey || ev.altKey || document.querySelector('dialog[open]')) return;
@@ -4050,7 +4067,9 @@
       for (const t of budget.transactions) {
         if (t.receiptId === id && (!txId || t.id === txId || t.splitId)) { delete t.receiptId; delete t.receiptType; delete t.receiptName; }
       }
-    });
+    }, OWN_UNDO);
+    // The file is gone from the server: no undo step may bring back a link to it.
+    undoStack.length = 0;
   }
 
   function editTransaction(id) {
@@ -5375,7 +5394,7 @@
               if (!budget.envelopes.some((e) => e.name === name)) B.addEnvelope(budget, { name, group: t.group });
             }
           }
-        });
+        }, null, { quiet: 'Set up the budget' });
         if (!ok) return;
         Sounds.play('fanfare');
       }
@@ -5931,10 +5950,7 @@
     try {
       const next = B.fromJSON(JSON.parse(await file.text()));
       if (!confirm(`Replace your current data with ${next.envelopes.length} envelopes and ${next.transactions.length} transactions?`)) return;
-      budget = next;
-      showError('');
-      scheduleSave();
-      render();
+      attempt(() => { budget = next; }, null, { quiet: 'Imported the backup' });
     } catch (err) {
       showError('Import failed: ' + err.message);
     }
@@ -6155,7 +6171,7 @@
     try {
       const text = await file.text();
       let result;
-      const ok = attempt(() => { result = B.importTransactionsCsv(budget, text); });
+      const ok = attempt(() => { result = B.importTransactionsCsv(budget, text); }, null, { quiet: 'Imported transactions from a CSV file' });
       if (!ok) return;
       const parts = [`Imported ${result.imported} transactions (${result.income} income).`];
       if (result.envelopesCreated) parts.push(`Created ${result.envelopesCreated} envelopes.`);
@@ -6200,10 +6216,8 @@
     if (s.held) lines.push(`Actual was holding ${B.formatMoney(s.held.amount, res.budget.currency)} for next month (${s.held.month}). Envelo has no holds: that money shows in Ready to Assign.`);
     lines.push('', 'This REPLACES everything currently in Envelo. Export a backup first if unsure.');
     if (!confirm(lines.join('\n'))) return;
-    budget = B.fromJSON(res.budget, { trusted: true });
-    showError('');
-    scheduleSave();
-    render();
+    const next = B.fromJSON(res.budget, { trusted: true });
+    attempt(() => { budget = next; }, null, { quiet: 'Imported the Actual budget' });
   }
 
   // ---- Company page and the CRM connection ----

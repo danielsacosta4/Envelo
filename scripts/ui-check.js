@@ -7441,6 +7441,170 @@ check('loan-rate-decimal-point', async (page, ctx) => {
   if (!/^4\.2% a year/.test(text)) throw new Error(`loan rate reads "${text}", expected "4.2% a year ..."`);
 });
 
+// ---- 0.4.2 APPFLOWS: undo, saving, first run, search, print ----
+
+const pressAction = (page, action) => page.evaluate((a) => {
+  const b = document.createElement('button');
+  b.type = 'button'; b.hidden = true; b.dataset.action = a;
+  document.getElementById('app').appendChild(b);
+  b.click();
+  b.remove();
+}, action);
+
+// MONEY-10: a change made without an Undo toast (here a transactions CSV import) is an undo step of
+// its own: Ctrl+Z takes back that change and says so, not it and the change before it, unnamed.
+check('undo-unlabelled-change-own-step', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const hasEnv = (name) => page.evaluate((n) => [...document.querySelectorAll('#envelope-rows .env-link')].some((b) => b.textContent.includes(n)), name);
+  const toastText = () => page.evaluate(() => document.getElementById('toast').textContent);
+  await withFakeSaves(page, (route) => coJson(route, { revision: 1, savedAt: new Date().toISOString() }), async () => {
+    const input = page.locator('#envelope-rows input[data-env]:visible').first();
+    const env = await input.getAttribute('data-env');
+    const old = await input.inputValue();
+    await input.fill('12.34');
+    await input.press('Enter');
+    await page.waitForSelector('#toast.show button', { timeout: 4000 });
+    const day = isoDay(0);
+    await page.setInputFiles('#import-actual-file', { name: 'transactions.csv', mimeType: 'text/csv',
+      buffer: Buffer.from(`Date,Payee,Category,Amount\n${day},Fictional Undo Shop,Fictional Undo Envelope,-2.50\n${day},Fictional Undo Cafe,Fictional Undo Envelope,-3.00\n`) });
+    await page.waitForFunction(() => [...document.querySelectorAll('#envelope-rows .env-link')].some((b) => b.textContent.includes('Fictional Undo Envelope')), null, { timeout: 4000 })
+      .catch(() => { throw new Error('fixture: the CSV import did not happen'); });
+    const assigned = () => page.$eval(`#envelope-rows input[data-env="${env}"]`, (i) => i.value);
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    await page.keyboard.press('Control+z');
+    await page.waitForFunction(() => /Undone/.test(document.getElementById('toast').textContent), null, { timeout: 3000 });
+    const first = { toast: await toastText(), imported: await hasEnv('Fictional Undo Envelope'), assigned: await assigned() };
+    if (first.imported) throw new Error(`Ctrl+Z after the import did not take the import back (toast "${first.toast}")`);
+    if (first.assigned !== '12.34') throw new Error(`Ctrl+Z after the import also took back the earlier change: Assigned ${first.assigned}, not 12.34 (toast "${first.toast}")`);
+    if (!/Undone: Imported/.test(first.toast)) throw new Error(`Ctrl+Z after the import says "${first.toast}"`);
+    await page.waitForTimeout(300);
+    await page.keyboard.press('Control+z');
+    await page.waitForFunction((v) => document.querySelector(`#envelope-rows input[data-env="${v.env}"]`).value === v.old, { env, old }, { timeout: 3000 })
+      .catch(async () => { throw new Error(`the second Ctrl+Z did not take back the Assigned change (${await assigned()}, toast "${await toastText()}")`); });
+  });
+});
+
+// APP-LEDGER minor: Undo of a row deleted from the keyboard (Ctrl+Z, or Enter on the toast's Undo)
+// puts focus on the row it brings back, not on <body> or the next row.
+check('undo-delete-focus-on-row', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await openBigAccount(page, 30);
+  const del = async (id) => {
+    await page.focus(`#register-rows [data-action="delete-tx"][data-id="${id}"]`);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction((x) => !document.querySelector(`#register-rows [data-action="delete-tx"][data-id="${x}"]`), id, { timeout: 3000 });
+  };
+  const back = (id) => page.waitForFunction((x) => !!document.querySelector(`#register-rows [data-action="delete-tx"][data-id="${x}"]`), id, { timeout: 3000 });
+  try {
+    const ids = await registerDeleteIds(page);
+    if (ids.length < 10) throw new Error(`fixture: the account has ${ids.length} rows`);
+    await del(ids[3]);
+    await page.keyboard.press('Control+z');
+    await back(ids[3]);
+    await page.waitForTimeout(100);
+    let f = await focusedControl(page);
+    if (f.action !== 'delete-tx' || f.id !== ids[3]) throw new Error(`after Ctrl+Z focus is on ${JSON.stringify(f)}, not the restored row's ×`);
+    await page.waitForTimeout(300);
+    await del(ids[3]);
+    await page.waitForSelector('#toast.show button', { timeout: 3000 });
+    await page.focus('#toast button');
+    await page.keyboard.press('Enter');
+    await back(ids[3]);
+    await page.waitForTimeout(100);
+    f = await focusedControl(page);
+    if (f.action !== 'delete-tx' || f.id !== ids[3]) throw new Error(`after Enter on the toast's Undo focus is on ${JSON.stringify(f)}, not the restored row's ×`);
+  } finally {
+    await mock.done();
+  }
+});
+
+async function main() {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
+  const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  fs.mkdirSync(SHOTS, { recursive: true });
+
+  const reg = await fetch(`${base}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'demo@example.com', password: 'demo-password-1' }),
+  });
+  if (reg.status !== 201) throw new Error(`register failed: ${reg.status}`);
+  const cookie = reg.headers.get('set-cookie').split(';')[0];
+  const [cname, cvalue] = [cookie.slice(0, cookie.indexOf('=')), cookie.slice(cookie.indexOf('=') + 1)];
+  const put = await fetch(`${base}/api/budget`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify(demoBudget({ month: new Date().toISOString().slice(0, 7) })), // the app opens on the current month
+  });
+  if (put.status !== 200) throw new Error(`PUT budget failed: ${put.status} ${await put.text()}`);
+
+  const browser = await chromium.launch(chromiumPath ? { executablePath: chromiumPath } : {});
+  let failures = 0;
+  let passes = 0;
+  const report = (ok, label, err) => {
+    if (ok) { passes++; console.log(`ok   ${label}`); } else { failures++; console.log(`FAIL ${label}: ${err && err.message || err}`); }
+  };
+
+  try {
+    for (const style of STYLES) {
+      for (const theme of THEMES) {
+        for (const width of WIDTHS) {
+          const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: DSF });
+          await context.addCookies([{ name: cname, value: cvalue, url: base }]);
+          await context.addInitScript(([s, t]) => {
+            try { localStorage.setItem('envelo.style', s); localStorage.setItem('envelo.theme', t); } catch { /* ignore */ }
+          }, [style, theme]);
+          const page = await context.newPage();
+          const errors = [];
+          page.on('pageerror', (e) => errors.push(e.message));
+          await page.goto(base + '/');
+          await page.waitForSelector('[data-view="budget"]', { state: 'attached' });
+          await page.waitForTimeout(500);
+
+          for (const view of VIEWS) {
+            const ctx = { style, theme, width, view };
+            const tag = `${style}/${theme}/${width}/${view}`;
+            await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+            const clicked = await page.evaluate((v) => {
+              const els = [...document.querySelectorAll(`[data-view="${v}"]`)];
+              const el = els.find((e) => e.offsetParent !== null) || els[0];
+              if (el) el.click();
+              return !!el;
+            }, view);
+            if (!clicked) throw new Error(`no [data-view="${view}"] element to open ${tag}`);
+            const shown = await page.waitForFunction(
+              (v) => { const el = document.getElementById(`view-${v}`); return !!el && !el.hidden; }, view, { timeout: 3000 },
+            ).then(() => true, () => false);
+            if (!shown) throw new Error(`view "${view}" did not become visible (${tag})`);
+            await page.waitForTimeout(250);
+            await page.screenshot({ path: path.join(SHOTS, `${style}-${theme}-${width}-${view}.png`) });
+            for (const c of checks.filter((k) => !process.env.ONLY || process.env.ONLY.split(",").includes(k.name))) {
+              try { await c.fn(page, ctx); report(true, `${c.name} ${tag}`); } catch (err) { report(false, `${c.name} ${tag}`, err); }
+            }
+          }
+          report(errors.length === 0, `no-page-errors ${style}/${theme}/${width}`, new Error(errors.join(' | ')));
+          await context.close();
+        }
+      }
+    }
+  } finally {
+    await browser.close();
+    await new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+  console.log(`\n${passes} ok, ${failures} failed`);
+  process.exit(failures ? 1 : 0);
+}
+
+// 0.4.2 LOANS (VIS-19): the loan's rate is written with a decimal point like every other number ("4.2%", not "4,2%").
+check('loan-rate-decimal-point', async (page, ctx) => {
+  if (ctx.view !== 'loans' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  const text = await page.$eval('#loan-list .loan-head .hint', (el) => el.textContent.trim());
+  if (!/^4\.2% a year/.test(text)) throw new Error(`loan rate reads "${text}", expected "4.2% a year ..."`);
+});
+
 // ---- 0.4.2 A11Y ----
 
 const A11Y_TWO = (ctx) => (ctx.style === 'studio' && ctx.theme === 'light' && ctx.width === 1440) || (ctx.style === 'classic' && ctx.theme === 'dark' && ctx.width === 390);
