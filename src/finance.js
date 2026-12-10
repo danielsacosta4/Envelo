@@ -354,73 +354,116 @@
   const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const NAME_NOISE = new Set(['lda', 'limitada', 'sa', 'unipessoal', 'sociedade', 'de', 'da', 'do', 'dos', 'das', 'e', 'the', 'ltd', 'inc', 'sl', 'llc', 'gmbh']);
 
-  function nameInText(name, text) {
-    const tokens = norm(name).split(' ').filter((t) => t.length >= 2 && !NAME_NOISE.has(t));
-    if (!tokens.length || tokens.join('').length < 3) return false;
-    const words = new Set(text.split(' '));
-    return tokens.every((t) => words.has(t));
+  // Pure functions of one value, remembered: a bank import asks about the same
+  // names, numbers and NIFs for every row.
+  function remember(fn, limit = 20000) {
+    const cache = new Map();
+    return (key) => {
+      if (cache.has(key)) return cache.get(key);
+      if (cache.size >= limit) cache.clear();
+      const value = fn(key);
+      cache.set(key, value);
+      return value;
+    };
   }
+
+  // The words of a party's name that must all appear in the bank text, or null
+  // when the name is too short to tell anyone apart.
+  const nameTokens = remember((name) => {
+    const tokens = norm(name).split(' ').filter((t) => t.length >= 2 && !NAME_NOISE.has(t));
+    return !tokens.length || tokens.join('').length < 3 ? null : tokens;
+  });
 
   // "FT 26/101" matches "FT26/101" (spaces and separators are optional) but not
-  // inside a longer number such as "FT 26/1011".
-  function numberInText(number, lowerText) {
+  // inside a longer number such as "FT 26/1011". The pattern for a number, or
+  // null when it is too short to look for.
+  const numberPattern = remember((number) => {
     const chars = String(number || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (chars.length < 3) return false;
-    const re = new RegExp(`(^|[^a-z0-9])${chars.split('').join('[^a-z0-9]*')}($|[^a-z0-9])`);
-    return re.test(lowerText);
-  }
+    if (chars.length < 3) return null;
+    return new RegExp(`(^|[^a-z0-9])${chars.split('').join('[^a-z0-9]*')}($|[^a-z0-9])`);
+  });
 
-  const hasNif = (raw, nif) => nif.length >= 5 && new RegExp(`(^|\\D)${nif}(\\D|$)`).test(raw);
+  const nifOf = remember((nif) => String(nif || '').replace(/\D/g, ''));
+  const nifDigits = (party) => nifOf(party && party.nif);
 
-  // Suggest open invoices for a bank row. A suggestion needs identity evidence
-  // (NIF, client name or invoice number) or an amount no other candidate on
-  // that side shares. Another known party's NIF in the text counts against it,
-  // and a tie at the top suggests nothing.
-  function matchInvoice(tx, docs, { windowDays = 10, linkedDocIds } = {}) {
-    const amount = Number(tx && tx.amount) || 0;
-    if (!amount) return [];
-    const kind = amount > 0 ? 'sale_invoice' : 'purchase_invoice';
-    const raw = `${tx.payee || ''} ${tx.memo || ''}`;
-    const text = norm(raw);
-    const lower = raw.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
-    const allNifs = new Set(live(docs).map((d) => String((d.party && d.party.nif) || '').replace(/\D/g, '')).filter((n) => n.length >= 5));
-    const candidates = [];
+  // Everything about the documents that does not depend on the bank row, worked
+  // out once: the open invoices and bills that can be suggested, each party's
+  // NIF digits, name words and number pattern, and every NIF the documents know.
+  // matcher(tx) then suggests documents for one row: a row's NIFs are its runs
+  // of digits, so a NIF counts only as a whole number (not inside a longer one).
+  function invoiceMatcher(docs, { windowDays = 10, linkedDocIds } = {}) {
+    const allNifs = new Set();
+    const sides = { sale_invoice: [], purchase_invoice: [] };
     for (const d of live(docs)) {
-      if (d.kind !== kind || (d.status !== 'open' && d.status !== 'partial')) continue;
+      const nif = nifDigits(d.party);
+      if (nif.length >= 5) allNifs.add(nif);
+      if ((d.kind !== 'sale_invoice' && d.kind !== 'purchase_invoice') || (d.status !== 'open' && d.status !== 'partial')) continue;
       if (linkedDocIds && linkedDocIds.has(d.id)) continue;
       const outstanding = (d.total || 0) - (d.paid_amount || 0);
-      if (outstanding > 0) candidates.push({ d, outstanding });
-    }
-    const sameAmount = candidates.filter((c) => c.outstanding === Math.abs(amount)).length;
-    const out = [];
-    for (const { d, outstanding } of candidates) {
-      let score = 0;
-      const why = [];
-      const exact = outstanding === Math.abs(amount);
-      if (exact) { score += 50; why.push('exact amount'); }
-      const dates = [['due date', d.due_date], ['invoice date', d.date]].filter((x) => x[1])
-        .map(([label, date]) => ({ label, date, dist: Math.abs(diffDays(tx.date, date)) }))
-        .sort((a, c) => a.dist - c.dist);
-      const near = dates[0];
-      if (near && near.dist <= windowDays) {
-        score += 20;
-        why.push(`${near.dist} day${near.dist === 1 ? '' : 's'} from the ${near.label} (${near.date})`);
-      }
+      if (!(outstanding > 0)) continue;
       const party = d.party || {};
-      const nif = String(party.nif || '').replace(/\D/g, '');
-      let identity = false;
-      if (hasNif(raw, nif)) { score += 40; identity = true; why.push('NIF in the description'); }
-      else if (party.name && nameInText(party.name, text)) { score += 25; identity = true; why.push('client name in the description'); }
-      if (numberInText(d.number, lower)) { score += 30; identity = true; why.push('invoice number in the description'); }
-      for (const other of allNifs) {
-        if (other !== nif && hasNif(raw, other)) { score -= 100; why.push('NIF of a different party in the description'); break; }
-      }
-      if (!identity && !(exact && sameAmount === 1)) continue;
-      if (score >= 70) out.push({ id: d.id, number: d.number, party: d.party, score, reason: why.join(', '), _dist: near ? near.dist : 1e9 });
+      sides[d.kind].push({
+        d, outstanding, nif,
+        tokens: party.name ? nameTokens(party.name) : null,
+        number: numberPattern(d.number),
+        dates: [['due date', d.due_date], ['invoice date', d.date]].filter((x) => x[1]),
+      });
     }
-    out.sort((a, b) => b.score - a.score || a._dist - b._dist || String(a.number).localeCompare(String(b.number)));
-    if (out.length > 1 && out[0].score === out[1].score) return [];
-    return out.map(({ _dist, ...m }) => m);
+    const amountCounts = {};
+    for (const [kind, list] of Object.entries(sides)) {
+      const counts = new Map();
+      for (const c of list) counts.set(c.outstanding, (counts.get(c.outstanding) || 0) + 1);
+      amountCounts[kind] = counts;
+    }
+
+    // Suggest open invoices for a bank row. A suggestion needs identity evidence
+    // (NIF, client name or invoice number) or an amount no other candidate on
+    // that side shares. Another known party's NIF in the text counts against it,
+    // and a tie at the top suggests nothing.
+    return function matcher(tx) {
+      const amount = Number(tx && tx.amount) || 0;
+      if (!amount) return [];
+      const kind = amount > 0 ? 'sale_invoice' : 'purchase_invoice';
+      const raw = `${tx.payee || ''} ${tx.memo || ''}`;
+      const text = norm(raw);
+      const words = new Set(text.split(' '));
+      const lower = raw.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+      const runs = new Set(raw.match(/\d+/g) || []);
+      const knownInText = [...runs].filter((n) => allNifs.has(n));
+      const sameAmount = amountCounts[kind].get(Math.abs(amount)) || 0;
+      const txMs = toMs(tx.date);
+      const out = [];
+      for (const { d, outstanding, nif, tokens, number, dates: dated } of sides[kind]) {
+        let score = 0;
+        const why = [];
+        const exact = outstanding === Math.abs(amount);
+        if (exact) { score += 50; why.push('exact amount'); }
+        const dates = dated.map(([label, date]) => ({ label, date, dist: Math.abs(Math.round((txMs - toMs(date)) / DAY)) }))
+          .sort((a, c) => a.dist - c.dist);
+        const near = dates[0];
+        if (near && near.dist <= windowDays) {
+          score += 20;
+          why.push(`${near.dist} day${near.dist === 1 ? '' : 's'} from the ${near.label} (${near.date})`);
+        }
+        let identity = false;
+        if (nif.length >= 5 && runs.has(nif)) { score += 40; identity = true; why.push('NIF in the description'); }
+        else if (tokens && tokens.every((t) => words.has(t))) { score += 25; identity = true; why.push('client name in the description'); }
+        if (number && number.test(lower)) { score += 30; identity = true; why.push('invoice number in the description'); }
+        if (knownInText.some((other) => other !== nif)) { score -= 100; why.push('NIF of a different party in the description'); }
+        if (!identity && !(exact && sameAmount === 1)) continue;
+        if (score >= 70) out.push({ id: d.id, number: d.number, party: d.party, score, reason: why.join(', '), _dist: near ? near.dist : 1e9 });
+      }
+      out.sort((a, b) => b.score - a.score || a._dist - b._dist || String(a.number).localeCompare(String(b.number)));
+      if (out.length > 1 && out[0].score === out[1].score) return [];
+      return out.map(({ _dist, ...m }) => m);
+    };
+  }
+
+  // One bank row: invoiceMatcher(docs, opts)(tx). To match many rows against
+  // the same documents, make the matcher once and call it per row.
+  function matchInvoice(tx, docs, opts = {}) {
+    if (!(Number(tx && tx.amount) || 0)) return [];
+    return invoiceMatcher(docs, opts || {})(tx);
   }
 
   // ---- starter template for the welcome guide ----
@@ -431,7 +474,7 @@
     { group: 'Pessoas', blurb: 'Quem trabalha consigo', envelopes: ['👥 Salários'] },
   ];
 
-  const api = { owedToYou, billsToPay, ivaPeriod, ivaSetAside, profit, runway, forecast, matchInvoice, businessStarter };
+  const api = { owedToYou, billsToPay, ivaPeriod, ivaSetAside, profit, runway, forecast, matchInvoice, invoiceMatcher, businessStarter };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Finance = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

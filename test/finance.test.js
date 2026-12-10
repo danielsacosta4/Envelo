@@ -698,3 +698,197 @@ test('matchInvoice: taking a document out changes only rows it matches alone or 
   }
   assert.ok(changed > 100, `the fixture changed only ${changed} answers`);
 });
+
+// ---- 0.4.1 audit fixes ----
+
+// matchInvoice as it was in 0.4.0 (commit 83ebcf6), kept verbatim as the reference the faster
+// version must agree with on every case.
+const ref040 = (() => {
+  const DAY = 86400000;
+  const toMs = (iso) => Date.parse(`${iso}T00:00:00Z`);
+  const diffDays = (a, b) => Math.round((toMs(a) - toMs(b)) / DAY);
+  const live = (docs) => (docs || []).filter((d) => d && d.status !== 'void');
+  const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const NAME_NOISE = new Set(['lda', 'limitada', 'sa', 'unipessoal', 'sociedade', 'de', 'da', 'do', 'dos', 'das', 'e', 'the', 'ltd', 'inc', 'sl', 'llc', 'gmbh']);
+  function nameInText(name, text) {
+    const tokens = norm(name).split(' ').filter((t) => t.length >= 2 && !NAME_NOISE.has(t));
+    if (!tokens.length || tokens.join('').length < 3) return false;
+    const words = new Set(text.split(' '));
+    return tokens.every((t) => words.has(t));
+  }
+  function numberInText(number, lowerText) {
+    const chars = String(number || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (chars.length < 3) return false;
+    const re = new RegExp(`(^|[^a-z0-9])${chars.split('').join('[^a-z0-9]*')}($|[^a-z0-9])`);
+    return re.test(lowerText);
+  }
+  const hasNif = (raw, nif) => nif.length >= 5 && new RegExp(`(^|\\D)${nif}(\\D|$)`).test(raw);
+  return function matchInvoice(tx, docs, { windowDays = 10, linkedDocIds } = {}) {
+    const amount = Number(tx && tx.amount) || 0;
+    if (!amount) return [];
+    const kind = amount > 0 ? 'sale_invoice' : 'purchase_invoice';
+    const raw = `${tx.payee || ''} ${tx.memo || ''}`;
+    const text = norm(raw);
+    const lower = raw.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+    const allNifs = new Set(live(docs).map((d) => String((d.party && d.party.nif) || '').replace(/\D/g, '')).filter((n) => n.length >= 5));
+    const candidates = [];
+    for (const d of live(docs)) {
+      if (d.kind !== kind || (d.status !== 'open' && d.status !== 'partial')) continue;
+      if (linkedDocIds && linkedDocIds.has(d.id)) continue;
+      const outstanding = (d.total || 0) - (d.paid_amount || 0);
+      if (outstanding > 0) candidates.push({ d, outstanding });
+    }
+    const sameAmount = candidates.filter((c) => c.outstanding === Math.abs(amount)).length;
+    const out = [];
+    for (const { d, outstanding } of candidates) {
+      let score = 0;
+      const why = [];
+      const exact = outstanding === Math.abs(amount);
+      if (exact) { score += 50; why.push('exact amount'); }
+      const dates = [['due date', d.due_date], ['invoice date', d.date]].filter((x) => x[1])
+        .map(([label, date]) => ({ label, date, dist: Math.abs(diffDays(tx.date, date)) }))
+        .sort((a, c) => a.dist - c.dist);
+      const near = dates[0];
+      if (near && near.dist <= windowDays) {
+        score += 20;
+        why.push(`${near.dist} day${near.dist === 1 ? '' : 's'} from the ${near.label} (${near.date})`);
+      }
+      const party = d.party || {};
+      const nif = String(party.nif || '').replace(/\D/g, '');
+      let identity = false;
+      if (hasNif(raw, nif)) { score += 40; identity = true; why.push('NIF in the description'); }
+      else if (party.name && nameInText(party.name, text)) { score += 25; identity = true; why.push('client name in the description'); }
+      if (numberInText(d.number, lower)) { score += 30; identity = true; why.push('invoice number in the description'); }
+      for (const other of allNifs) {
+        if (other !== nif && hasNif(raw, other)) { score -= 100; why.push('NIF of a different party in the description'); break; }
+      }
+      if (!identity && !(exact && sameAmount === 1)) continue;
+      if (score >= 70) out.push({ id: d.id, number: d.number, party: d.party, score, reason: why.join(', '), _dist: near ? near.dist : 1e9 });
+    }
+    out.sort((a, b) => b.score - a.score || a._dist - b._dist || String(a.number).localeCompare(String(b.number)));
+    if (out.length > 1 && out[0].score === out[1].score) return [];
+    return out.map(({ _dist, ...m }) => m);
+  };
+})();
+
+// A small seeded generator, so a failing case can be replayed.
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6D2B79F5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Random pools of documents and bank rows built from the same parties, names and numbers, so
+// NIFs, names, invoice numbers, amounts and dates collide often.
+function matchFixture(seed) {
+  const r = rng(seed);
+  const pick = (list) => list[Math.floor(r() * list.length)];
+  const words = ['Ação', 'Verde', 'Oficina', 'Exemplo', 'Moto', 'Clube', 'Fictício', 'Peças', 'Demo', 'Lda', 'SA', 'Unipessoal', 'da', 'Ribeira', 'Studio', 'Beta', 'Gama', 'Ló', 'X', 'Ab'];
+  const parties = Array.from({ length: 2 + Math.floor(r() * 7) }, (_, i) => {
+    const digits = String(500000000 + Math.floor(r() * 2000));
+    const nif = pick([digits, `PT${digits}`, `PT ${digits.slice(0, 3)} ${digits.slice(3)}`, digits.slice(0, 4), '', null, `${digits}1`]);
+    const name = pick([null, '', ...Array.from({ length: 4 }, () => Array.from({ length: 1 + Math.floor(r() * 3) }, () => pick(words)).join(' '))]);
+    return pick([null, { name, nif, country: 'PT' }, { name, nif, country: 'PT' }, { name: `Cliente ${i}`, nif, country: 'PT' }]);
+  });
+  const amounts = [12300, 61500, 123000, 24600, 5000, 99999];
+  const days = ['2026-11-01', '2026-11-05', '2026-11-10', '2026-11-11', '2026-11-20', '2026-11-21', '2026-10-31', '2026-12-02'];
+  const numbers = ['FT 26/150', 'FT 26/151', 'FT26/1510', 'FC 2026/09', 'NC 26/7', 'A1', 'FT 26/15', null, 'Fatura nº 26-150'];
+  const docs = Array.from({ length: 3 + Math.floor(r() * 25) }, (_, i) => {
+    const total = pick(amounts);
+    const status = pick(['open', 'open', 'partial', 'paid', 'void']);
+    return {
+      id: `moloni:R${seed}-${i}`, source: 'moloni',
+      kind: pick(['sale_invoice', 'sale_invoice', 'purchase_invoice', 'purchase_invoice', 'sale_credit_note', 'receipt']),
+      number: pick(numbers), date: pick([...days, null]), due_date: pick([...days, null, null]), party: pick(parties), net: total, vat: [], total,
+      status, paid_amount: status === 'partial' ? pick([1000, 2300, total]) : status === 'paid' ? total : pick([0, null]),
+    };
+  });
+  const linkedDocIds = r() < 0.3 ? new Set(docs.filter(() => r() < 0.2).map((d) => d.id)) : undefined;
+  const texts = () => {
+    const bits = [];
+    for (let k = Math.floor(r() * 4); k > 0; k--) {
+      const p = pick(parties);
+      const d = pick(docs);
+      bits.push(pick(['TRF', 'SEPA', 'PAG', '123456', 'ref 9876543', p && p.nif ? String(p.nif) : '', p && p.nif ? String(p.nif).replace(/\D/g, '') : '',
+        p && p.name ? String(p.name).toUpperCase() : '', p && p.name ? String(p.name).normalize('NFD').replace(/[̀-ͯ]/g, '') : '',
+        d.number ? String(d.number).replace(/\s/g, '') : '', d.number || '', `${String(500000000 + Math.floor(r() * 2000))}9`, 'PT500000001']));
+    }
+    return bits.join(pick([' ', '-', '', '/']));
+  };
+  const rows = Array.from({ length: 12 }, () => ({
+    date: pick(days), amount: pick([...amounts, ...amounts.map((a) => -a), 0, 10000, -2300, 11300]),
+    payee: pick([texts(), texts(), '', undefined]), memo: pick([texts(), '', undefined]),
+  }));
+  return { docs, rows, linkedDocIds, windowDays: pick([undefined, 10, 15, 0]) };
+}
+
+test('matchInvoice: the same suggestions as 0.4.0 on thousands of random cases', () => {
+  let compared = 0;
+  let suggested = 0;
+  for (let seed = 1; seed <= 600; seed++) {
+    const { docs, rows, linkedDocIds, windowDays } = matchFixture(seed);
+    const opts = { linkedDocIds, ...(windowDays === undefined ? {} : { windowDays }) };
+    for (const tx of rows) {
+      const want = ref040(tx, docs, opts);
+      assert.deepEqual(F.matchInvoice(tx, docs, opts), want, `seed ${seed}, row ${JSON.stringify(tx)}`);
+      compared++;
+      if (want.length) suggested++;
+    }
+  }
+  assert.equal(compared, 7200);
+  assert.ok(suggested > 500, `only ${suggested} rows had a suggestion: the fixture does not exercise matching`);
+});
+
+test('matchInvoice: the same suggestions as 0.4.0 on the audit cases', () => {
+  const C1 = { name: 'Oficina Exemplo Lda', nif: '500000001', country: 'PT' };
+  const C2 = { name: 'Moto Clube Fictício', nif: 'PT500000002', country: 'PT' };
+  const S1 = { name: 'Peças Demo Distribuição SA', nif: '500000101', country: 'PT' };
+  const docs = [
+    doc('sale_invoice', '2026-11-20', [{ rate: 23, base: 100000 }], { id: 'moloni:FT 26/150', number: 'FT 26/150', party: C1, due_date: '2026-11-30' }),
+    doc('sale_invoice', '2026-11-21', [{ rate: 23, base: 50000 }], { id: 'moloni:FT 26/151', number: 'FT 26/151', party: C2, due_date: '2026-12-01' }),
+    doc('purchase_invoice', '2026-10-01', [{ rate: 23, base: 20000 }], { id: 'moloni:FC 26/9', number: 'FC 26/9', party: S1, over: { status: 'paid', paid_amount: 24600 } }),
+    doc('purchase_invoice', '2026-11-22', [{ rate: 23, base: 30000 }], { id: 'moloni:FC 26/10', number: 'FC 26/10', party: S1, due_date: '2026-12-02' }),
+  ];
+  const rows = [
+    { date: '2026-11-28', amount: 123000, payee: 'TRF 500000001' },
+    { date: '2026-11-28', amount: 61500, payee: 'TRF PT500000002' },
+    { date: '2026-11-28', amount: 61500, payee: 'MOTO CLUBE FICTICIO' },
+    { date: '2026-12-20', amount: 61500, payee: 'PAG FT26/151' },
+    { date: '2026-11-28', amount: -123000, payee: 'X' },
+    { date: '2026-11-28', amount: 123000, payee: 'TRF PECAS DEMO DISTRIBUICAO SA DEVOLUCAO' },
+    { date: '2026-11-28', amount: 123000, payee: 'TRF 500000101 DEVOLUCAO' },
+    { date: '2026-11-28', amount: -36900, payee: 'TRF OFICINA EXEMPLO LDA REEMBOLSO' },
+    { date: '2026-12-25', amount: 123000, payee: 'X' },
+    { date: '2026-10-05', amount: -24600, payee: 'FC 26/9' },
+    { date: '2026-11-28', amount: 123000, payee: 'TRF 5000000011 FT 26/1500' },
+  ];
+  for (const tx of rows) assert.deepEqual(F.matchInvoice(tx, docs), ref040(tx, docs), JSON.stringify(tx));
+  assert.equal(F.matchInvoice(rows[0], docs)[0].number, 'FT 26/150');
+});
+
+test('matchInvoice: 200 bank rows against 1,000 known NIFs take under 200 ms', () => {
+  // A motorcycle shop: one paid invoice per past client, 40 open invoices and 40 open bills, in
+  // the pool the bank import builds (the open documents plus one document per other known NIF).
+  const mk = (i, kind, status, nif, total, date) => ({ id: `moloni:X${i}`, source: 'moloni', kind, number: `FT 26/${i}`, date, due_date: date,
+    party: { name: `Cliente ${i} Exemplo`, nif: String(nif), country: 'PT' }, net: total, vat: [], total, status, paid_amount: status === 'paid' ? total : 0 });
+  const docs = [];
+  let i = 0;
+  for (let k = 0; k < 1000; k++) docs.push(mk(i++, 'sale_invoice', 'paid', 500000000 + k, 10000 + k, '2026-06-01'));
+  for (let k = 0; k < 40; k++) docs.push(mk(i++, 'sale_invoice', 'open', 600000000 + k, 50000 + k * 7, '2026-11-20'));
+  for (let k = 0; k < 40; k++) docs.push(mk(i++, 'purchase_invoice', 'open', 700000000 + k, 40000 + k * 7, '2026-11-20'));
+  const rows = Array.from({ length: 200 }, (_, r) => ({ date: '2026-11-25', amount: r % 2 ? 50000 + (r % 40) * 7 : -(9999 + r),
+    payee: r % 5 ? `TRF SEPA ${r} PAGAMENTO` : `TRF ${600000000 + (r % 40)} CLIENTE`, memo: r % 3 ? 'ref 123456' : `NIF ${500000000 + r}` }));
+  const run = () => { const t0 = performance.now(); let hits = 0; for (const tx of rows) hits += F.matchInvoice(tx, docs).length; return { ms: performance.now() - t0, hits }; };
+  run(); // warm up
+  const runs = [run(), run(), run()];
+  const best = Math.min(...runs.map((x) => x.ms));
+  assert.ok(best < 200, `200 rows took ${Math.round(best)} ms`);
+  assert.ok(runs[0].hits > 0, 'the fixture never matches');
+  // And the answers are still the 0.4.0 ones.
+  for (const tx of rows.slice(0, 40)) assert.deepEqual(F.matchInvoice(tx, docs), ref040(tx, docs));
+});
