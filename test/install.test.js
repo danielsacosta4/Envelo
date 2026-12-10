@@ -255,7 +255,7 @@ test('drop_data_dir removes a leftover DATA_DIR line and says so', () => {
 // curl/systemctl/sleep. Healthy means: the code in ENVELO_OPT/envelo has a
 // server/healthy marker (copied with the code) and, if it also has
 // server/needs-no-hardening, the hardening drop-in is absent.
-function fakeUpdate({ newHealthy, oldNeedsNoHardening = false, noKey = false, data = null }) {
+function fakeUpdate({ newHealthy, oldNeedsNoHardening = false, noKey = false, data = null, envText = null, same = false }) {
   const updater = heredoc('UPDATER');
   // Never run an updater whose folders cannot be moved into the test folder.
   for (const v of ['ENVELO_ETC', 'ENVELO_DATA_DIR', 'ENVELO_OPT', 'ENVELO_SYSTEMD_DIR', 'ENVELO_HEALTH_WAIT']) {
@@ -269,7 +269,7 @@ function fakeUpdate({ newHealthy, oldNeedsNoHardening = false, noKey = false, da
   fs.writeFileSync(d('opt/envelo/package.json'), '{ "version": "0.3.1" }');
   fs.writeFileSync(d('opt/envelo/server/healthy'), '');
   if (oldNeedsNoHardening) fs.writeFileSync(d('opt/envelo/server/needs-no-hardening'), '');
-  fs.writeFileSync(d('etc/envelo.env'), 'REPO=a/b\nREF=main\nPORT=3000\n');
+  fs.writeFileSync(d('etc/envelo.env'), envText === null ? 'REPO=a/b\nREF=main\nPORT=3000\n' : envText);
   if (!noKey) fs.writeFileSync(d('etc/secret.key'), 'k');
   if (data) data(d('data'));
   fs.writeFileSync(d('systemd/envelo.service'), 'OLD UNIT\n');
@@ -282,6 +282,14 @@ function fakeUpdate({ newHealthy, oldNeedsNoHardening = false, noKey = false, da
   fs.writeFileSync(path.join(code, 'scripts/install/envelo-container.sh'),
     'printf "NEW UNIT\\n" > "$ENVELO_SYSTEMD_DIR/envelo.service"\nprintf "NEW DROPIN\\n" > "$ENVELO_SYSTEMD_DIR/envelo.service.d/hardening.conf"\n');
   fs.writeFileSync(path.join(code, 'src', 'app.js'), '');
+  if (same) {
+    // The running copy is the same as what will be downloaded.
+    fs.rmSync(d('opt/envelo'), { recursive: true });
+    fs.cpSync(path.join(code, 'server'), d('opt/envelo/server'), { recursive: true });
+    fs.cpSync(path.join(code, 'src'), d('opt/envelo/src'), { recursive: true });
+    fs.copyFileSync(path.join(code, 'index.html'), d('opt/envelo/index.html'));
+    fs.copyFileSync(path.join(code, 'package.json'), d('opt/envelo/package.json'));
+  }
   spawnSync('tar', ['-czf', d('code.tar.gz'), '-C', d('src'), 'Envelo-main']);
   fs.writeFileSync(d('bin/curl'), `#!/usr/bin/env bash
 url="\${@: -1}"
@@ -502,4 +510,60 @@ test('check_hardening puts the sandboxing back when Envelo fails without it too'
     assert.deepEqual(h.restarts, ['on', 'off', 'on']);
     assert.match(h.stdout, /sandboxing is kept/);
   }
+});
+
+// ---- 0.4.2 (OPS-5, OPS-7, OPS-11) ----
+
+test('a no-op update keeps envelo.prev and the pre-update copies (OPS-5)', () => {
+  const names = [1, 2, 3, 4, 5].map((n) => `pre-update-0.3.0-2026010${n}-000000.json`);
+  const u = fakeUpdate({
+    newHealthy: true,
+    same: true,
+    data: (dir) => {
+      fs.writeFileSync(path.join(dir, 'db.json'), '{}');
+      fs.mkdirSync(path.join(dir, 'backups'));
+      for (const n of names) fs.writeFileSync(path.join(dir, 'backups', n), '{}');
+      const prev = path.join(dir, '..', 'opt', 'envelo.prev');
+      fs.mkdirSync(prev, { recursive: true });
+      fs.writeFileSync(path.join(prev, 'package.json'), '{ "version": "0.2.9" }');
+    },
+  });
+  assert.equal(u.status, 0, u.stderr + u.stdout);
+  assert.match(u.stdout, /already up to date/);
+  assert.match(u.read('opt/envelo.prev/package.json'), /0\.2\.9/);
+  for (const n of names) assert.ok(u.exists(`data/backups/${n}`), `${n} is still there`);
+});
+
+test('update reads an envelo.env with Windows line endings or a BOM (OPS-7)', () => {
+  for (const text of ['REPO=a/b\r\nREF=main\r\nPORT=3000\r\n', '﻿REPO=a/b\nREF=main\nPORT=3000\n']) {
+    const u = fakeUpdate({ newHealthy: true, envText: text });
+    assert.equal(u.status, 0, JSON.stringify(text) + u.stderr + u.stdout);
+    assert.match(u.stdout, /updated to 0\.3\.2/);
+  }
+});
+
+test('load_env and merge_env cope with CRLF and a BOM, and write clean lines (OPS-7)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-install-'));
+  fs.writeFileSync(path.join(tmp, 'envelo.env'), '﻿REPO=a/b\r\nREF=main\r\nPORT=8080\r\nTRUST_PROXY=10.0.0.5\r\nREGISTRATION=open\r\n');
+  const r = bash(`source "$SCRIPT"
+    load_env "$ENVELO_ETC/envelo.env"
+    check_settings --refresh; write_config
+    echo "[$REPO][$REF][$PORT][$TRUST_PROXY]"`, { SCRIPT, ENVELO_ETC: tmp });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /\[a\/b\]\[main\]\[8080\]\[10\.0\.0\.5\]/);
+  const out = fs.readFileSync(path.join(tmp, 'envelo.env'), 'utf8');
+  assert.doesNotMatch(out, /\r|﻿/);
+  assert.equal(out.split('\n').filter((l) => l.startsWith('REPO=')).length, 1, out);
+  assert.match(out, /^REGISTRATION=open$/m);
+});
+
+test('running the container script again on an installed Envelo changes nothing (OPS-11)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-install-'));
+  const env = 'REPO=a/b\nREF=v1\nPORT=8080\nTRUST_PROXY=10.0.0.5\nREGISTRATION=open\n';
+  fs.writeFileSync(path.join(tmp, 'envelo.env'), env);
+  const r = bash('bash "$SCRIPT"', { SCRIPT, ENVELO_ETC: tmp, REPO: 'a/b', REF: 'main', PORT: '3000' });
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr + r.stdout, /already installed/);
+  assert.match(r.stderr + r.stdout, /update/);
+  assert.equal(fs.readFileSync(path.join(tmp, 'envelo.env'), 'utf8'), env);
 });

@@ -24,6 +24,7 @@ load_env() {
   local file="$1" line key value
   [[ -f "$file" ]] || return 0
   while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"; line="${line#$'\xEF\xBB\xBF'}"   # Windows line ending, byte order mark
     [[ "$line" =~ ^([A-Z_][A-Z0-9_]*)=(.*)$ ]] || continue
     key="${BASH_REMATCH[1]}"; value="${BASH_REMATCH[2]}"
     value="${value#\"}"; value="${value%\"}"
@@ -54,6 +55,7 @@ merge_env() {
   ( umask 077; : > "$tmp" )
   if [[ -f "$file" ]]; then
     while IFS= read -r line || [[ -n "$line" ]]; do
+      line="${line%$'\r'}"; line="${line#$'\xEF\xBB\xBF'}"   # Windows line ending, byte order mark
       if [[ "$line" =~ ^([A-Z_][A-Z0-9_]*)= ]]; then
         key="${BASH_REMATCH[1]}"
         [[ -n "${drop[$key]:-}" ]] && continue
@@ -233,6 +235,7 @@ load_env() {
   local file="$1" line key value
   [[ -f "$file" ]] || return 0
   while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"; line="${line#$'\xEF\xBB\xBF'}"   # Windows line ending, byte order mark
     [[ "$line" =~ ^([A-Z_][A-Z0-9_]*)=(.*)$ ]] || continue
     key="${BASH_REMATCH[1]}"; value="${BASH_REMATCH[2]}"
     value="${value#\"}"; value="${value%\"}"
@@ -293,20 +296,34 @@ mkdir -p "$TMP_CODE"
 curl -fsSL "${AUTH[@]}" "https://codeload.github.com/$REPO/tar.gz/refs/heads/$REF" \
   | tar xz -C "$TMP_CODE" --strip-components=1
 OLD_VERSION="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$OPT/envelo/package.json" 2>/dev/null || true)"
+# The code that is already running, byte for byte: nothing to replace, so the
+# known-good copy in envelo.prev and the pre-update data copies stay as they
+# are (a re-run of `update` must not push them out).
+SAME=0
+if [[ -d "$OPT/envelo" ]] \
+  && diff -rq "$TMP_CODE/server" "$OPT/envelo/server" >/dev/null 2>&1 \
+  && diff -rq "$TMP_CODE/src" "$OPT/envelo/src" >/dev/null 2>&1 \
+  && cmp -s "$TMP_CODE/index.html" "$OPT/envelo/index.html" \
+  && { [[ ! -f "$TMP_CODE/package.json" ]] || cmp -s "$TMP_CODE/package.json" "$OPT/envelo/package.json"; }; then
+  SAME=1
+  echo "Envelo${OLD_VERSION:+ $OLD_VERSION} is already up to date; the previous version and the saved copies of your data are left as they are."
+fi
 # Keep a copy of the data from just before this update (the last 5 are kept).
-if [[ -f "$DATA_DIR/db.json" ]]; then
+if [[ "$SAME" != "1" && -f "$DATA_DIR/db.json" ]]; then
   install -d -m 0700 -o envelo -g envelo "$DATA_DIR/backups"
   cp -p "$DATA_DIR/db.json" "$DATA_DIR/backups/pre-update-${OLD_VERSION:-unknown}-$(date +%Y%m%d-%H%M%S).json"
   chown -R envelo:envelo "$DATA_DIR/backups" 2>/dev/null || true
   ls -1t "$DATA_DIR"/backups/pre-update-*.json 2>/dev/null | tail -n +6 | xargs -r rm -f
 fi
-rm -rf "$OPT/envelo.new" && mkdir -p "$OPT/envelo.new"
-cp -r "$TMP_CODE/server" "$TMP_CODE/src" "$TMP_CODE/index.html" "$OPT/envelo.new/"
-[[ -f "$TMP_CODE/package.json" ]] && cp "$TMP_CODE/package.json" "$OPT/envelo.new/"
+if [[ "$SAME" != "1" ]]; then
+  rm -rf "$OPT/envelo.new" && mkdir -p "$OPT/envelo.new"
+  cp -r "$TMP_CODE/server" "$TMP_CODE/src" "$TMP_CODE/index.html" "$OPT/envelo.new/"
+  [[ -f "$TMP_CODE/package.json" ]] && cp "$TMP_CODE/package.json" "$OPT/envelo.new/"
+fi
 # The running version, its service file and sandbox drop-in are kept, to go
 # back to if the new one fails.
 HAVE_PREV=0
-if [[ -d "$OPT/envelo" ]]; then
+if [[ "$SAME" != "1" && -d "$OPT/envelo" ]]; then
   rm -rf "$OPT/envelo.prev"
   cp -a "$OPT/envelo" "$OPT/envelo.prev"
   HAVE_PREV=1
@@ -314,7 +331,9 @@ fi
 mkdir -p "$TMP/setup"
 [[ -f "$UNIT" ]] && cp -a "$UNIT" "$TMP/setup/envelo.service"
 [[ -f "$DROPIN" ]] && cp -a "$DROPIN" "$TMP/setup/hardening.conf"
-rm -rf "$OPT/envelo" && mv "$OPT/envelo.new" "$OPT/envelo"
+if [[ "$SAME" != "1" ]]; then
+  rm -rf "$OPT/envelo" && mv "$OPT/envelo.new" "$OPT/envelo"
+fi
 # Re-apply the container setup from the new version (autologin, banner, this
 # command). A problem here must never stop the restart below.
 if [[ -f "$TMP_CODE/scripts/install/envelo-container.sh" ]]; then
@@ -328,7 +347,7 @@ if systemctl cat envelo >/dev/null 2>&1; then
   systemctl restart envelo || true
   # Make sure the new server is the one answering, and healthy.
   if wait_healthy; then
-    echo "Envelo updated${VERSION:+ to $VERSION} and running."
+    if [[ "$SAME" == "1" ]]; then echo "Envelo${VERSION:+ $VERSION} is running."; else echo "Envelo updated${VERSION:+ to $VERSION} and running."; fi
     exit 0
   fi
   if [[ "$HAVE_PREV" == "1" ]]; then
@@ -566,6 +585,7 @@ load_env() {
   local file="$1" line key value
   [[ -f "$file" ]] || return 0
   while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"; line="${line#$'\xEF\xBB\xBF'}"   # Windows line ending, byte order mark
     [[ "$line" =~ ^([A-Z_][A-Z0-9_]*)=(.*)$ ]] || continue
     key="${BASH_REMATCH[1]}"; value="${BASH_REMATCH[2]}"
     value="${value#\"}"; value="${value%\"}"
@@ -616,6 +636,10 @@ if (return 0 2>/dev/null); then
 fi
 
 MODE="${1:-install}"
+if [[ "$MODE" != "--refresh" && -f "$ETC/envelo.env" ]]; then
+  # Running this again would reset hand-set settings (TRUST_PROXY, PORT...).
+  die "Envelo is already installed here ($ETC/envelo.env exists). Run 'update' to get the latest version."
+fi
 if [[ "$MODE" == "--refresh" ]]; then
   load_env "$ETC/envelo.env"
   load_env "$ETC/update.env"
