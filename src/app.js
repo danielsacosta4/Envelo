@@ -6979,7 +6979,8 @@
       kpi('Bills to pay', esc(eur(bills.total)), late(bills)),
       kpi('IVA to pay', esc(eur(ivaOwing)), ivaOwing > 0 ? ivaPayBy(iva, today)
         : ivaCredit > 0 ? `${esc(eur(ivaCredit))} credit to carry forward` : 'Nothing to pay'),
-      kpi('Runway', run.months === null ? '—' : `${esc(fmtNum(run.months))} <small>${run.months === 1 ? 'month' : 'months'}</small>`, `cash ${esc(money(run.cash))}`),
+      kpi('Runway', run.months === null ? '—' : `${esc(fmtNum(run.months))} <small>${run.months === 1 ? 'month' : 'months'}</small>`,
+        run.monthsCounted === 0 ? 'Not enough history yet' : `cash ${esc(money(run.cash))}`),
     ].join('');
     // Each amount stays on one line, sized by its length to fit its tile (company.css); the
     // smaller "months" counts for about half its letters.

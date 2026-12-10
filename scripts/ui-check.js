@@ -8738,6 +8738,12 @@ check('company-runway-no-history', async (page, ctx) => {
     if (/not running down/.test(r)) throw new Error(`with one month of history, Runway says cash is not running down: "${r}"`);
     if (!r.includes(`Not enough history yet: runway needs a complete month of transactions, so it starts counting on ${from}.`)) throw new Error(`Runway reads "${r}", expected it to say it starts counting on ${from}`);
     if (!/Average net outflow a month\s*not known yet/.test(r)) throw new Error(`the average reads as known: "${r}"`);
+    // The Runway tile at the top says why it has no figure (M4).
+    const tile = await page.evaluate(() => {
+      const k = [...document.querySelectorAll('#co-kpis .co-kpi')].find((el) => /Runway/.test(el.querySelector('.co-kpi-label').textContent));
+      return k ? { value: k.querySelector('.co-kpi-value').textContent.trim(), sub: k.querySelector('.co-kpi-sub').textContent.trim() } : null;
+    });
+    if (!tile || tile.value !== '—' || !/^Not enough history yet/.test(tile.sub)) throw new Error(`the Runway tile reads ${JSON.stringify(tile)}`);
     // The usual fixture: transactions from 3 months ago, the first of them partial (it may start
     // mid-month), so the average is of the 2 complete months since, and says so.
     const full = coBudget();
