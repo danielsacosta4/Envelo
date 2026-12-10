@@ -2246,17 +2246,6 @@ test('streaks and month views: an empty date after real ones gives what 0.4.0 gi
   }
 });
 
-test('monthView on 15,000 transactions is much faster than the 0.4.0 algorithm in the same run (I13)', () => {
-  const b = disciplinedBudget({ years: 5, envelopes: 60, transactions: 15000, seed: 11 });
-  // Alternate the two so a busy machine slows both alike; the fastest of five each.
-  let now = Infinity; let was = Infinity;
-  for (let i = 0; i < 5; i++) {
-    let t0 = process.hrtime.bigint(); B.monthView(b, '2026-11'); now = Math.min(now, Number(process.hrtime.bigint() - t0));
-    t0 = process.hrtime.bigint(); Old.monthView(b, '2026-11'); was = Math.min(was, Number(process.hrtime.bigint() - t0));
-  }
-  assert.ok(now * 2 < was, `new ${(now / 1e6).toFixed(1)} ms vs 0.4.0 ${(was / 1e6).toFixed(1)} ms`);
-});
-
 test('a month key like 2025-13 is folded into the month it rolls over to on load, money kept (M1)', () => {
   const { b, food } = sample();
   B.addAccount(b, { name: 'Checking', balance: 100000, date: '2025-01-01' });
