@@ -1395,6 +1395,29 @@ test('an unchanged edit of an Actual off-budget → budget transfer keeps its en
   assert.deepEqual(B.validateBudget(b), []);
 });
 
+test('formatMoney output is unchanged and builds one formatter per currency', () => {
+  const Real = Intl.NumberFormat;
+  const amounts = [0, 1, -1, 99, 100, -2500, 123456, -987654321, 1e12, -0];
+  const currencies = ['EUR', 'USD', 'GBP', 'JPY', 'CHF'];
+  const expected = [];
+  for (const c of currencies) for (const a of amounts) expected.push(new Real(undefined, { style: 'currency', currency: c }).format(a / 100));
+  let made = 0;
+  Intl.NumberFormat = function NumberFormat(...args) { made++; return new Real(...args); };
+  try {
+    let got = [];
+    for (let i = 0; i < 3; i++) {
+      got = [];
+      for (const c of currencies) for (const a of amounts) got.push(B.formatMoney(a, c));
+    }
+    assert.deepEqual(got, expected);
+    assert.equal(B.formatMoney(1234), new Real(undefined, { style: 'currency', currency: 'EUR' }).format(12.34));
+    assert.ok(made <= currencies.length, `${made} formatters for ${currencies.length} currencies`);
+  } finally {
+    Intl.NumberFormat = Real;
+  }
+  assert.throws(() => B.formatMoney(100, 'not a currency'), RangeError);
+});
+
 test('a monthly transfer rule makes both halves of each transfer', () => {
   const b = B.create();
   const chk = B.addAccount(b, { name: 'Checking', balance: 300000, date: '2026-05-01' });

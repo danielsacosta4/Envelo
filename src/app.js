@@ -2621,6 +2621,7 @@
   let receiptKeep = null; // { id, type, name } already on the transaction being edited
   let editingRule = null; // id of the scheduled transaction being edited
   let editingRefund = false; // the edited transaction is money in with an envelope: it shows as Income with its envelope
+  let txInvoiceTimer = null;
   const LAST_ACCOUNT = 'envelo.lastAccount';
 
   function openTx({ accountId = null, envelopeId = null } = {}) {
@@ -2657,6 +2658,8 @@
 
   // "Looks like FT 26/284 from ...": an open invoice or bill that fits what is typed.
   function syncTxInvoice() {
+    clearTimeout(txInvoiceTimer);
+    txInvoiceTimer = null;
     const box = $('#tx-invoice');
     const f = $('#tx-form');
     txSuggestion = null;
@@ -2692,7 +2695,12 @@
     } else return;
     syncTxInvoice();
   });
-  $('#tx-form').addEventListener('input', () => syncTxInvoice());
+  // Typing waits for a pause before matching against every open document;
+  // a change (a pick, leaving a field) matches at once.
+  $('#tx-form').addEventListener('input', () => {
+    clearTimeout(txInvoiceTimer);
+    txInvoiceTimer = setTimeout(syncTxInvoice, 150);
+  });
   $('#tx-form').addEventListener('change', () => syncTxInvoice());
 
   document.querySelectorAll('input[name="kind"]').forEach((r) => r.addEventListener('change', () => { if (splitOn) stopSplit(); syncKind(); }));
@@ -2950,6 +2958,7 @@
   $('#tx-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const f = ev.target;
+    if (txInvoiceTimer) syncTxInvoice();
     // A refund being edited stays money in with its envelope while Income is picked
     // in a budget account.
     const kind = f.kind.value === 'income' && editingRefund && !$('#tx-envelope-field').hidden ? 'refund' : f.kind.value;

@@ -1324,8 +1324,16 @@
     return neg ? -cents : cents;
   }
 
+  // One formatter per currency: making one is far slower than using it, and
+  // a long register formats thousands of amounts.
+  const moneyFormats = new Map();
   function formatMoney(cents, currency = 'EUR') {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(cents / 100);
+    let fmt = moneyFormats.get(currency);
+    if (!fmt) {
+      fmt = new Intl.NumberFormat(undefined, { style: 'currency', currency });
+      moneyFormats.set(currency, fmt);
+    }
+    return fmt.format(cents / 100);
   }
 
   function toInput(cents) {
