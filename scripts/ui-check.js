@@ -7574,7 +7574,7 @@ check('a11y-changes-announced', async (page, ctx) => {
 });
 
 // A11Y-9: single-key shortcuts can be turned off in Settings (on by default, kept on this device);
-// the arrow keys never change the month while a button has focus.
+// the arrow keys change the month from a focused button, but not in a table that scrolls with them.
 check('a11y-shortcuts-setting', async (page, ctx) => {
   if (!MATCH_ONCE(ctx)) return;
   const month = () => page.evaluate(() => document.getElementById('month-label').textContent);
@@ -7596,11 +7596,21 @@ check('a11y-shortcuts-setting', async (page, ctx) => {
     await a11yClickView(page, 'settings');
     await page.check('#keys-on');
     await a11yClickView(page, 'budget');
-    // On again: N works; ArrowRight on a focused button leaves the month alone.
+    // On again: the arrow keys change the month from an ordinary focused button (as in 0.4.1),
+    // but not from a table that scrolls with them; N works.
     await page.focus('#page-actions [data-action="move-money"]');
     await page.keyboard.press('ArrowRight');
     await page.waitForTimeout(100);
-    if (await month() !== m0) throw new Error('ArrowRight on a focused button changed the month');
+    if (await month() === m0) throw new Error('ArrowRight on a focused button (Move money) does not change the month');
+    await page.keyboard.press('ArrowLeft');
+    await page.waitForTimeout(100);
+    if (await month() !== m0) throw new Error('ArrowLeft on a focused button does not change the month back');
+    await a11yClickView(page, 'reports');
+    await page.focus('#report');
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(100);
+    if (await month() !== m0) throw new Error('ArrowRight in the scrollable Reports table changed the month');
+    await a11yClickView(page, 'budget');
     await page.evaluate(() => document.activeElement && document.activeElement.blur());
     await page.keyboard.press('n');
     await page.waitForTimeout(150);

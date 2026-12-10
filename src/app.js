@@ -3713,10 +3713,9 @@
     if (!keysOn || ev.defaultPrevented) return; // turned off in Settings, or a chart took the key
     const views = { 1: 'budget', 2: 'accounts', 3: 'reports', 4: 'goals', 5: 'loans' };
     const k = ev.key;
-    // The arrow keys change the month only when no other control has focus (a focused button keeps them).
-    if ((k === 'ArrowLeft' || k === 'ArrowRight') && ev.target.closest
-      && ev.target.closest('button, a[href], summary, [role="button"], [tabindex]:not([tabindex="-1"])')
-      && !ev.target.closest('.month-nav')) return;
+    // The arrow keys change the month from anywhere but what uses them itself: a table that
+    // scrolls with them (fields are left above; a chart takes them first).
+    if ((k === 'ArrowLeft' || k === 'ArrowRight') && ev.target.closest && ev.target.closest('[tabindex]:not([tabindex="-1"])')) return;
     if (k === 'n' || k === 'N') { ev.preventDefault(); openTx(); }
     else if (k === 'e' || k === 'E') { ev.preventDefault(); openNewEnvelope(); }
     else if (k === 'm' || k === 'M') { ev.preventDefault(); openMove({}); }
