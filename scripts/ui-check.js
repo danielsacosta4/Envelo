@@ -5396,8 +5396,6 @@ check('offline-reload-no-false-conflict', async (page, ctx) => {
   const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
   await context.addCookies([{ name: cookie.slice(0, cookie.indexOf('=')), value: cookie.slice(cookie.indexOf('=') + 1), url: local }]);
   const p = await context.newPage();
-  const statuses = [];
-  p.on('response', (r) => { if (r.request().method() === 'PUT') statuses.push(r.status()); });
   const value = () => p.$eval(`#envelope-rows input[data-env="${groceries}"]`, (i) => i.value);
   const set = async (v) => { const i = p.locator(`#envelope-rows input[data-env="${groceries}"]`); await i.fill(v); await i.press('Tab'); };
   const open = async () => { await p.waitForSelector('#app:not([hidden])', { timeout: 8000 }); await p.waitForTimeout(600); };
@@ -5430,8 +5428,22 @@ check('offline-reload-no-false-conflict', async (page, ctx) => {
     const s = await server();
     const saved = B.assignedIn(B.fromJSON(s.budget), month, groceries);
     if (saved !== 41200) throw new Error(`the server has ${saved}, not the offline 41200`);
-    if (statuses.includes(409)) throw new Error('a save was refused as a conflict');
     if (await p.evaluate(() => document.getElementById('conflict-dialog').open)) throw new Error('a conflict dialog opened back online');
+    // A save the server took whose answer never came back (the connection dropped on the way):
+    // the next try is refused as stale, but the server holds this very copy, so nothing is asked.
+    let lose = true;
+    await p.route('**/api/budget', async (route) => {
+      if (route.request().method() !== 'PUT' || !lose) return route.continue();
+      lose = false;
+      await route.fetch().catch(() => {}); // it reaches the server...
+      await route.abort('internetdisconnected'); // ...but the page never hears back
+    });
+    await set('413');
+    await p.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent), null, { timeout: 12000 })
+      .catch(async () => { throw new Error(`a save whose answer was lost ends as "${await p.evaluate(() => document.getElementById('sync').textContent)}"${await p.evaluate(() => document.getElementById('conflict-dialog').open) ? ', asking which version to keep' : ''}`); });
+    if (await p.evaluate(() => document.getElementById('conflict-dialog').open)) throw new Error('a save whose answer was lost asks which version to keep');
+    const lost = B.assignedIn(B.fromJSON((await server()).budget), month, groceries);
+    if (lost !== 41300) throw new Error(`after a lost answer the server has ${lost}, not 41300`);
   } finally {
     await context.close();
   }

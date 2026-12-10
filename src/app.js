@@ -269,15 +269,24 @@
     inFlight = true;
     dirty = false;
     const body = budgetJSON();
-    try {
-      const res = await api('PUT', '/api/budget', body, { 'If-Match': String(revision) });
-      revision = res.revision;
+    const saved = (rev, savedAt) => {
+      revision = rev;
       dropPending();
       setSaveIssue(null);
-      const { savedAt } = res;
-      refreshCachedBudget(body, res.revision, savedAt);
+      refreshCachedBudget(body, rev, savedAt);
       setSync(`Saved ${new Date(savedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`);
+    };
+    try {
+      const res = await api('PUT', '/api/budget', body, { 'If-Match': String(revision) });
+      saved(res.revision, res.savedAt);
     } catch (err) {
+      if (err.status === 409 && sameCopy(err.data, body)) {
+        // The server already holds this very copy: an earlier try reached it but its answer was
+        // lost on the way back (the connection dropped). Nothing to choose: it is saved.
+        saved(err.data.revision || 0, err.data.savedAt);
+        if (dirty && !saveTimer) scheduleSave(); // changes made meanwhile, as after any save
+        return;
+      }
       if (err.status === 401) {
         // Keep the edits: they are sent once you sign in again.
         dirty = true;
@@ -342,6 +351,15 @@
     title: 'Changed on another device',
     text: 'Your budget was saved from another device while this one had changes that were not sent yet. Which version do you want to keep?',
   };
+  // Whether the copy a refused save got back from the server is this device's own budget.
+  function sameCopy(latest, body) {
+    if (!latest || !latest.budget) return false;
+    try {
+      return JSON.stringify(B.fromJSON(latest.budget, { trusted: true })) === body;
+    } catch {
+      return false;
+    }
+  }
   function askConflict(latest, words = CONFLICT_TEXT) {
     conflictLatest = latest || {};
     conflictPending = true;
