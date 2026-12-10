@@ -6,7 +6,7 @@ Every euro gets a job: income lands in **Ready to assign**, you move it into
 envelopes (Rent, Groceries, Emergency fund…), and spending draws each envelope
 down. Unspent money rolls over automatically.
 
-![The budget screen: October's envelopes grouped into colour bands, with Ready to Assign in the corner](docs/screenshots/budget.png)
+![The budget screen: summary cards for Ready to Assign, Assigned and Spent, the envelopes grouped with their targets and balances, and a details panel for the selected Groceries envelope](docs/screenshots/budget.png)
 
 ## Screenshots
 
@@ -14,15 +14,17 @@ The screenshots use a made-up household budget.
 
 | | |
 |---|---|
-| ![Adding a transaction from the side drawer](docs/screenshots/transaction.png) | ![The budget in dark mode](docs/screenshots/budget-dark.png) |
+| ![The Add transaction drawer open over the budget, with amount, payee, envelope and account filled in](docs/screenshots/transaction.png) | ![The same budget with the dark theme: dark surfaces, the orange Ready to Assign card and the Groceries details panel](docs/screenshots/budget-dark.png) |
 | **Add a transaction** from anywhere. The payee remembers its envelope. | **Dark mode** follows your system, or pick it in Settings. |
-| ![Reports: income and spending, spending by group, net worth](docs/screenshots/reports.png) | ![Monthly recap with overspending and where the money went](docs/screenshots/recap.png) |
+| ![Reports: average income and spending, income against spending by month, spending by group, net worth and top envelopes](docs/screenshots/reports.png) | ![The monthly recap for November: what you kept, what came in and went out, overspending and where the money went](docs/screenshots/recap.png) |
 | **Reports** for income, spending, net worth and top envelopes. | **Monthly recap**: what you kept, what was overspent and where it went. |
-| ![Goals with milestones and a forecast](docs/screenshots/goals.png) | ![A tracked mortgage with an extra-payment what-if](docs/screenshots/loans.png) |
+| ![A savings goal with progress, milestones, a monthly pace and a forecast chart](docs/screenshots/goals.png) | ![A tracked car loan with the amount owed, payoff date, and an extra-payment what-if chart showing the interest saved](docs/screenshots/loans.png) |
 | **Goals** across accounts or envelopes, with milestones and a forecast. | **Loans**: what you owe, the payoff date and what paying extra saves. |
+| ![The Company page: money owed to you, bills to pay, IVA and profit](docs/screenshots/company.png) | ![The budget in the Classic style, with the bold poster look](docs/screenshots/classic.png) |
+| **Company** (optional, with a CRM): what clients owe you, bills to pay, IVA and profit. | **Classic** is the original poster look. Studio is the default; switch in Settings. |
 
 <p align="center">
-  <img src="docs/screenshots/phone-budget.png" alt="The budget on a phone" width="270">
+  <img src="docs/screenshots/phone-budget.png" alt="The budget on a phone: summary cards and the envelope list, with an add button in the bottom tab bar" width="270">
   &nbsp;&nbsp;
   <img src="docs/screenshots/phone-transaction-dark.png" alt="Adding a transaction on a phone in dark mode" width="270">
 </p>
