@@ -3667,6 +3667,184 @@ check('schedule-repeating-transfer', async (page, ctx) => {
   }
 });
 
+// ---- 0.4.1: ledger (APP-LEDGER) ----
+// Saves are answered without reaching the server (the server keeps the demo budget). With `rows`,
+// GET /api/budget also gets a fictional account with that many transactions. done() removes the
+// routes and reloads the demo.
+async function ledgerMock(page, { rows = 0 } = {}) {
+  const B = require('../src/budget.js');
+  const out = { budget: null, id: null };
+  await page.route('**/api/budget', async (r) => {
+    if (r.request().method() === 'PUT') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ revision: 9000, savedAt: new Date().toISOString() }) });
+    if (!rows || r.request().method() !== 'GET') return r.fallback();
+    const res = await r.fetch();
+    const body = await res.json();
+    if (!out.budget) { // the page may ask more than once: always the same budget
+      const acct = B.addAccount(body.budget, { name: 'Big account', balance: 100000, date: isoDay(-1700) });
+      const env = body.budget.envelopes[0];
+      for (let i = 0; i < rows; i++) {
+        body.budget.transactions.push({ id: `big-${i}`, date: isoDay(-1 - (i % 1500)), payee: i % 50 === 7 ? `Zebra Kiosk ${i}` : `Loja Teste ${i % 300}`, note: '',
+          amount: i % 7 ? -(100 + ((i * 37) % 9000)) : 25000 + i, accountId: acct.id, envelopeId: i % 7 ? env.id : null });
+      }
+      out.budget = body.budget;
+      out.id = acct.id;
+    }
+    body.budget = out.budget;
+    return r.fulfill({ response: res, body: JSON.stringify(body) });
+  });
+  if (rows) {
+    await page.reload();
+    await page.waitForSelector('[data-view="budget"]', { state: 'attached' });
+    await page.waitForTimeout(400);
+  }
+  out.done = async () => {
+    await page.unroute('**/api/budget');
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    await page.reload();
+    await page.waitForSelector('[data-view="budget"]', { state: 'attached' });
+    await page.waitForTimeout(400);
+  };
+  return out;
+}
+const REGISTER_ROWS = '#register-rows tr:not(.register-more)';
+
+// I14: an 11,000-row account opens and searches quickly. The register draws the newest 200 rows and
+// "Show more"; the count, the balance and every running balance still cover all the rows; search
+// waits for a pause in typing (one redraw) and the caret stays in the box.
+check('register-large-fast', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const B = require('../src/budget.js');
+  const N = 11000;
+  const big = await ledgerMock(page, { rows: N });
+  const norm = (t) => String(t).replace(/\u00a0/g, ' ').trim();
+  try {
+    if (!big.id) throw new Error('fixture: the big account was not served');
+    const want = B.accountRegister(big.budget, big.id).reverse();
+    const openMs = await page.evaluate((id) => {
+      const btn = document.querySelector(`[data-action="open-account"][data-id="${id}"]`);
+      if (!btn) return `no button; accounts: ${[...document.querySelectorAll('[data-action="open-account"]')].map((b) => b.textContent.trim()).join('|')}; error: ${(document.getElementById('error') || {}).textContent}`;
+      const t0 = performance.now();
+      btn.click();
+      return performance.now() - t0;
+    }, big.id);
+    if (typeof openMs === 'string') throw new Error(openMs);
+    await page.waitForFunction(() => !document.getElementById('view-account').hidden, null, { timeout: 5000 });
+    const shown = () => page.evaluate((sel) => ({
+      balances: [...document.querySelectorAll(sel)].map((tr) => tr.children[4].textContent),
+      count: document.getElementById('acct-count').textContent,
+      balance: document.getElementById('acct-balance').textContent,
+      more: !!document.getElementById('register-more'),
+      focus: document.activeElement && document.activeElement.closest('#register-rows') ? document.activeElement.dataset.action || document.activeElement.id : document.activeElement.tagName,
+    }), REGISTER_ROWS);
+    const first = await shown();
+    if (first.balances.length !== 200) throw new Error(`the register drew ${first.balances.length} rows, expected the newest 200`);
+    if (!first.more) throw new Error('no "Show more" button');
+    if (!first.count.replace(/[,.\s]/g, '').startsWith(`${want.length}transaction`)) throw new Error(`count "${first.count}" does not cover all ${want.length} rows`);
+    if (norm(first.balance) !== norm(EUR(B.accountBalance(big.budget, big.id)))) throw new Error(`balance ${first.balance}, expected ${EUR(B.accountBalance(big.budget, big.id))}`);
+    const wrong = (list, from) => list.map((b, i) => [b, want[from + i]]).filter(([b, w]) => norm(b) !== norm(EUR(w.balance)));
+    const bad1 = wrong(first.balances, 0);
+    if (bad1.length) throw new Error(`${bad1.length} running balances differ, e.g. ${bad1[0][0]} vs ${EUR(bad1[0][1].balance)}`);
+    if (openMs >= 1500) throw new Error(`opening the account took ${Math.round(openMs)} ms`);
+
+    // Show more: the next 200 (older) rows, with their running balances, and focus on the first of them.
+    await page.focus('#register-more');
+    await page.keyboard.press('Enter');
+    const second = await shown();
+    if (second.balances.length !== 400) throw new Error(`after Show more: ${second.balances.length} rows, expected 400`);
+    const bad2 = wrong(second.balances, 0);
+    if (bad2.length) throw new Error(`after Show more, ${bad2.length} running balances differ`);
+    if (second.focus === 'BODY') throw new Error('Show more dropped the focus to <body>');
+
+    // Search: five quick keys, one redraw after the pause, focus and caret kept.
+    await page.focus('#acct-search');
+    await page.evaluate(() => {
+      window.__regDraws = 0;
+      new MutationObserver((recs) => { window.__regDraws += recs.length; }).observe(document.getElementById('register-rows'), { childList: true });
+    });
+    const t0 = Date.now();
+    await page.keyboard.type('zebra', { delay: 25 });
+    const typeMs = Date.now() - t0;
+    await page.waitForTimeout(600);
+    const after = await page.evaluate((sel) => {
+      const el = document.activeElement;
+      return {
+        focus: el.id, caret: el.selectionStart, value: el.value, draws: window.__regDraws,
+        payees: [...document.querySelectorAll(sel)].map((tr) => tr.children[1].textContent),
+        count: document.getElementById('acct-count').textContent,
+      };
+    }, REGISTER_ROWS);
+    if (after.focus !== 'acct-search' || after.caret !== 5 || after.value !== 'zebra') throw new Error(`search box lost focus or caret: ${JSON.stringify({ focus: after.focus, caret: after.caret, value: after.value })}`);
+    const zebras = want.filter(({ t }) => /zebra/i.test(t.payee)).length;
+    if (after.payees.length !== Math.min(200, zebras) || after.payees.some((p) => !/Zebra/.test(p))) throw new Error(`search shows ${after.payees.length} rows, expected ${zebras} Zebra rows`);
+    if (!after.count.startsWith(`${zebras} `)) throw new Error(`count "${after.count}", expected ${zebras}`);
+    if (after.draws > 2) throw new Error(`typing 5 letters redrew the register ${after.draws} times`);
+    if (typeMs >= 1500) throw new Error(`typing 5 letters took ${typeMs} ms`);
+  } finally {
+    await big.done();
+  }
+});
+
+// I30 (A11Y-1, FLOW-14): deleting a transaction from an account's register or from Transactions
+// moves focus to the next row's delete button (the previous one on the last row), and ticking a
+// payee keeps focus on its checkbox; never <body>.
+check('ledger-focus-kept', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await ledgerMock(page);
+  const delIds = (sel) => page.$$eval(`${sel} [data-action="delete-tx"]`, (els) => els.map((e) => e.dataset.id));
+  const focused = () => page.evaluate(() => {
+    const el = document.activeElement;
+    return { tag: el.tagName, action: el.dataset.action || '', id: el.dataset.id || '', sel: el.dataset.payeeSel || '', checked: !!el.checked, rows: el.closest('tbody') ? el.closest('tbody').id : '' };
+  });
+  // Deletes row `at` (from the end when negative) with the keyboard. A split or a transfer takes
+  // its other lines with it, so the expected focus is the first remaining row after it, else before it.
+  const pressDelete = async (sel, at) => {
+    const ids = await delIds(sel);
+    const i = at < 0 ? ids.length + at : at;
+    await page.focus(`${sel} [data-action="delete-tx"][data-id="${ids[i]}"]`);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(100);
+    const left = new Set(await delIds(sel));
+    const want = [...ids.slice(i + 1), ...ids.slice(0, i).reverse()].find((x) => left.has(x));
+    const f = await focused();
+    if (left.has(ids[i])) throw new Error(`${sel}: the row was not deleted`);
+    if (f.rows !== sel.slice(1) || f.action !== 'delete-tx' || f.id !== want) throw new Error(`${sel}: after deleting row ${i + 1} of ${ids.length}, focus is ${JSON.stringify(f)}, expected the delete button of ${want}`);
+  };
+  const openView = async (v) => {
+    await page.evaluate((x) => { const els = [...document.querySelectorAll(`[data-view="${x}"]`)]; (els.find((e) => e.offsetParent) || els[0]).click(); }, v);
+    await page.waitForFunction((x) => !document.getElementById(`view-${x}`).hidden, v, { timeout: 3000 });
+    await page.waitForTimeout(150);
+  };
+  try {
+    // An account's register.
+    const acct = await page.evaluate(() => { const b = document.querySelector('[data-action="open-account"]'); b.click(); return b.dataset.id; });
+    await page.waitForFunction(() => !document.getElementById('view-account').hidden, null, { timeout: 3000 });
+    const n = (await delIds('#register-rows')).length;
+    if (n < 4) throw new Error(`fixture: account ${acct} has ${n} rows`);
+    await pressDelete('#register-rows', 1);
+    await pressDelete('#register-rows', -1); // the last row: focus goes to the row above
+
+    // Transactions (search).
+    await openView('search');
+    await pressDelete('#search-rows', 0);
+
+    // Payees: ticking two checkboxes from the keyboard.
+    let f;
+    await openView('payees');
+    const names = await page.$$eval('#payee-rows [data-payee-sel]', (els) => els.slice(0, 2).map((e) => e.dataset.payeeSel));
+    for (const [i, n] of names.entries()) {
+      await page.focus(`#payee-rows [data-payee-sel="${n.replace(/"/g, '\\"')}"]`);
+      await page.keyboard.press('Space');
+      await page.waitForTimeout(80);
+      f = await focused();
+      if (f.sel !== n || !f.checked) throw new Error(`Payees: after ticking "${n}", focus is ${JSON.stringify(f)}`);
+      const merge = await page.evaluate(() => ({ hidden: document.getElementById('payee-merge').hidden, text: document.getElementById('payee-merge-text').textContent }));
+      if (i === 1 && (merge.hidden || !/2 selected/.test(merge.text))) throw new Error(`Payees: merge bar ${JSON.stringify(merge)} after ticking two`);
+    }
+  } finally {
+    await mock.done();
+  }
+});
+
 // ---- runner ----
 
 // 0.4.1 CSS-STUDIO: every text input shows a focus indicator (outline, ring or border change) that stands

@@ -57,6 +57,18 @@
   };
   const thisMonth = () => todayISO().slice(0, 7);
   const money = (c) => B.formatMoney(c, budget.currency);
+  // Building an Intl formatter costs far more than using one (a long register asks for
+  // thousands), so each set of options gets one, kept for the page's life.
+  const intlFormats = new Map();
+  function intlFormat(kind, opts) {
+    const key = `${kind} ${JSON.stringify(opts)}`;
+    let f = intlFormats.get(key);
+    if (!f) {
+      f = kind === 'date' ? new Intl.DateTimeFormat(undefined, opts) : new Intl.NumberFormat(undefined, opts);
+      intlFormats.set(key, f);
+    }
+    return f;
+  }
 
   // Theme: a per-device preference, so it lives in this browser only.
   const THEME_KEY = 'envelo.theme';
@@ -1170,6 +1182,10 @@
     return null;
   }
 
+  // The register draws the newest rows, REGISTER_PAGE at a time, so a long account opens
+  // quickly; the count, the balance and every running balance still cover all of them.
+  const REGISTER_PAGE = 200;
+  const registerShown = { key: '', limit: REGISTER_PAGE, rows: [], names: {} };
   function renderAccountPage() {
     const acct = budget.accounts.find((a) => a.id === openAccountId);
     const bal = B.accountBalance(budget, acct.id);
@@ -1200,11 +1216,21 @@
       return `${t.payee} ${t.note} ${where}`.toLowerCase().includes(q);
     });
     $('#acct-count').textContent = `${rows.length} transaction${rows.length === 1 ? '' : 's'}`;
-    $('#register-rows').innerHTML = rows.length ? rows.map(({ t, balance }) => {
-      const where = t.envelopeId ? names[t.envelopeId] || 'Deleted envelope'
-        : t.transferId ? `Transfer · ${accountName(t.toAccountId)}`
-        : B.countsAsIncome(budget, t) ? 'Ready to Assign' : '—';
-      return `<tr>
+    // Another account, search or period starts again from the newest rows; a redraw after a
+    // change keeps what "Show more" has opened.
+    const key = `${acct.id}\n${from}\n${to}\n${q}`;
+    if (registerShown.key !== key) registerShown.limit = REGISTER_PAGE;
+    Object.assign(registerShown, { key, rows, names });
+    $('#register-rows').innerHTML = rows.length
+      ? rows.slice(0, registerShown.limit).map((r) => registerRow(r, names)).join('') + registerMoreRow()
+      : '<tr><td colspan="6" class="empty">No transactions match.</td></tr>';
+  }
+
+  function registerRow({ t, balance }, names) {
+    const where = t.envelopeId ? names[t.envelopeId] || 'Deleted envelope'
+      : t.transferId ? `Transfer · ${accountName(t.toAccountId)}`
+      : B.countsAsIncome(budget, t) ? 'Ready to Assign' : '—';
+    return `<tr>
         <td class="nowrap tx-date">${ledgerDate(t.date)}</td>
         <td><button type="button" class="env-link" data-action="edit-tx" data-id="${esc(t.id)}">${esc(t.payee || (t.amount > 0 ? 'Income' : 'Spending'))}</button>${t.splitId ? '<span class="split-mark">split</span>' : ''}${receiptBtn(t)}
           ${t.note ? `<div class="goal">${esc(t.note)}</div>` : ''}</td>
@@ -1214,7 +1240,50 @@
         <td class="num">${t.reconciled ? '<span title="Reconciled">✓</span>' : ''}
           <button type="button" class="icon" data-action="delete-tx" data-id="${esc(t.id)}" aria-label="Delete transaction">&times;</button></td>
       </tr>`;
-    }).join('') : '<tr><td colspan="6" class="empty">No transactions match.</td></tr>';
+  }
+  function registerMoreRow() {
+    const total = registerShown.rows.length;
+    const shown = Math.min(registerShown.limit, total);
+    if (shown >= total) return '';
+    return `<tr class="register-more"><td colspan="6" class="empty">
+        <button type="button" class="btn sm" id="register-more">Show ${Math.min(REGISTER_PAGE, total - shown).toLocaleString()} more</button>
+        <span class="hint">Showing the newest ${shown.toLocaleString()} of ${total.toLocaleString()}</span></td></tr>`;
+  }
+  // "Show more" adds the next (older) rows under the ones shown, and focus moves to the first of them.
+  $('#register-rows').addEventListener('click', (ev) => {
+    if (!ev.target.closest('#register-more')) return;
+    const from = registerShown.limit;
+    registerShown.limit += REGISTER_PAGE;
+    const more = $('#register-rows tr.register-more');
+    more.insertAdjacentHTML('beforebegin', registerShown.rows.slice(from, registerShown.limit).map((r) => registerRow(r, registerShown.names)).join(''));
+    more.insertAdjacentHTML('afterend', registerMoreRow());
+    const first = more.previousElementSibling && $('#register-rows').children[from];
+    more.remove();
+    const target = first && first.querySelector('[data-action="edit-tx"]');
+    if (target) target.focus();
+  });
+
+  // Deleting a row from a list (an account's register, Transactions) redraws the list. Focus then
+  // goes to the delete button of the next row, else the previous row, else the table; not <body>.
+  // Call before the change; run what it returns after the redraw.
+  function focusAfterRowDelete(btn) {
+    const list = btn.closest('tbody[id]');
+    if (!list) return () => {};
+    const buttons = [...list.querySelectorAll('[data-action="delete-tx"]')];
+    const at = buttons.indexOf(btn);
+    const order = [...buttons.slice(at + 1), ...buttons.slice(0, Math.max(at, 0)).reverse()].map((b) => b.dataset.id);
+    const listId = list.id;
+    return () => {
+      const now = document.getElementById(listId);
+      if (!now || now.closest('[hidden]') || document.querySelector('dialog[open]')) return;
+      if (document.activeElement && document.activeElement !== document.body) return;
+      for (const id of order) {
+        const next = now.querySelector(`[data-action="delete-tx"][data-id="${CSS.escape(id)}"]`);
+        if (next) { next.focus(); return; }
+      }
+      const table = now.closest('table');
+      if (table) { table.tabIndex = -1; table.focus(); }
+    };
   }
 
   const FREQ_LABEL = { weekly: 'week', monthly: 'month', yearly: 'year' };
@@ -1316,7 +1385,7 @@
   const seriesColor = (k) => `var(--series-${(k % 7) + 1})`;
   const compact = (cents) => {
     try {
-      return new Intl.NumberFormat(undefined, { style: 'currency', currency: budget.currency, notation: 'compact', maximumFractionDigits: 1 }).format(cents / 100);
+      return intlFormat('number', { style: 'currency', currency: budget.currency, notation: 'compact', maximumFractionDigits: 1 }).format(cents / 100);
     } catch {
       return money(cents);
     }
@@ -2132,7 +2201,9 @@
       case 'delete-tx': {
         const t = budget.transactions.find((x) => x.id === btn.dataset.id);
         if (!t) break;
+        const refocus = focusAfterRowDelete(btn);
         if (attempt(() => B.removeTransaction(budget, t.id), `Deleted ${t.payee || 'transaction'} ${money(t.amount)}`)) Sounds.play('crumple');
+        refocus();
         break;
       }
       case 'fund-all': {
@@ -2573,7 +2644,12 @@
     }
   });
 
-  $('#acct-search').addEventListener('input', () => renderAccountPage());
+  // The register redraws once typing pauses; the box keeps its focus and caret (only the rows change).
+  let acctSearchTimer = null;
+  $('#acct-search').addEventListener('input', () => {
+    clearTimeout(acctSearchTimer);
+    acctSearchTimer = setTimeout(() => { if (currentView === 'account') renderAccountPage(); }, 150);
+  });
   $('#search-q').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(renderSearch, 120); });
   let searchTimer = null;
 
@@ -3902,16 +3978,20 @@
       <td class="num actions"><button type="button" class="btn sm" data-action="rename-payee" data-payee="${esc(p.name)}">Rename</button>
         <button type="button" class="btn sm" ${p.rule ? `data-action="edit-payee-rule" data-id="${p.rule}"` : `data-action="new-payee-rule" data-payee="${esc(p.name)}"`}>${p.rule ? 'Rule' : '+ Rule'}</button></td>
     </tr>`).join('') : '<tr><td colspan="7" class="empty">No payees match.</td></tr>';
+    syncPayeeMerge();
+  }
+  function syncPayeeMerge() {
     const n = payeeSelection.size;
     $('#payee-merge').hidden = n < 2;
     $('#payee-merge-text').textContent = `${n} selected`;
   }
   $('#payee-q').addEventListener('input', () => renderPayees());
+  // Ticking a payee only updates the merge bar: the list stays, so focus stays on the checkbox.
   document.addEventListener('change', (ev) => {
     const cb = ev.target.closest && ev.target.closest('[data-payee-sel]');
     if (!cb) return;
     if (cb.checked) payeeSelection.add(cb.dataset.payeeSel); else payeeSelection.delete(cb.dataset.payeeSel);
-    renderPayees();
+    syncPayeeMerge();
   });
 
   let editingRuleId = null;
@@ -4738,7 +4818,7 @@
   // A register date: the ISO text for Classic, a readable one for Studio (CSS picks which shows).
   function ledgerDate(d) {
     const [y, mo, day] = String(d).split('-').map(Number);
-    const nice = y ? new Date(y, mo - 1, day).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : d;
+    const nice = y ? intlFormat('date', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(y, mo - 1, day)) : d;
     return `<time datetime="${esc(d)}" title="${esc(d)}"><span class="d-iso">${esc(d)}</span><span class="d-nice">${esc(nice)}</span></time>`;
   }
   function fmtDay(d) {
