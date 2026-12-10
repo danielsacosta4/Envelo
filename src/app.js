@@ -4847,14 +4847,19 @@
       : 'Worked out the layout. Check the columns below.';
     // The envelope list is the same on every row: built once, with the row's pick marked in its copy.
     const envList = budget.envelopes.filter((e) => !B.isHidden(budget, e)).map((e) => `<option value="${esc(e.id)}">${esc(e.name)}</option>`).join('');
-    const envOpts = (t) => {
+    const envById = new Map(budget.envelopes.map((e) => [e.id, e]));
+    // `lean`: only the row's own pick among the envelopes. Every row's full list up front was most of
+    // the preview's time on a long file (1,000 rows times every envelope); a row's list is filled in
+    // when its select is first used.
+    const envOpts = (t, lean = false) => {
       const pick = t.envelopeId !== undefined ? t.envelopeId : '';
       t.envelopeId = pick;
       const first = t.amount > 0 ? 'Income → Ready to Assign' : 'To categorise';
       const other = t.matchId && budget.transactions.find((x) => x.id === t.matchId);
       const transfer = other ? `<option value="__transfer" ${pick === '__transfer' ? 'selected' : ''}>↔ Transfer ${t.amount > 0 ? 'from' : 'to'} ${esc(acctName(other.accountId))}</option>` : '';
       const mark = `<option value="${esc(pick)}">`;
-      const list = !pick || pick.startsWith('__') ? envList
+      const list = lean ? (pick && envById.has(pick) && !pick.startsWith('__') ? `<option value="${esc(pick)}" selected>${esc(envById.get(pick).name)}</option>` : '')
+        : !pick || pick.startsWith('__') ? envList
         : envList.includes(mark) ? envList.replace(mark, () => `<option value="${esc(pick)}" selected>`)
         // A hidden envelope is listed only on the row that already uses it.
         : budget.envelopes.filter((e) => !B.isHidden(budget, e) || e.id === pick).map((e) => `<option value="${esc(e.id)}" ${e.id === pick ? 'selected' : ''}>${esc(e.name)}</option>`).join('');
@@ -4875,7 +4880,7 @@
         <thead><tr><th>Date</th><th>Payee</th><th class="num">Amount</th>${onBudget ? '<th>Envelope</th>' : ''}</tr></thead>
         <tbody>${shown.map((t, i) => `<tr class="${t.duplicate ? 'dup' : ''}" title="${t.duplicate ? 'Already in Envelo' : ''}">
           <td>${esc(t.date)}</td><td>${esc(t.payee)}${t.duplicate ? '' : `<div class="inv-slot" data-inv="${i}"></div>`}</td><td class="num">${esc(money(t.amount))}</td>
-          ${onBudget ? `<td>${t.duplicate ? '' : `<select data-csv-env="${i}">${envOpts(t)}</select>`}</td>` : ''}</tr>`).join('')}</tbody>
+          ${onBudget ? `<td>${t.duplicate ? '' : `<select data-csv-env="${i}" data-lazy="1">${envOpts(t, true)}</select>`}</td>` : ''}</tr>`).join('')}</tbody>
       </table></div>
       <div id="csv-summary" class="csv-summary"></div>
       <div class="row">
@@ -4892,6 +4897,15 @@
     }));
     $('#csv-datefmt').addEventListener('change', (ev) => { L.dateFormat = ev.target.value; renderCsv(); });
     $('#csv-decimal').addEventListener('change', (ev) => { L.decimal = ev.target.value; renderCsv(); });
+    document.querySelectorAll('[data-csv-env]').forEach((sel) => {
+      // Filled in before its list opens: on focus (keyboard), or on the press that opens it.
+      const fill = () => {
+        if (!sel.dataset.lazy) return;
+        delete sel.dataset.lazy;
+        sel.innerHTML = envOpts(csv.rows[Number(sel.dataset.csvEnv)]);
+      };
+      for (const type of ['focus', 'pointerdown', 'mousedown']) sel.addEventListener(type, fill);
+    });
     document.querySelectorAll('[data-csv-env]').forEach((sel) => sel.addEventListener('change', () => {
       const row = csv.rows[Number(sel.dataset.csvEnv)];
       const wasTransfer = row.envelopeId === '__transfer';

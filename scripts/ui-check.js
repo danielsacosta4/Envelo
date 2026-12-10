@@ -1723,6 +1723,7 @@ check('csv-invoice-perf', async (page, ctx) => {
     const r = await page.evaluate(() => {
       const slots = document.querySelectorAll('#csv-dialog .inv-slot').length;
       const sel = document.querySelector('#csv-dialog select[data-csv-env="0"]');
+      sel.focus(); // a row's envelope list is filled in when it is first used (0.4.2 PERF-11)
       const values = [...sel.options].map((o) => o.value).filter((v) => v && !v.startsWith('__'));
       const hint = () => document.querySelector('#csv-dialog .inv-slot[data-inv="0"] .inv-suggest');
       const times = [];
@@ -7582,6 +7583,47 @@ check('sounds-no-range-warnings', async (page, ctx) => {
   }
   const bad = warnings.filter((w) => /nominal range|clamped/i.test(w));
   if (bad.length) throw new Error(`console: ${bad[0]}${bad.length > 1 ? ` (and ${bad.length - 1} more)` : ''}`);
+});
+
+// PERF-11: the bank-file preview does not build every row's envelope list up front (1,000 rows times
+// every envelope was some 60,000 options, most of the preview's second). A row's list is filled in
+// when its select is first used, by keyboard or pointer, and a pick from it far down is imported.
+check('csv-preview-lazy-envelope-lists', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const puts = [];
+  const N = 300;
+  await withFakeSaves(page, (route) => { puts.push(route.request().postDataJSON()); return coJson(route, { revision: 1, savedAt: new Date().toISOString() }); }, async () => {
+    await page.evaluate(() => document.querySelector('[data-action="bank-import"]').click());
+    await page.waitForSelector('#csv-dialog[open] #csv-file', { state: 'attached', timeout: 3000 });
+    const lines = ['Date,Description,Amount'];
+    for (let i = 0; i < N; i++) lines.push(`${isoDay(-(i % 20))},Fictional Lazy Shop ${i},-${(i % 90) + 1}.25`);
+    await page.setInputFiles('#csv-file', { name: 'lazy.csv', mimeType: 'text/csv', buffer: Buffer.from(`${lines.join('\n')}\n`) });
+    await page.waitForSelector('#csv-dialog .csv-preview', { timeout: 10000 });
+    const count = await page.evaluate(() => ({ selects: document.querySelectorAll('#csv-body select[data-csv-env]').length, options: document.querySelectorAll('#csv-body select[data-csv-env] option').length }));
+    if (count.selects !== N) throw new Error(`fixture: ${count.selects} rows with an envelope list, expected ${N}`);
+    if (count.options > count.selects * 4) throw new Error(`the preview built ${count.options} options for ${count.selects} rows up front`);
+    const envOptions = (sel) => page.$$eval(`${sel} option`, (os) => os.map((o) => o.value).filter((v) => v && !v.startsWith('__')));
+    // Keyboard: a row far down, focused.
+    const sel = '#csv-body select[data-csv-env="250"]';
+    await page.focus(sel);
+    const envs = await envOptions(sel);
+    if (envs.length < 5) throw new Error(`a focused row lists ${envs.length} envelopes`);
+    await page.selectOption(sel, envs[2]);
+    // Pointer: pressing another row's select fills it in before its list opens.
+    const other = '#csv-body select[data-csv-env="120"]';
+    await page.evaluate((s) => document.querySelector(s).dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })), other);
+    if ((await envOptions(other)).length !== envs.length) throw new Error('pressing a row\'s list did not fill it in');
+    await page.click('#csv-go');
+    await page.waitForFunction(() => !document.querySelector('#csv-dialog[open]'), null, { timeout: 5000 });
+    let tx = null;
+    for (let i = 0; i < 40 && !tx; i++) {
+      await page.waitForTimeout(100);
+      const b = puts[puts.length - 1];
+      tx = b && b.transactions.find((t) => t.payee === 'Fictional Lazy Shop 250');
+    }
+    if (!tx) throw new Error('the row picked was not imported');
+    if (tx.envelopeId !== envs[2]) throw new Error(`the row picked was imported with envelope ${tx.envelopeId}, not ${envs[2]}`);
+  });
 });
 
 // APP-LEDGER minor: Undo of a row deleted from the keyboard (Ctrl+Z, or Enter on the toast's Undo)
