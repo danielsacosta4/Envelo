@@ -2898,6 +2898,7 @@ check('conflict-dialog-blocks-save', async (page, ctx) => {
       try { localStorage.removeItem(k); } catch { /* ignore */ }
       document.querySelectorAll('dialog[open]').forEach((d) => d.close());
     }, KEY);
+    await clearPendingCopies(page); // a copy kept during the version choice is in IndexedDB
     await page.reload();
     await page.waitForSelector('[data-view="budget"]', { state: 'attached' });
     await page.waitForTimeout(400);
@@ -2956,6 +2957,7 @@ check('render-never-writes', async (page, ctx) => {
     await page.unroute('**/api/budget', handler);
     await page.waitForTimeout(400);
     await page.evaluate(() => { try { localStorage.removeItem('envelo.pending.demo@example.com'); } catch { /* ignore */ } });
+    await clearPendingCopies(page);
     await page.reload();
     await page.waitForSelector('[data-view="budget"]', { state: 'attached' });
     await page.waitForTimeout(400);
