@@ -1242,6 +1242,7 @@
     if (currentView === 'recap') renderRecap();
     if (currentView === 'company') renderCompany();
     renderSaveStatus();
+    syncHistory(); // the address follows the page (also when it moved on its own, e.g. an account deleted)
   }
 
   // The sidebar: the current page, and every account with its balance (on budget first).
@@ -2142,7 +2143,15 @@
   function showApp() {
     $('#auth').hidden = true;
     $('#app').hidden = false;
+    // A link to a page (#reports), opened directly or before signing in, opens that page.
+    const link = bootLink;
+    bootLink = null;
+    if (link && (link.view !== 'account' || budget.accounts.some((a) => a.id === link.acct))) {
+      currentView = link.view;
+      if (link.view === 'account') openAccountId = link.acct;
+    }
     render();
+    if (currentView === 'search') setTimeout(() => $('#search-q').focus(), 0);
     startLive();
     loadShares();
     useInvite(); // signed in through an invite link: take up what was shared
@@ -2155,7 +2164,7 @@
     if (new URLSearchParams(location.search).get('add') === '1') {
       openTx();
       // Only once: reloading the page must not open the form again.
-      try { history.replaceState(null, '', location.pathname + location.hash); } catch { /* ignore */ }
+      try { history.replaceState(history.state, '', location.pathname + location.hash); } catch { /* ignore */ }
     }
   }
 
@@ -2423,12 +2432,140 @@
   function goTo(view) {
     currentView = view;
     closeDialogs();
+    histPush = true; // a new page: a new history entry (render writes it)
     render();
     window.scrollTo(0, 0);
+    viewOpened(view);
+  }
+  function viewOpened(view) {
     if (view === 'search') setTimeout(() => $('#search-q').focus(), 0);
     if (view === 'company') openCompany();
     if (view === 'settings') crmSettingsOpened();
   }
+
+  // Browser history. Each page, and each dialog, drawer or sheet open over it, has an entry:
+  // Back closes what is open first, then goes to the page before, inside Envelo (on Android it
+  // no longer closes the app). The address names the page (#reports, #account/<id>), so it can
+  // be bookmarked or opened directly. An entry is { envelo: 1, view, acct, layer }, where layer
+  // counts what is open over the page. The page is the source of truth: render and the opening
+  // or closing of anything bring the history in line with it.
+  const LINK_VIEWS = ['budget', 'accounts', 'account', 'search', 'reports', 'recap', 'goals', 'loans', 'payees', 'shared', 'company', 'settings'];
+  function parseLink(hash) {
+    const m = /^#([a-z]+)(?:\/(.+))?$/.exec(hash || '');
+    if (!m || !LINK_VIEWS.includes(m[1]) || (m[1] === 'account') !== !!m[2]) return null;
+    try {
+      return { view: m[1], acct: m[2] ? decodeURIComponent(m[2]) : null };
+    } catch {
+      return null;
+    }
+  }
+  const linkFor = (view, acct) => (view === 'account' && acct ? `#account/${encodeURIComponent(acct)}` : `#${view}`);
+  let bootLink = parseLink(location.hash);
+  let histReady = false; // this page has written its first entry
+  let histPush = false; // the page changed by navigation (else an entry is corrected in place)
+  let histBusy = false; // a step back asked of the browser has not arrived yet
+  let histBusyTimer = null;
+  // What is open over the page, in the order it opened: dialogs, and the details sheet (phones).
+  const openOrder = [];
+  const isSheetOpen = () => $('#inspector').classList.contains('open') && $('#inspector').classList.contains('sheet');
+  const layerOpen = (el) => (el.tagName === 'DIALOG' ? el.open : isSheetOpen());
+  function openLayers() {
+    const els = [...document.querySelectorAll('dialog[open]')];
+    if (isSheetOpen()) els.push($('#inspector'));
+    const rank = (el) => { const i = openOrder.indexOf(el); return i < 0 ? Infinity : i; };
+    return els.sort((a, b) => rank(a) - rank(b));
+  }
+  // Closes one layer as Escape would. False if it stays open (the version choice waits for an answer).
+  function closeLayer(el) {
+    if (el.tagName !== 'DIALOG') {
+      selectEnvelope(null);
+      return !isSheetOpen();
+    }
+    const ev = new Event('cancel', { cancelable: true });
+    el.dispatchEvent(ev);
+    if (ev.defaultPrevented) return false;
+    el.close();
+    return !el.open;
+  }
+  function stepBack(n) {
+    histBusy = true;
+    clearTimeout(histBusyTimer);
+    // Should the step never arrive, carry on from where the history is.
+    histBusyTimer = setTimeout(() => { histBusy = false; syncHistory(); }, 1000);
+    history.go(-n);
+  }
+  function syncHistory() {
+    if (histBusy || !account || $('#app').hidden) return;
+    const view = currentView;
+    const acct = view === 'account' ? openAccountId : null;
+    const url = linkFor(view, acct);
+    const entry = (layer) => ({ envelo: 1, view, acct, layer });
+    const layers = openLayers().length;
+    const s = history.state && history.state.envelo ? history.state : null;
+    try {
+      let at; // how many layers the current entry stands for
+      if (!s || !histReady) {
+        // The first entry of this page (a reload included): it is the page itself.
+        history.replaceState(entry(0), '', url);
+        histReady = true;
+        at = 0;
+      } else if (s.view !== view || s.acct !== acct) {
+        // Another page: the entries of what was open over the old one go first.
+        if (s.layer > 0) { stepBack(s.layer); return; }
+        if (histPush) history.pushState(entry(0), '', url);
+        else history.replaceState(entry(0), '', url);
+        at = 0;
+      } else {
+        at = s.layer;
+      }
+      histPush = false;
+      // Something was closed in the page (Cancel, Escape, a save): its entries go too.
+      if (at > layers) { stepBack(at - layers); return; }
+      for (let l = at + 1; l <= layers; l++) history.pushState(entry(l), '', url);
+    } catch { /* no history here (a sandboxed frame): Envelo works without it */ }
+  }
+  const layerWatch = new MutationObserver((records) => {
+    let changed = false;
+    for (const r of records) {
+      const el = r.target;
+      if (el.tagName !== 'DIALOG' && el.id !== 'inspector') continue;
+      const i = openOrder.indexOf(el);
+      const isOpen = layerOpen(el);
+      if (isOpen === (i >= 0)) continue;
+      if (isOpen) openOrder.push(el);
+      else openOrder.splice(i, 1);
+      changed = true;
+    }
+    if (changed) syncHistory();
+  });
+  layerWatch.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
+  layerWatch.observe($('#inspector'), { attributes: true, attributeFilter: ['class'] });
+  window.addEventListener('popstate', (ev) => {
+    if (histBusy) {
+      // The step back the page asked for: now write what the page shows.
+      histBusy = false;
+      clearTimeout(histBusyTimer);
+      syncHistory();
+      return;
+    }
+    if (!account || $('#app').hidden) return;
+    const s = ev.state && ev.state.envelo ? ev.state : { ...(parseLink(location.hash) || { view: 'budget', acct: null }), layer: 0 };
+    // Back with something open closes it, the top one first.
+    let layers = openLayers();
+    while (layers.length > s.layer && closeLayer(layers[layers.length - 1])) layers = openLayers();
+    if (!layers.length && (s.view !== currentView || (s.view === 'account' && s.acct !== openAccountId))) {
+      let view = LINK_VIEWS.includes(s.view) ? s.view : 'budget';
+      if (view === 'account') {
+        if (budget.accounts.some((a) => a.id === s.acct)) openAccountId = s.acct;
+        else view = 'accounts';
+      }
+      currentView = view;
+      render();
+      window.scrollTo(0, 0);
+      viewOpened(view);
+    }
+    syncHistory();
+  });
 
   const envName = (id) => (budget.envelopes.find((e) => e.id === id) || {}).name || 'envelope';
 

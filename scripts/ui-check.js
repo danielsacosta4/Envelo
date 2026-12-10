@@ -5309,6 +5309,73 @@ check('toast-hidden-not-focusable', async (page, ctx) => {
   });
 });
 
+// FLOW-7: Back closes an open drawer or sheet first, then goes to the page before, inside Envelo.
+// Pages have their own address (#reports), which opens that page. ?add=1 still opens the drawer once.
+check('back-closes-dialog', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width === 1000) return;
+  const origin = new URL(page.url()).origin;
+  const back = async () => { await page.goBack({ waitUntil: 'commit', timeout: 3000 }).catch(() => {}); await page.waitForTimeout(250); };
+  try {
+    await page.goto(`${origin}/`);
+    await page.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    await page.waitForTimeout(200);
+    await navTo(page, 'accounts');
+    await page.waitForTimeout(150);
+    await navTo(page, 'reports');
+    await page.waitForTimeout(150);
+    if (!page.url().endsWith('#reports')) throw new Error(`Reports has no address of its own: ${page.url()}`);
+    await page.keyboard.press('n'); // the N shortcut: Reports has no + Transaction button
+    await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+    await page.fill('#tx-form input[name="amount"]', '12.34');
+    await back();
+    if (!page.url().startsWith(origin)) throw new Error(`Back with the drawer open left Envelo (${page.url()})`);
+    if (await page.evaluate(() => document.getElementById('tx-dialog').open)) throw new Error('Back did not close the drawer');
+    if (await visibleView(page) !== 'view-reports') throw new Error(`Back with the drawer open went to ${await visibleView(page)}, not back to Reports`);
+    await back();
+    if (await visibleView(page) !== 'view-accounts') throw new Error(`Back from Reports shows ${await visibleView(page)} (${page.url()}), not Accounts`);
+    await back();
+    if (await visibleView(page) !== 'view-budget') throw new Error(`Back from Accounts shows ${await visibleView(page)}, not the budget`);
+    await page.goForward({ waitUntil: 'commit', timeout: 3000 }).catch(() => {});
+    await page.waitForTimeout(250);
+    if (await visibleView(page) !== 'view-accounts') throw new Error(`Forward shows ${await visibleView(page)}, not Accounts`);
+    // A dialog closed with its own button leaves no step behind: Back then goes to the page before.
+    await navTo(page, 'reports');
+    await page.waitForTimeout(150);
+    await page.keyboard.press('n'); // the N shortcut: Reports has no + Transaction button
+    await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+    await page.click('#tx-cancel');
+    await page.waitForTimeout(250);
+    await back();
+    if (await visibleView(page) !== 'view-accounts') throw new Error(`after Cancel, Back shows ${await visibleView(page)}, not Accounts`);
+    // The details sheet (below 1200px) closes with Back too.
+    if (ctx.width < 1200) {
+      await navTo(page, 'budget');
+      await page.waitForTimeout(150);
+      await selectEnv(page, 'Groceries');
+      await back();
+      if (await page.evaluate(() => document.getElementById('inspector').classList.contains('open'))) throw new Error('Back did not close the details sheet');
+      if (await visibleView(page) !== 'view-budget') throw new Error(`Back with the sheet open went to ${await visibleView(page)}`);
+    }
+    // Deep links.
+    await page.goto(`${origin}/#reports`);
+    await page.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    await page.waitForTimeout(200);
+    if (await visibleView(page) !== 'view-reports') throw new Error(`/#reports opens ${await visibleView(page)}`);
+    await page.goto(`${origin}/?add=1`);
+    await page.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    await page.waitForTimeout(300);
+    if (!await page.evaluate(() => document.getElementById('tx-dialog').open)) throw new Error('?add=1 no longer opens the drawer');
+    if (page.url().includes('add=1')) throw new Error(`?add=1 stays in the address: ${page.url()}`);
+    await back();
+    if (await page.evaluate(() => document.getElementById('tx-dialog').open)) throw new Error('Back did not close the drawer opened by ?add=1');
+    if (!page.url().startsWith(origin)) throw new Error('Back from the ?add=1 drawer left Envelo');
+  } finally {
+    await page.goto(`${origin}/`);
+    await page.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    await page.waitForTimeout(300);
+  }
+});
+
 // FLOW-2: a reload while offline, after an earlier save, shows this device's latest copy (not an
 // older cached one) and no "changed on another device" choice; the change is sent once back online.
 // Runs on localhost (the service worker only registers there) with its own fictional account.
