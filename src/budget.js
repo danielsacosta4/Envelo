@@ -752,9 +752,12 @@
       // import keeps the category Actual gives such a transfer on the budget
       // side) keeps it: the form does not show it, so saving must not move
       // that money to Ready to Assign.
-      if (twin && twin.amount > 0 && twin.envelopeId && !legs[i].envelopeId
+      // The receiving account may have been changed too, so the old incoming
+      // leg is found by its sign when no leg is in the same account.
+      const incoming = twin || oldLegs.find((t) => t.id !== old.id && t.amount > 0);
+      if (incoming && incoming.amount > 0 && incoming.envelopeId && !legs[i].envelopeId
         && isOnBudget(b, legs[i].accountId) && !isOnBudget(b, legs[i].toAccountId)
-        && b.envelopes.some((e) => e.id === twin.envelopeId)) legs[i].envelopeId = twin.envelopeId;
+        && b.envelopes.some((e) => e.id === incoming.envelopeId)) legs[i].envelopeId = incoming.envelopeId;
     }
     keepHistory(old, legs[0]);
     b.transactions.push(...legs);
