@@ -575,10 +575,14 @@
       for (let guard = 0; owed > 0 && guard < 60; guard++, month = shiftMonth(month, 1)) {
         const date = `${month}-${pad(Math.min(day, Number(lastDayOf(month).slice(8))))}`;
         if (date > end) break;
+        if (date < today && covered.has(`${a.id} ${month}`)) owed = Math.max(0, owed - (extras.get(`${a.id} ${month}`) || 0)); // paid later this month
         if (date < today || (!last && date <= anchor)) continue;
         const interest = Math.round((owed * rate) / 1200);
         const pay = Math.min(owed + interest, payment);
-        owed += interest - pay - Math.max(0, (extras.get(`${a.id} ${month}`) || 0) - payment);
+        // A month with a transfer already in the forecast lowers what is owed by
+        // what that transfer pays in, not by the full payment.
+        const entered = extras.get(`${a.id} ${month}`) || 0;
+        owed = Math.max(0, owed + interest - (covered.has(`${a.id} ${month}`) ? entered : pay));
         const start = ruleStarts.get(a.id);
         const replaced = start && start > date && start < `${shiftMonth(month, 1)}-${pad(Math.min(day, Number(lastDayOf(shiftMonth(month, 1)).slice(8))))}`;
         if (!covered.has(`${a.id} ${month}`) && !replaced) out.push({ date, amount: pay });

@@ -1573,3 +1573,18 @@ test('forecast: a repeating transfer that starts just after the loan\'s own day 
   assert.equal(f.points.at(-1).balance, 300000 - 3 * 28500);
   assert.equal(f.points.find((p) => p.date === '2026-12-31').balance, 300000);
 });
+
+test('forecast: a transfer smaller than the payment covers the month and lowers what is owed by only that much', () => {
+  const L = require('../src/loans.js');
+  const b = B.create();
+  const chk = B.addAccount(b, { name: 'Conta', balance: 300000, date: '2026-06-01' });
+  const loan = B.addAccount(b, { name: 'Empréstimo', balance: -(60000 + 28500), date: '2026-06-01', offBudget: true });
+  loan.loan = L.normalizeLoan({ rate: 0, payment: 28500, original: null, startDate: null });
+  const env = B.addEnvelope(b, { name: 'Prestação', group: 'Negócio' });
+  B.addTransaction(b, { kind: 'transfer', date: '2026-11-03', amount: 28500, accountId: chk.id, toAccountId: loan.id, envelopeId: env.id });
+  B.addTransaction(b, { kind: 'transfer', date: '2026-12-20', amount: 20000, accountId: chk.id, toAccountId: loan.id, envelopeId: env.id });
+  const f = F.forecast(b, [], { days: 90, today: '2026-12-10' });
+  assert.equal(f.points.find((p) => p.date === '2026-12-31').balance, 300000 - 28500 - 20000); // December costs 200.00
+  // 600.00 owed: 200.00 in December, 285.00 on 3 Jan, the last 115.00 on 3 Feb.
+  assert.equal(f.points.at(-1).balance, 300000 - 28500 - 60000);
+});
