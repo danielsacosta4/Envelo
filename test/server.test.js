@@ -3378,3 +3378,25 @@ test('an older password hash that fails to upgrade does not fail the two-step si
     await s.close();
   }
 });
+
+// ---- 0.4.2: server security, invites, health ----------------------------------
+
+test('a request target that reads as another host ("/\\x/", "\\\\x") answers 400, like "//x/"', async () => {
+  const s = await start();
+  try {
+    const a = client(s.base);
+    await a('POST', '/api/register', { email: 'slash@example.com', password: 'longenough1' });
+    // The URL parser takes "\" for "/", so these read as "//x/api/me": they
+    // were routed as /api/me.
+    for (const target of ['/\\x/api/me', '/\\/api/me', '\\\\x/api/me', '/\\x/api/health', '\\/x/api/health']) {
+      const raw = await rawRequest(s.base, `GET ${target} HTTP/1.1\r\nHost: x\r\nCookie: ${a.cookie()}\r\nConnection: close\r\n\r\n`);
+      assert.equal(statusOf(raw), 400, `${target}: ${raw.split('\r\n')[0]}`);
+    }
+    // A backslash further on is still part of an ordinary path.
+    const raw = await rawRequest(s.base, 'GET /src/a\\b.js HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
+    assert.equal(statusOf(raw), 404);
+    assert.equal((await a('GET', '/api/me')).status, 200);
+  } finally {
+    await s.close();
+  }
+});

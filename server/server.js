@@ -2479,11 +2479,12 @@ function createApp({
 
   // A request target the app cannot route ("//", "///", a bad port, a bad
   // percent-escape) gets a 400. A target starting with "//" is refused too:
-  // the URL parser would read its first part as a host name.
+  // the URL parser would read its first part as a host name. It takes "\"
+  // for "/", so "/\x/" and "\\x" are refused alike.
   function routePath(req) {
     let pathname;
     try {
-      if (String(req.url).startsWith('//')) throw new Error('not a path');
+      if (/^[/\\]{2}/.test(String(req.url))) throw new Error('not a path');
       ({ pathname } = new URL(req.url, 'http://localhost'));
       decodeURIComponent(pathname);
     } catch {
