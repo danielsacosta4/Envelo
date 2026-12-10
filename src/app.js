@@ -2536,23 +2536,43 @@
   });
 
   let reconcilingAccount = null;
+  let reconcilePrefill = '';
+  // The balance shown, the one prefilled and the one compared with the bank are all as of
+  // the reconcile date (today unless changed): rows dated after it are not in the bank yet.
+  function showReconcileBalance() {
+    const f = $('#reconcile-form');
+    const day = f.date.value;
+    if (!reconcilingAccount || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+    const upTo = B.accountBalance(budget, reconcilingAccount, day);
+    const later = B.accountBalance(budget, reconcilingAccount) - upTo;
+    const when = day === todayISO() ? `today (${fmtDay(day)})` : fmtDay(day);
+    $('#reconcile-info').textContent = `As of ${when}, Envelo shows ${money(upTo)} in this account.`
+      + (later ? ` Transactions dated after that (${money(later)}) are not counted.` : '');
+    // The prefill follows the date, unless a balance was typed in.
+    if (f.bank.value === reconcilePrefill) f.bank.value = B.toInput(upTo);
+    reconcilePrefill = B.toInput(upTo);
+  }
   function openReconcile(id) {
     const acct = budget.accounts.find((a) => a.id === id);
     if (!acct) return;
     reconcilingAccount = id;
     const f = $('#reconcile-form');
     $('#reconcile-title').textContent = `Reconcile ${acct.name}`;
-    $('#reconcile-info').textContent = `Envelo shows ${money(B.accountBalance(budget, id))} in this account.`;
     $('#reconcile-error').hidden = true;
-    f.bank.value = B.toInput(B.accountBalance(budget, id));
     f.date.value = todayISO();
+    f.bank.value = '';
+    reconcilePrefill = '';
+    showReconcileBalance();
     $('#reconcile-dialog').showModal();
   }
+  $('#reconcile-form').date.addEventListener('input', showReconcileBalance);
 
   $('#reconcile-form').addEventListener('submit', (ev) => {
     ev.preventDefault();
     const f = ev.target;
-    const bank = B.parseMoney(f.bank.value);
+    // Envelo's own number, accepted as it was offered, matches by definition: never an adjustment.
+    const accepted = f.bank.value === reconcilePrefill && /^\d{4}-\d{2}-\d{2}$/.test(f.date.value);
+    const bank = accepted ? B.accountBalance(budget, reconcilingAccount, f.date.value) : B.parseMoney(f.bank.value);
     let diff = 0;
     const snapshot = JSON.stringify(budget);
     try {

@@ -3900,6 +3900,73 @@ check('csv-accept-updates-other-rows', async (page, ctx) => {
   }
 });
 
+// ---- 0.4.1: budget (APP-BUDGET) ----
+// Before a mock is undone: the last change's save has reached it (a later one would reach the server).
+const savedToMock = (page) => page.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent), null, { timeout: 4000 }).catch(() => {});
+
+// C3: Reconcile shows, prefills and compares one balance: the one up to the reconcile date (today
+// unless changed), and says which date. The demo's Checking has rows dated after today, so
+// accepting the prefilled amount must book no adjustment. Saves are intercepted.
+check('reconcile-later-dated', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  try {
+    const today = isoDay(0);
+    const later = isoDay(400);
+    // Worked out from the saved budget (the page's own copy is private).
+    const bal = await page.evaluate(async ([day, far]) => {
+      const res = await fetch('/api/budget');
+      const b = Budget.fromJSON((await res.json()).budget, { trusted: true });
+      const a = b.accounts.find((x) => x.name === 'Checking');
+      const upTo = Budget.accountBalance(b, a.id, day);
+      const all = Budget.accountBalance(b, a.id, far);
+      return {
+        id: a.id, upTo, all,
+        upToInput: Budget.toInput(upTo), allInput: Budget.toInput(all),
+        upToMoney: Budget.formatMoney(upTo, b.currency), allMoney: Budget.formatMoney(all, b.currency),
+        adjustments: b.transactions.filter((t) => t.accountId === a.id && t.adjustment).length,
+      };
+    }, [today, later]);
+    if (bal.upTo === bal.all) throw new Error('fixture: Checking has no rows dated after today');
+    await page.evaluate(() => { const els = [...document.querySelectorAll('[data-view="accounts"]')]; (els.find((e) => e.offsetParent) || els[0]).click(); });
+    await page.waitForSelector('#view-accounts:not([hidden])', { timeout: 3000 });
+    await page.click(`#accounts-list [data-action="reconcile"][data-id="${bal.id}"]`);
+    await page.waitForSelector('#reconcile-dialog[open]', { timeout: 3000 });
+    const read = () => page.evaluate(() => {
+      const f = document.getElementById('reconcile-form');
+      return { info: document.getElementById('reconcile-info').textContent, bank: f.bank.value, date: f.date.value };
+    });
+    let r = await read();
+    if (r.date !== today) throw new Error(`the date is ${r.date}, expected today ${today}`);
+    if (r.bank !== bal.upToInput) throw new Error(`prefilled ${r.bank}, expected the balance up to today ${bal.upToInput} (all dates: ${bal.allInput})`);
+    if (!r.info.includes(bal.upToMoney)) throw new Error(`the dialog shows "${r.info}", expected ${bal.upToMoney}`);
+    if (!/today/i.test(r.info)) throw new Error(`the dialog does not say which date: "${r.info}"`);
+    if (r.info.includes(bal.allMoney)) throw new Error(`the dialog still shows the all-dates balance: "${r.info}"`);
+    // A later date: the shown balance and the prefill follow it.
+    await page.fill('#reconcile-form input[name="date"]', later);
+    r = await read();
+    if (r.bank !== bal.allInput || !r.info.includes(bal.allMoney)) throw new Error(`as of ${later}: prefilled ${r.bank}, "${r.info}"; expected ${bal.allInput}`);
+    // A number the user typed is kept when the date changes.
+    await page.fill('#reconcile-form input[name="bank"]', '123.45');
+    await page.fill('#reconcile-form input[name="date"]', today);
+    r = await read();
+    if (r.bank !== '123.45') throw new Error(`the typed balance became ${r.bank} when the date changed`);
+    if (!r.info.includes(bal.upToMoney)) throw new Error(`back to today the dialog shows "${r.info}"`);
+    // Accepting Envelo's number books nothing.
+    await page.fill('#reconcile-form input[name="bank"]', bal.upToInput);
+    await page.click('#reconcile-form button[type="submit"]');
+    await page.waitForFunction(() => !document.querySelector('#reconcile-dialog[open]'), null, { timeout: 3000 });
+    const toastText = await page.evaluate(() => (document.getElementById('toast') || {}).textContent || '');
+    if (!/matches your bank/.test(toastText)) throw new Error(`toast after accepting the prefill: "${toastText}"`);
+    const saved = await waitSaved(mock, (b) => (b.accounts.find((a) => a.id === bal.id) || {}).reconciledAt === today);
+    const adj = saved.transactions.filter((t) => t.accountId === bal.id && t.adjustment).length;
+    if (adj !== bal.adjustments) throw new Error(`accepting the prefilled balance added ${adj - bal.adjustments} adjustment(s)`);
+    if (saved.accounts.find((a) => a.id === bal.id).reconciledBalance !== bal.upTo) throw new Error('the reconciled balance is not the balance up to today');
+  } finally {
+    await mock.done();
+  }
+});
+
 // ---- runner ----
 
 // 0.4.1 CSS-STUDIO: every text input shows a focus indicator (outline, ring or border change) that stands
