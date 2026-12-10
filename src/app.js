@@ -1943,10 +1943,14 @@
   // at once (it is kept for this tab only). Signed in, it is used straight
   // away; otherwise the sign-up form is set up for the invited email, and
   // registering or signing in through it takes up what was shared.
+  // A link copied with the punctuation after it (".", ")", a quote) still works; one that was cut
+  // short says so instead of being dropped.
   const INVITE_KEY = 'envelo.invite';
+  const INVITE_INCOMPLETE = 'This invite link looks incomplete. Copy the whole link you were sent and open it again.';
   let pendingInvite = null;
   let inviteInfo = null; // what /api/invites/check said: { email, from, sharing }
   let inviteChecking = false;
+  let inviteBroken = false; // the link opened had no usable token: said once
   try {
     const params = new URLSearchParams(location.search);
     const given = params.get('invite');
@@ -1954,10 +1958,24 @@
       params.delete('invite');
       const rest = params.toString();
       history.replaceState(null, '', location.pathname + (rest ? `?${rest}` : '') + location.hash);
-      if (/^[A-Za-z0-9_-]{43}$/.test(given)) sessionStorage.setItem(INVITE_KEY, given);
+      const token = given.trim().replace(/[.,;:!?)\]}>'"]+$/, '');
+      if (/^[A-Za-z0-9_-]{43}$/.test(token)) sessionStorage.setItem(INVITE_KEY, token);
+      else {
+        inviteBroken = true;
+        sessionStorage.removeItem(INVITE_KEY);
+      }
     }
     pendingInvite = sessionStorage.getItem(INVITE_KEY);
   } catch { /* storage blocked: no invite */ }
+  // Says that the link opened was incomplete (once), on the sign-in screen or over the app.
+  function sayInviteBroken(onAuth) {
+    if (!inviteBroken) return;
+    inviteBroken = false;
+    if (!onAuth) { showError(INVITE_INCOMPLETE); return; }
+    const m = $('#auth-message');
+    m.textContent = m.hidden || !m.textContent ? INVITE_INCOMPLETE : `${m.textContent} ${INVITE_INCOMPLETE}`;
+    m.hidden = false;
+  }
   function forgetInvite() {
     pendingInvite = null;
     inviteInfo = null;
@@ -1965,6 +1983,7 @@
   }
   // The sign-up form, for the invited email (called whenever the sign-in screen shows).
   function inviteOnAuth() {
+    sayInviteBroken(true);
     if (!pendingInvite) return;
     if (inviteInfo) {
       authMode = 'register';
@@ -1995,6 +2014,7 @@
   }
   // Signed in through the link: the server attaches what was shared.
   async function useInvite() {
+    sayInviteBroken(false);
     const token = pendingInvite;
     if (!token) return;
     forgetInvite();

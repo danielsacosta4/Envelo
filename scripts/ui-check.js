@@ -3580,6 +3580,52 @@ check('invite-link-register', async (page, ctx) => {
   }
 });
 
+// Final review A-inv: an invite link copied with the punctuation after it (".", ")", a quote...)
+// still opens the sign-up for the invited email; one cut short says on the sign-in page (or over
+// the app, signed in) that it looks incomplete, instead of nothing. No one registers here.
+check('invite-link-incomplete', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.theme !== 'light' || ctx.width !== 390) return;
+  const base = new URL(page.url()).origin;
+  const owner = await shareSetup(base);
+  const email = `invite-punct-${ctx.style}@example.com`;
+  const made = await acctCall(base, owner, 'POST', '/api/invites', { email });
+  if (made.status !== 200 || !/^\/\?invite=[A-Za-z0-9_-]{43}$/.test(made.body.path)) throw new Error(`invite: ${made.status} ${JSON.stringify(made.body)}`);
+  const link = made.body.path;
+  const opened = async (url, cookie = null) => {
+    const a = await acctPage(page, ctx, cookie, url);
+    try {
+      await a.p.waitForSelector(cookie ? '#app:not([hidden])' : '#auth:not([hidden])', { timeout: 5000 });
+      await a.p.waitForTimeout(400); // the link is checked with the server
+      const shown = (id) => { const el = document.getElementById(id); return el.hidden ? '' : el.textContent; };
+      const r = await a.p.evaluate((fn) => {
+        const text = new Function(`return ${fn}`)();
+        return {
+          email: document.querySelector('#auth-form input[name=email]').value,
+          register: document.querySelector('[data-auth-mode="register"]').classList.contains('active'),
+          message: text('auth-message'), error: text('error'), search: location.search,
+        };
+      }, shown.toString());
+      return { ...r, errors: a.errors };
+    } finally {
+      await a.context.close();
+    }
+  };
+  const bad = [];
+  for (const tail of ['.', ')', ').', '%22', "'", '>', ',', '!']) {
+    const r = await opened(link + tail);
+    if (r.email !== email || !r.register || r.message) bad.push(`"${tail}" after the link: ${JSON.stringify(r)}`);
+  }
+  for (const cut of [link.slice(0, -6), link.slice(0, -1) + '.', '/?invite=']) {
+    const r = await opened(cut);
+    if (!/incomplete/i.test(r.message) || !/whole link/i.test(r.message) || r.register || r.email) bad.push(`"${cut.replace(/^.{20}/, '…')}" (cut short): ${JSON.stringify(r)}`);
+    if (r.search.includes('invite')) bad.push('a cut-short link stays in the address bar');
+    if (r.errors.length) bad.push(`page errors: ${r.errors.join(' | ')}`);
+  }
+  const signedIn = await opened(link.slice(0, -6), owner);
+  if (!/incomplete/i.test(signedIn.error)) bad.push(`signed in, a cut-short link says nothing: ${JSON.stringify(signedIn)}`);
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
 // The service worker never caches an invite link (/?invite=<token>: a one-time secret) and never
 // answers one from the cache, even an entry an older version left there. Offline, the link gets the
 // app shell, like any other page. A browser context of its own (a fresh worker and cache), signed out,
