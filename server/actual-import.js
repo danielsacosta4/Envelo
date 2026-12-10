@@ -204,6 +204,12 @@ function intMonth(n) {
   return `${s.slice(0, 4)}-${s.slice(4, 6)}`;
 }
 
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+function nextMonth(m) {
+  const [y, mo] = m.split('-').map(Number);
+  return mo === 12 ? `${String(y + 1).padStart(4, '0')}-01` : `${m.slice(0, 5)}${String(mo + 1).padStart(2, '0')}`;
+}
+
 // Map rows read from Actual's tables to an Envelo budget.
 function actualToEnvelo(rows, { currency = 'EUR' } = {}) {
   const budget = {
@@ -317,20 +323,41 @@ function actualToEnvelo(rows, { currency = 'EUR' } = {}) {
   // Budgeted amounts per month (envelope budgeting is stored in zero_budgets).
   const months = new Set();
   const envelopeById = new Map(budget.envelopes.map((e) => [e.id, e]));
+  const carryMonths = new Map(); // envelope id -> Set of months that carry
+  let lastMonth = null; // the last month the file has rows or transactions for
+  for (const t of budget.transactions) if (!lastMonth || t.date.slice(0, 7) > lastMonth) lastMonth = t.date.slice(0, 7);
   for (const z of rows.budgets) {
     const month = intMonth(z.month);
     const envId = envelopeIds.get(resolveCategory(z.category));
     const amount = Number(z.amount);
-    // Actual's "rollover overspending" keeps a category's negative balance.
-    if (envId && flag(z.carryover)) {
-      const env = envelopeById.get(envId);
-      if (env) env.carryOverspending = true;
+    if (month && MONTH_RE.test(month) && (!lastMonth || month > lastMonth)) lastMonth = month;
+    // Actual's "rollover overspending" is a flag on each month's row: that
+    // month's overspending stays in the category. Only the category's own
+    // rows count (Actual does not read a merged category's).
+    const own = envelopeIds.get(z.category);
+    if (own && month && MONTH_RE.test(month) && flag(z.carryover)) {
+      if (!carryMonths.has(own)) carryMonths.set(own, new Set());
+      carryMonths.get(own).add(month);
     }
     if (!month || !envId || !Number.isInteger(amount) || amount === 0) continue;
     // Negative amounts are kept: in Actual they move money back to To Budget.
     budget.assignments[month] = budget.assignments[month] || {};
     budget.assignments[month][envId] = (budget.assignments[month][envId] || 0) + amount;
     months.add(month);
+  }
+  // Each run of months that carry becomes one carry range (a month with no
+  // row does not carry, as in Actual). A run that reaches the file's last
+  // month stays on after it.
+  for (const [envId, set] of carryMonths) {
+    const ranges = [];
+    for (const m of [...set].sort()) {
+      const last = ranges[ranges.length - 1];
+      if (last && nextMonth(last.until) === m) last.until = m;
+      else ranges.push({ from: m, until: m });
+    }
+    const tail = ranges[ranges.length - 1];
+    if (tail.until >= lastMonth) delete tail.until;
+    envelopeById.get(envId).carryRanges = ranges;
   }
   summary.months = months.size;
   summary.envelopes = budget.envelopes.length;
