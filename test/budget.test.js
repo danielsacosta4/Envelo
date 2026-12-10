@@ -2132,6 +2132,11 @@ test('amounts above the save limit are refused at entry, with a message (MONEY-1
   assert.throws(() => B.moveMoney(b, '2026-12', null, food.id, 100), msg);
   assert.equal(B.assignedIn(b, '2026-12', food.id), 1e13 - 5, 'a refused move changes nothing');
   assert.equal(b.transactions.filter((t) => Math.abs(t.amount) === big).length, 0);
+  // A goal's amount too (FINAL M2): refused with the same message, and a refused edit changes nothing.
+  assert.throws(() => B.addGoal(b, { name: 'Boat', amount: big, source: 'networth' }), msg);
+  const goal = B.addGoal(b, { name: 'Boat', amount: 1e13, source: 'networth' });
+  assert.throws(() => B.updateGoal(b, goal.id, { name: 'Boat', amount: big, source: 'networth' }), msg);
+  assert.equal(goal.amount, 1e13);
   // The limit itself is fine, and what is saved validates.
   B.addTransaction(b, { kind: 'income', date: '2026-12-02', amount: 1e13 });
   assert.deepEqual(B.validateBudget(JSON.parse(JSON.stringify(b))), []);

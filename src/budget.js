@@ -1946,6 +1946,7 @@
     if (!name) throw new Error('Give the goal a name.');
     const amount = Number(g.amount);
     if (!Number.isInteger(amount) || amount <= 0) throw new Error('The goal amount must be more than zero.');
+    checkCents(amount);
     const by = g.by || null;
     if (by && !MONTH_RE.test(by)) throw new Error('The goal date must be a month.');
     if (!GOAL_SOURCES.includes(g.source)) throw new Error('Choose what the goal tracks.');
