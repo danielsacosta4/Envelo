@@ -5379,10 +5379,16 @@ check('back-closes-dialog', async (page, ctx) => {
   }
 });
 
+// The checks on copies of unsent changes run a second time (`<name>-nolocks`, at the end) with
+// `mode.noLocks`: their browser context then has no Web Locks, as on plain http.
+async function withoutLocks(context, mode) {
+  if (mode && mode.noLocks) await context.addInitScript(() => { delete Navigator.prototype.locks; });
+}
+
 // FLOW-2: a reload while offline, after an earlier save, shows this device's latest copy (not an
 // older cached one) and no "changed on another device" choice; the change is sent once back online.
 // Runs on localhost (the service worker only registers there) with its own fictional account.
-check('offline-reload-no-false-conflict', async (page, ctx) => {
+check('offline-reload-no-false-conflict', async (page, ctx, mode = {}) => {
   if (!MATCH_ONCE(ctx)) return;
   const api = new URL(page.url()).origin;
   const local = api.replace('127.0.0.1', 'localhost');
@@ -5397,6 +5403,7 @@ check('offline-reload-no-false-conflict', async (page, ctx) => {
   const B = require('../src/budget.js');
   const groceries = (await server()).budget.envelopes.find((e) => e.name === 'Groceries').id;
   const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
+  await withoutLocks(context, mode);
   await context.addCookies([{ name: cookie.slice(0, cookie.indexOf('=')), value: cookie.slice(cookie.indexOf('=') + 1), url: local }]);
   const p = await context.newPage();
   const value = () => p.$eval(`#envelope-rows input[data-env="${groceries}"]`, (i) => i.value);
@@ -5470,12 +5477,13 @@ async function ownAccount(api, prefix, budget = null) {
 // Review of I7: two tabs of one person. A save in one tab must not delete the other tab's unsent
 // copy, and one tab's copy must not replace another's: an edit survives a reload (or a closed tab)
 // of the tab that was told "changed on another device".
-check('two-tabs-keep-unsent-copy', async (page, ctx) => {
+check('two-tabs-keep-unsent-copy', async (page, ctx, mode = {}) => {
   if (!MATCH_ONCE(ctx)) return;
   const api = new URL(page.url()).origin;
   const u = await ownAccount(api, 'tabs');
   const B = require('../src/budget.js');
   const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
+  await withoutLocks(context, mode);
   await context.addCookies(u.cookieFor(api));
   const open = async () => {
     const p = await context.newPage();
@@ -5542,7 +5550,7 @@ check('two-tabs-keep-unsent-copy', async (page, ctx) => {
 // has signed in on the same tab, changes nothing for the new person: not their revision (no false
 // "changed on another device"), and not the service worker's offline copy of their budget.
 // Runs on localhost (the service worker only registers there) with two fictional accounts.
-check('late-save-answer-after-sign-out', async (page, ctx) => {
+check('late-save-answer-after-sign-out', async (page, ctx, mode = {}) => {
   if (!MATCH_ONCE(ctx)) return;
   const api = new URL(page.url()).origin;
   const local = api.replace('127.0.0.1', 'localhost');
@@ -5553,6 +5561,7 @@ check('late-save-answer-after-sign-out', async (page, ctx) => {
   second.envelopes = second.envelopes.slice(0, 3);
   const u2 = await ownAccount(api, 'late-second', second);
   const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
+  await withoutLocks(context, mode);
   await context.addCookies(u1.cookieFor(local));
   const p = await context.newPage();
   const cached = () => p.evaluate(async () => {
@@ -5671,10 +5680,11 @@ check('undo-returns-focus', async (page, ctx) => {
 
 // Tabs of one fictional account, in a browser context of their own, for the checks on the copies
 // of unsent changes that several tabs keep.
-async function ownTabs(page, prefix) {
+async function ownTabs(page, prefix, mode = {}) {
   const api = new URL(page.url()).origin;
   const u = await ownAccount(api, prefix);
   const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
+  await withoutLocks(context, mode);
   await context.addCookies(u.cookieFor(api));
   const failPuts = (p) => p.route('**/api/budget', (r) => (r.request().method() === 'PUT' ? r.abort('connectionreset') : r.continue()));
   const ready = async (p) => { await p.waitForSelector('#app:not([hidden])', { timeout: 8000 }); await p.waitForTimeout(500); };
@@ -5727,9 +5737,9 @@ async function ownTabs(page, prefix) {
 // overlapping transactions in the order they were asked for, so a held transaction puts the
 // steps in that order every time: the newer edit must stay on the device after the open tab's
 // retries, and be offered once that tab is closed.
-check('opening-tab-leaves-open-tabs-copy', async (page, ctx) => {
+check('opening-tab-leaves-open-tabs-copy', async (page, ctx, mode = {}) => {
   if (!MATCH_ONCE(ctx)) return;
-  const t = await ownTabs(page, 'race');
+  const t = await ownTabs(page, 'race', mode);
   try {
     const Bt = await t.open({ failing: true, init: () => {
       window.__puts = 0;
@@ -5805,10 +5815,10 @@ check('opening-tab-leaves-open-tabs-copy', async (page, ctx) => {
 
 // Re-review of I7: "Take the latest version" in a new tab must not delete the unsent copy of a tab
 // that is still open (that tab's edit then survives it being closed).
-check('take-latest-in-new-tab-keeps-open-tabs-copy', async (page, ctx) => {
+check('take-latest-in-new-tab-keeps-open-tabs-copy', async (page, ctx, mode = {}) => {
   if (!MATCH_ONCE(ctx)) return;
   const B = require('../src/budget.js');
-  const t = await ownTabs(page, 'latest');
+  const t = await ownTabs(page, 'latest', mode);
   try {
     const Bt = await t.open({ failing: true });
     await t.set(Bt, 'Groceries', '222');
@@ -5837,9 +5847,9 @@ check('take-latest-in-new-tab-keeps-open-tabs-copy', async (page, ctx) => {
 // Re-review of I7: a tab opened and closed while another tab could not save leaves no stale copy
 // behind: once the other tab has saved, the next tab opens with no version choice (whose "Keep
 // this device's version" would undo a saved edit).
-check('closed-tab-leaves-no-stale-copy', async (page, ctx) => {
+check('closed-tab-leaves-no-stale-copy', async (page, ctx, mode = {}) => {
   if (!MATCH_ONCE(ctx)) return;
-  const t = await ownTabs(page, 'stale');
+  const t = await ownTabs(page, 'stale', mode);
   try {
     const Bt = await t.open({ failing: true });
     await t.set(Bt, 'Groceries', '222');
@@ -5865,9 +5875,9 @@ check('closed-tab-leaves-no-stale-copy', async (page, ctx) => {
 });
 
 // Re-review of I7: a reloaded tab opens its own unsent copy, not a newer one of another open tab.
-check('reloaded-tab-opens-own-copy', async (page, ctx) => {
+check('reloaded-tab-opens-own-copy', async (page, ctx, mode = {}) => {
   if (!MATCH_ONCE(ctx)) return;
-  const t = await ownTabs(page, 'reload');
+  const t = await ownTabs(page, 'reload', mode);
   try {
     const A = await t.open({ failing: true });
     const Bt = await t.open({ failing: true });
@@ -5909,6 +5919,51 @@ check('undo-keeps-scroll', async (page, ctx) => {
     if (Math.abs(y1 - y0) > 40) throw new Error(`Undo with the mouse scrolled the page from ${y0} to ${y1}`);
   });
 });
+
+// Re-review of I7 (plain http): one tab whose save failed is reloaded once the server answers. It
+// sends its copy and leaves no copy behind: after the next saved edit, reloads ask nothing (there
+// "Keep this device's version" would put the saved edit back to its old value).
+check('reload-after-failed-save-leaves-no-copy', async (page, ctx, mode = {}) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const B = require('../src/budget.js');
+  const t = await ownTabs(page, 'onetab', mode);
+  const rent = async () => B.assignedIn(B.fromJSON((await t.u.server()).budget), t.u.month, t.u.ids.Rent);
+  try {
+    const A = await t.open({ failing: true });
+    await t.set(A, 'Groceries', '222');
+    await A.waitForTimeout(1200);
+    // Its last save on the way out fails too; the reloaded page reaches the server.
+    await A.evaluate(() => { const f = window.fetch; window.fetch = (url, o) => (o && o.method === 'PUT' ? Promise.reject(new TypeError('Failed to fetch')) : f(url, o)); });
+    await A.unroute('**/api/budget');
+    await A.reload();
+    await t.ready(A);
+    await A.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent), null, { timeout: 8000 })
+      .catch(() => { throw new Error('the reloaded tab did not send its copy'); });
+    await t.set(A, 'Rent', '333');
+    for (let i = 0; i < 40 && await rent() !== 33300; i++) await A.waitForTimeout(200);
+    if (await rent() !== 33300) throw new Error('Rent 333 was not saved');
+    await A.waitForTimeout(400);
+    if (await t.holding(A, 'Groceries', 22200)) throw new Error('a copy of the change already sent is still on the device');
+    for (let i = 1; i <= 2; i++) {
+      await A.reload();
+      await t.ready(A);
+      await A.waitForTimeout(400);
+      if (await t.choice(A)) throw new Error(`reload #${i} after the saved edit asks "Changed on another device" (it shows Rent ${await t.value(A, 'Rent')}; the saved Rent is 333.00)`);
+      const shown = `${await t.value(A, 'Groceries')} / ${await t.value(A, 'Rent')}`;
+      if (shown !== '222.00 / 333.00') throw new Error(`reload #${i} shows Groceries / Rent ${shown}, not the saved 222.00 / 333.00`);
+    }
+  } finally {
+    await t.context.close();
+  }
+});
+
+// The checks on copies of unsent changes again, without Web Locks (plain http).
+for (const name of ['offline-reload-no-false-conflict', 'two-tabs-keep-unsent-copy', 'late-save-answer-after-sign-out',
+  'opening-tab-leaves-open-tabs-copy', 'take-latest-in-new-tab-keeps-open-tabs-copy', 'closed-tab-leaves-no-stale-copy',
+  'reloaded-tab-opens-own-copy', 'reload-after-failed-save-leaves-no-copy']) {
+  const { fn } = checks.find((c) => c.name === name);
+  check(`${name}-nolocks`, (page, ctx) => fn(page, ctx, { noLocks: true }));
+}
 
 // ---- runner ----
 

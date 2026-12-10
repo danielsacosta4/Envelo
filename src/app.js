@@ -2333,39 +2333,69 @@
   // The tab's id stays the same across reloads (sessionStorage is per tab), so a reloaded tab
   // opens its own copy. While open, a tab holds a Web Lock named after its id: a copy whose lock
   // is free was left by a closed tab. "Duplicate tab" copies sessionStorage too, so an id whose
-  // lock another tab holds is replaced by a new one. Without Web Locks no tab can tell which
-  // tabs are open: each page load has an id of its own, and other tabs' copies are offered but
-  // never removed (unless they hold just what the server has).
+  // lock another tab holds is replaced by a new one. Without Web Locks (plain http), the open
+  // tabs answer with their ids on a BroadcastChannel instead. With neither, each page load has
+  // an id of its own and every other copy counts as a closed tab's. Taking over a copy of a tab
+  // that is in fact open loses nothing either: the copy is removed only if unchanged, its
+  // content is then this tab's, and its own tab stores it again on its next retry.
   let tabId = clientId;
-  const tabClaim = (async () => {
-    if (!navigator.locks) return false;
-    const hold = (id) => new Promise((resolve) => {
-      const stop = new AbortController();
-      const timer = setTimeout(() => stop.abort(), 300); // a reload: the page it replaces lets go
-      navigator.locks.request(`envelo.tab.${id}`, { signal: stop.signal }, () => {
-        clearTimeout(timer);
-        resolve(true);
-        return new Promise(() => {}); // held while the tab is open
-      }).catch((err) => resolve(err && err.name === 'AbortError' ? false : null));
+  const tabsChannel = !navigator.locks && globalThis.BroadcastChannel ? new BroadcastChannel('envelo.tabs') : null;
+  let tabAnswers = false;
+  if (tabsChannel) tabsChannel.onmessage = (e) => { if (e.data === 'who' && tabAnswers) tabsChannel.postMessage(tabId); };
+  // The ids the other open tabs give within 150 ms.
+  function askTabs() {
+    return new Promise((resolve) => {
+      const ids = new Set();
+      const ask = new BroadcastChannel('envelo.tabs');
+      ask.onmessage = (e) => { if (typeof e.data === 'string' && e.data !== 'who') ids.add(e.data); };
+      ask.postMessage('who');
+      setTimeout(() => { ask.close(); resolve(ids); }, 150);
     });
+  }
+  // How this tab tells which tabs are open: 'locks', 'channel' or null (it cannot).
+  const tabClaim = (async () => {
     let id = null;
     try { id = sessionStorage.getItem('envelo.tab'); } catch { /* blocked */ }
-    let held = id ? await hold(id) : false;
-    if (held === false) held = await hold(id = clientId);
-    if (!held) return false;
+    let how = null;
+    if (navigator.locks) {
+      const hold = (tab) => new Promise((resolve) => {
+        const stop = new AbortController();
+        const timer = setTimeout(() => stop.abort(), 300); // a reload: the page it replaces lets go
+        navigator.locks.request(`envelo.tab.${tab}`, { signal: stop.signal }, () => {
+          clearTimeout(timer);
+          resolve(true);
+          return new Promise(() => {}); // held while the tab is open
+        }).catch((err) => resolve(err && err.name === 'AbortError' ? false : null));
+      });
+      let held = id ? await hold(id) : false;
+      if (held === false) held = await hold(id = clientId);
+      if (held) how = 'locks';
+    } else if (tabsChannel) {
+      if (!id || (await askTabs()).has(id)) id = clientId;
+      how = 'channel';
+      tabAnswers = true;
+    }
+    if (!how) return null;
     tabId = id;
     try { sessionStorage.setItem('envelo.tab', id); } catch { /* blocked */ }
-    return true;
+    return how;
   })();
-  // The ids of the tabs open now, or null when that cannot be told.
+  // The ids of the other tabs open now (an empty set when that cannot be told).
   async function openTabs() {
-    if (!await tabClaim) return null;
-    try { return new Set((await navigator.locks.query()).held.map((l) => l.name)); } catch { return null; }
+    const how = await tabClaim;
+    if (how === 'channel') return askTabs();
+    try {
+      if (how === 'locks') return new Set((await navigator.locks.query()).held.map((l) => l.name.slice('envelo.tab.'.length)));
+    } catch { /* cannot tell */ }
+    return new Set();
   }
   const pendingPrefix = () => `envelo.pending.${account ? account.email : ''}`;
   const ownPendingKey = () => `${pendingPrefix()}#${tabId}`;
   let pendingInTab = null; // { key, text }
   let pendingLast = null; // { key, json, revision }: the copy this tab last stored (a retry skips rewriting it)
+  // Copies of other tabs this tab opened ({ key, text }): removed (if unchanged) once this tab's
+  // own copy is stored, or once they are dealt with (saved, or a version picked).
+  let pendingTaken = [];
   let pendingChain = Promise.resolve(true);
   let pendingSeq = 0;
   let pendingDb = null;
@@ -2452,9 +2482,7 @@
   const pendingAt = (text) => Number((/^\{"revision":-?\d+,"at":(\d+)/.exec(text) || [])[1]) || 0;
   // Stores this tab's copy; resolves to whether the device holds it. `again`: a retry of the same
   // save, which does not rewrite the copy this tab stored while the device still holds it.
-  // `releases`: copies of closed tabs this tab took over ({ key, text }), removed once this tab's
-  // own is stored.
-  function keepPending({ again = false, releases = [] } = {}) {
+  function keepPending({ again = false } = {}) {
     if (settledOnly) return pendingChain.then(() => true, () => true);
     const key = ownPendingKey();
     const json = budgetJSON();
@@ -2462,9 +2490,13 @@
     const text = `{"revision":${rev},"at":${Date.now()},"budget":${json}}`;
     pendingInTab = { key, text };
     const seq = ++pendingSeq;
+    const taken = pendingTaken;
     const same = again && pendingLast && pendingLast.key === key && pendingLast.json === json && pendingLast.revision === rev;
     pendingChain = pendingChain.then(async () => (same && await holdsStored(key)) || storePending(key, text)).then(async (ok) => {
-      if (ok) for (const c of releases) if (c.key !== key) await releaseStored(c.key, c.text);
+      if (ok && taken.length) {
+        if (pendingTaken === taken) pendingTaken = [];
+        await releaseCopies(taken);
+      }
       if (seq === pendingSeq) {
         pendingLast = ok ? { key, json, revision: rev } : null;
         if (ok !== pendingKept) {
@@ -2482,18 +2514,24 @@
     pendingKept = true;
     ++pendingSeq;
   }
-  // This tab's copy is no longer needed (saved, or the latest version was picked). Other tabs'
-  // copies stay: they hold changes this tab never had.
+  async function releaseCopies(list) {
+    for (const c of list) await releaseStored(c.key, c.text);
+  }
+  // This tab's copy is no longer needed (saved, or the latest version was picked), nor the ones
+  // it opened. Other tabs' copies stay: they hold changes this tab never had.
   function dropOwnPending() {
     const key = ownPendingKey();
+    const taken = pendingTaken;
+    pendingTaken = [];
     forgetOwnPending();
-    pendingChain = pendingChain.then(() => deleteStored(key)).then(() => true, () => true);
+    pendingChain = pendingChain.then(() => deleteStored(key)).then(() => releaseCopies(taken)).then(() => true, () => true);
     return pendingChain;
   }
   // Every copy of this person on the device (signing out, deleting the account).
   function dropPending() {
     const prefix = pendingPrefix();
     forgetOwnPending();
+    pendingTaken = [];
     pendingChain = pendingChain.then(async () => {
       for (const k of await storedPendingKeys(prefix)) await deleteStored(k);
       return true;
@@ -2523,9 +2561,9 @@
     else {
       for (const key of await storedPendingKeys(prefix)) {
         const tab = key.slice(prefix.length + 1); // '' for a copy from 0.4.0
-        if (key !== own && tab && open && open.has(`envelo.tab.${tab}`)) continue; // that tab's
+        if (key !== own && tab && open.has(tab)) continue; // that tab's
         const text = await readStored(key);
-        if (text) copies.push({ key, text, mine: key === own, closed: key !== own && !!open });
+        if (text) copies.push({ key, text, mine: key === own });
       }
     }
     let server = null;
@@ -2541,7 +2579,7 @@
     left.sort((a, b) => (b.mine - a.mine) || (pendingAt(b.text) - pendingAt(a.text)));
     const best = left[0];
     if (!best) return null;
-    best.releases = left.filter((c) => c.closed && c.json === best.json);
+    best.releases = left.filter((c) => !c.mine && c.json === best.json);
     return best;
   }
 
@@ -2570,6 +2608,7 @@
     conflictPending = false;
     conflictLatest = null;
     settledOnly = false;
+    pendingTaken = [];
     const loaded = budget;
     const kept = await readPending(() => JSON.stringify(loaded));
     try {
@@ -2595,7 +2634,8 @@
           setTimeout(() => askConflict(latest), 0);
         }
         // From now on this tab holds these changes (a closed tab's copy becomes this one's).
-        keepPending({ releases: kept.releases });
+        pendingTaken = kept.releases;
+        keepPending();
       }
     } catch { /* ignore a damaged copy */ }
     // Create any recurring transactions that came due since the last visit.
