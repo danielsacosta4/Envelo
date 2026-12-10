@@ -1870,3 +1870,155 @@ test('monthView on 15,000 transactions equals 0.4.0 and takes well under 80 ms (
   const { ms } = fastest(() => B.monthView(b, '2026-11'));
   assert.ok(ms < 80, `monthView took ${ms.toFixed(1)} ms`);
 });
+
+// ---- 0.4.1 carry overspending from a month (I5: MONEY-9, MONEY-13) ----
+// The envelope dialog's box changes the month on screen and the months after
+// it. A month that carries keeps its own overspending: what is below zero at
+// its end starts the next month in the envelope.
+
+const monthsFrom = (a, z) => { const out = []; for (let m = a; m <= z; m = B.shiftMonth(m, 1)) out.push(m); return out; };
+const figuresFor = (X, b, months) => months.map((m) => X.monthView(b, m));
+const sameAs = (b, want, months, label) => months.forEach((m, i) => assert.deepStrictEqual(B.monthView(b, m), want[i], `${label}: ${m}`));
+const setCarry = (b, env, month, on) => B.updateEnvelope(b, env.id, { name: env.name, group: env.group, carryOverspending: on, month });
+
+// The audit's carry-retro probe: Groceries overspent by 40.00 in March and by
+// 25.00 in July, both already taken from the next month's Ready to Assign.
+function carryBudget(X = B) {
+  const b = X.create();
+  const a = X.addAccount(b, { name: 'Checking', balance: 300000, date: '2026-01-01' });
+  const g = X.addEnvelope(b, { name: 'Groceries', group: 'Everyday' });
+  for (const m of ['2026-03', '2026-07']) {
+    X.setAssigned(b, m, g.id, 20000);
+    X.addTransaction(b, { kind: 'spend', date: `${m}-15`, amount: m === '2026-03' ? 24000 : 22500, envelopeId: g.id, accountId: a.id });
+  }
+  X.setAssigned(b, '2026-12', g.id, 30000);
+  // December overspent by 50.00 too.
+  X.addTransaction(b, { kind: 'spend', date: '2026-12-20', amount: 35000, envelopeId: g.id, accountId: a.id });
+  return { b, a, g };
+}
+
+test('ticking "Carry overspending" leaves the month on screen and every month before it as they were (MONEY-13)', () => {
+  const all = monthsFrom('2026-01', '2027-03');
+  // Ticked in December (the probe): nothing up to December moves.
+  {
+    const { b, g } = carryBudget();
+    const before = figuresFor(B, b, all);
+    setCarry(b, g, '2026-12', true);
+    sameAs(b, before, monthsFrom('2026-01', '2026-12'), 'ticked in December');
+    assert.deepStrictEqual(g.carryRanges, [{ from: '2026-12' }]);
+    assert.equal(g.carryOverspending, undefined);
+    assert.equal(B.envelopeStatus(b, g.id, '2026-12').available, -5000);
+    assert.equal(B.readyToAssign(b, '2026-04'), 300000 - 20000 - 4000);
+    // December's overspending stays in the envelope instead of coming off
+    // January's Ready to Assign.
+    assert.equal(B.envelopeStatus(b, g.id, '2027-01').carryover, -5000);
+    assert.equal(B.readyToAssign(b, '2027-01'), B.readyToAssign(b, '2026-12'));
+    assert.equal(before[12].readyToAssign, B.readyToAssign(b, '2026-12') - 5000);
+  }
+  // Ticked in June, mid-history: March stays taken from April; July carries.
+  {
+    const { b, g } = carryBudget();
+    const before = figuresFor(B, b, all);
+    setCarry(b, g, '2026-06', true);
+    sameAs(b, before, monthsFrom('2026-01', '2026-06'), 'ticked in June');
+    assert.equal(B.envelopeStatus(b, g.id, '2026-04').carryover, 0);
+    assert.equal(B.envelopeStatus(b, g.id, '2026-08').carryover, -2500);
+    assert.equal(B.envelopeStatus(b, g.id, '2026-12').available, -2500 + 30000 - 35000);
+    assert.equal(B.readyToAssign(b, '2026-08'), B.readyToAssign(b, '2026-07'));
+    // Money is all somewhere, every month.
+    for (const m of all) {
+      const view = B.monthView(b, m);
+      const held = view.groups.flatMap((x) => x.envelopes).reduce((s, e) => s + e.available, 0);
+      assert.equal(view.readyToAssign + held, B.netWorthSeries(b, [m])[0].onBudget, m);
+    }
+  }
+});
+
+test('unticking "Carry overspending" keeps the months before it; ticking again later keeps both (MONEY-13)', () => {
+  const all = monthsFrom('2026-01', '2027-03');
+  const { b, g } = carryBudget();
+  const never = figuresFor(B, b, all);
+  setCarry(b, g, '2026-02', true);
+  // March's 40.00 now stays in Groceries, month after month.
+  assert.equal(B.envelopeStatus(b, g.id, '2026-05').available, -4000);
+  let before = figuresFor(B, b, all);
+  setCarry(b, g, '2026-05', false);
+  sameAs(b, before, monthsFrom('2026-01', '2026-05'), 'unticked in May');
+  assert.deepStrictEqual(g.carryRanges, [{ from: '2026-02', until: '2026-04' }]);
+  // May's overspending (the carried 40.00) comes off June's Ready to Assign.
+  assert.equal(B.envelopeStatus(b, g.id, '2026-06').carryover, 0);
+  assert.equal(B.readyToAssign(b, '2026-06'), B.readyToAssign(b, '2026-05') - 4000);
+  assert.equal(B.envelopeStatus(b, g.id, '2026-08').carryover, 0);
+  before = figuresFor(B, b, all);
+  setCarry(b, g, '2026-09', true);
+  sameAs(b, before, monthsFrom('2026-01', '2026-09'), 'ticked again in September');
+  assert.deepStrictEqual(g.carryRanges, [{ from: '2026-02', until: '2026-04' }, { from: '2026-09' }]);
+  assert.equal(B.envelopeStatus(b, g.id, '2027-01').carryover, -5000);
+  // Saving the dialog with the box as it was shown changes nothing.
+  const saved = JSON.stringify(b);
+  for (const [m, on] of [['2026-03', true], ['2026-07', false], ['2026-12', true], ['2025-06', false]]) setCarry(b, g, m, on);
+  assert.equal(JSON.stringify(b), saved);
+  // Ticked in the month it was unticked: one range again.
+  setCarry(b, g, '2026-05', true);
+  assert.deepStrictEqual(g.carryRanges, [{ from: '2026-02' }]);
+  // Unticked in its first month: as if it was never ticked.
+  setCarry(b, g, '2026-02', false);
+  assert.equal(g.carryRanges, undefined);
+  assert.equal(B.carriesIn(g, '2026-03'), false);
+  sameAs(b, never, all, 'unticked where it started');
+});
+
+test('an envelope with the 0.4.0 all-time flag carries from the first month as 0.4.0 did, until it is unticked (I5)', () => {
+  const all = monthsFrom('2025-12', '2027-03');
+  const { b, g } = carryBudget(Old);
+  Old.updateEnvelope(b, g.id, { name: g.name, group: g.group, carryOverspending: true });
+  const json = JSON.stringify(b);
+  const old = figuresFor(Old, JSON.parse(json), all);
+  // Loads, checks and works out every month exactly as in 0.4.0.
+  assert.deepEqual(B.validateBudget(JSON.parse(json)), []);
+  assert.equal(JSON.stringify(B.fromJSON(JSON.parse(json))), JSON.stringify(Old.fromJSON(JSON.parse(json))));
+  sameAs(b, old, all, '0.4.0 flag');
+  for (const m of ['1999-01', '2026-03', '2099-12']) assert.equal(B.carriesIn(g, m), true, m);
+  assert.deepEqual(B.carrySpan(b, g, '2026-10'), { from: '2026-01', until: null });
+  // Saving the dialog with the box still ticked keeps the flag as it is.
+  setCarry(b, g, '2026-12', true);
+  assert.equal(JSON.stringify(b), json);
+  // Unticked in September: up to September every month is still 0.4.0's.
+  setCarry(b, g, '2026-09', false);
+  sameAs(b, old, monthsFrom('2025-12', '2026-09'), 'unticked in September');
+  assert.deepStrictEqual(g.carryRanges, [{ until: '2026-08' }]);
+  assert.equal(g.carryOverspending, undefined);
+  assert.equal(B.envelopeStatus(b, g.id, '2026-10').carryover, 0);
+  assert.deepEqual(B.validateBudget(b), []);
+  // Ticked again in September: every month again, stored the 0.4.0 way.
+  setCarry(b, g, '2026-09', true);
+  assert.equal(JSON.stringify(b), json);
+  // Without a month, updateEnvelope sets every month, as 0.4.0 did.
+  setCarry(b, g, '2026-09', false);
+  B.updateEnvelope(b, g.id, { name: g.name, group: g.group, carryOverspending: true });
+  assert.equal(JSON.stringify(b), json);
+});
+
+test('validateBudget takes carry ranges, refuses malformed ones and answers every 0.4.0 budget as 0.4.0 did (I5)', () => {
+  const { b, g } = carryBudget();
+  const check = (ranges) => { g.carryRanges = ranges; return B.validateBudget(b); };
+  for (const good of [[], [{}], [{ from: '2026-03' }], [{ until: '2026-05' }], [{ from: '2026-03', until: '2026-03' }],
+    [{ from: '2026-03', until: '2026-05' }, { from: '2026-09' }]]) {
+    assert.deepEqual(check(good), [], JSON.stringify(good));
+  }
+  for (const bad of [null, '2026-03', { from: '2026-03' }, [null], [[]], ['2026-03'], [{ from: '2026-13' }], [{ from: '2026-3' }],
+    [{ until: 202603 }], [{ from: null }], [{ from: '2026-05', until: '2026-03' }], [{ from: '2026-03', note: 'x' }],
+    Array.from({ length: 1001 }, (_, i) => ({ from: `${2000 + Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, '0')}` }))]) {
+    assert.match(check(bad).join('; '), /bad carry months in envelopes 1/, JSON.stringify(bad).slice(0, 60));
+  }
+  delete g.carryRanges;
+  // Whatever 0.4.0 accepted in the old flag it still accepts.
+  for (const v of [true, false, 1, 0, 'yes', null, {}, []]) {
+    g.carryOverspending = v;
+    assert.deepEqual(B.validateBudget(b), Old.validateBudget(b), JSON.stringify(v));
+  }
+  for (let seed = 1; seed <= 200; seed++) {
+    const { b: r } = randomBudget(seed, { corrupt: seed % 2 === 0 });
+    assert.deepEqual(B.validateBudget(r), Old.validateBudget(r), `seed ${seed}`);
+  }
+});

@@ -241,10 +241,79 @@
     deleteEnvelope(b, id, null);
   }
 
+  // Carry overspending: in a month that carries, what is below zero at the end
+  // of the month starts the next month in the envelope, instead of coming off
+  // next month's Ready to Assign (Actual's per-month "rollover overspending").
+  // 0.4.0 kept one flag for every month, `carryOverspending: true`, and it
+  // still means that. The envelope dialog records months instead, so ticking
+  // or unticking the box never changes a month before the one on screen:
+  // `carryRanges: [{ from, until }]`, months YYYY-MM, both included; no `from`
+  // is since the first month, no `until` is from then on. When `carryRanges`
+  // is there it decides.
+  function carryRangeAt(env, month) {
+    const ranges = env.carryRanges;
+    if (!Array.isArray(ranges)) return env.carryOverspending ? {} : null;
+    for (const r of ranges) {
+      if (r && typeof r === 'object' && (!r.from || r.from <= month) && (!r.until || month <= r.until)) return r;
+    }
+    return null;
+  }
+  function carriesIn(env, month) {
+    return !!carryRangeAt(env, month);
+  }
+  // The months around `month` that carry, for the envelope dialog: `from` is
+  // the budget's first month for the 0.4.0 flag; null if `month` does not carry.
+  function carrySpan(b, env, month) {
+    const r = carryRangeAt(env, month);
+    if (!r) return null;
+    const first = firstMonth(b);
+    return { from: r.from || (first && first < month ? first : month), until: r.until || null };
+  }
+
+  // Carry overspending, or stop, from `month` on. Earlier months keep theirs.
+  function setCarryFrom(env, month, on) {
+    if (!MONTH_RE.test(month)) throw new Error('Bad month.');
+    if (carriesIn(env, month) === on) return;
+    const [y, mo] = month.split('-').map(Number);
+    const before = mo === 1 ? `${String(y - 1).padStart(4, '0')}-12` : `${month.slice(0, 5)}${String(mo - 1).padStart(2, '0')}`;
+    const after = (m) => (m.endsWith('-12') ? `${String(Number(m.slice(0, 4)) + 1).padStart(4, '0')}-01` : `${m.slice(0, 5)}${String(Number(m.slice(5)) + 1).padStart(2, '0')}`);
+    const old = Array.isArray(env.carryRanges) ? env.carryRanges : env.carryOverspending ? [{}] : [];
+    const ranges = [];
+    for (const r of old) {
+      if (!r || typeof r !== 'object' || (r.from && r.from >= month)) continue;
+      const until = r.until && r.until < month ? r.until : before;
+      if (!MONTH_RE.test(until)) continue;
+      ranges.push(r.from ? { from: r.from, until } : { until });
+    }
+    if (on) ranges.push({ from: month });
+    ranges.sort((p, q) => ((p.from || '') < (q.from || '') ? -1 : (p.from || '') > (q.from || '') ? 1 : 0));
+    const kept = [];
+    for (const r of ranges) {
+      const last = kept[kept.length - 1];
+      if (!last || (last.until && r.from && r.from > after(last.until))) kept.push(r);
+      else if (last.until && (!r.until || r.until > last.until)) {
+        if (r.until) last.until = r.until; else delete last.until;
+      }
+    }
+    if (kept.length === 1 && !kept[0].from && !kept[0].until) {
+      delete env.carryRanges;
+      env.carryOverspending = true;
+    } else if (!kept.length) {
+      delete env.carryRanges;
+      env.carryOverspending = false;
+    } else {
+      env.carryRanges = kept;
+      delete env.carryOverspending;
+    }
+  }
+
   //   parentId: undefined keeps it, null or '' makes it a top-level envelope
-  function updateEnvelope(b, id, { name, group, carryOverspending, hidden, parentId }) {
+  //   carryOverspending with `month` (the month on screen): from that month
+  //   on; without `month`, every month, as in 0.4.0.
+  function updateEnvelope(b, id, { name, group, carryOverspending, hidden, parentId, month }) {
     const env = b.envelopes.find((e) => e.id === id);
     if (!env) throw new Error('Unknown envelope.');
+    if (month !== undefined && !MONTH_RE.test(month)) throw new Error('Bad month.');
     const clean = String(name || '').trim();
     if (!clean) throw new Error('Envelope needs a name.');
     const newGroup = String(group || '').trim() || 'General';
@@ -271,7 +340,11 @@
     env.name = clean;
     // Sub-envelopes follow their parent's group.
     if (!env.parentId) for (const c of childrenOf(b, env.id)) c.group = env.group;
-    if (carryOverspending !== undefined) env.carryOverspending = !!carryOverspending;
+    if (carryOverspending !== undefined && month !== undefined) setCarryFrom(env, month, !!carryOverspending);
+    else if (carryOverspending !== undefined) {
+      delete env.carryRanges;
+      env.carryOverspending = !!carryOverspending;
+    }
     if (hidden !== undefined) env.hidden = !!hidden;
   }
 
@@ -1168,8 +1241,8 @@
   // Walk an envelope month by month up to `month`. Like YNAB and Actual, an
   // envelope overspent at the end of a month starts the next month at zero,
   // and the overspent amount comes out of the next month's Ready to Assign
-  // (counted in `absorbed`). Envelopes with carryOverspending keep the
-  // negative balance instead.
+  // (counted in `absorbed`). In a month that carries overspending (see
+  // carriesIn) the envelope keeps the negative balance instead.
   // The "To categorise" envelope holds imported spending that has no envelope
   // yet. No money is ever assigned to it, so what it spends comes straight off
   // Ready to Assign in the same month instead of next month like normal
@@ -1232,14 +1305,16 @@
       }
       return n;
     };
-    const fresh = (env) => ({ end: 0, absorbed: 0, rows: [], inbox: isInbox(env), activity: activity.get(env.id) });
-    // One month of an envelope's walk.
+    const fresh = (env) => ({ end: 0, absorbed: 0, rows: [], inbox: isInbox(env), activity: activity.get(env.id), last: null });
+    // One month of an envelope's walk. `w.last` is the month before `m`,
+    // whose overspending is `start`.
     const step = (env, w, m) => {
       let start = w.end;
-      if (start < 0 && !env.carryOverspending) {
+      if (start < 0 && !carriesIn(env, w.last)) {
         w.absorbed += -start;
         start = 0;
       }
+      w.last = m;
       const assigned = assignedIn(b, m, env.id);
       const act = (w.activity && w.activity.get(m)) || 0;
       let end = start + assigned + act;
@@ -1486,6 +1561,12 @@
       if (!text(e.name, 200) || !e.name) bad(`bad name in ${w}`);
       if (!text(e.group, 200)) bad(`bad group in ${w}`);
       if (e.target && e.target.type === 'percent' && (typeof e.target.percent !== 'number' || validPercent(e.target.percent) === null)) bad(`bad percent target in ${w}`);
+      if (e.carryRanges !== undefined) {
+        const month = (v) => v === undefined || (typeof v === 'string' && MONTH_RE.test(v));
+        const range = (r) => !!r && typeof r === 'object' && !Array.isArray(r) && Object.keys(r).every((k) => k === 'from' || k === 'until')
+          && month(r.from) && month(r.until) && !(r.from && r.until && r.from > r.until);
+        if (!Array.isArray(e.carryRanges) || e.carryRanges.length > 1000 || !e.carryRanges.every(range)) bad(`bad carry months in ${w}`);
+      }
     });
     records('accounts', (a, w) => { if (!text(a.name, 200) || !a.name) bad(`bad name in ${w}`); });
     records('transactions', (t, w) => {
@@ -2001,7 +2082,7 @@
     const assigned = envs.reduce((s, e) => s + e.assigned, 0);
     const overspent = envs.filter((e) => e.available < 0).map((e) => {
       const env = b.envelopes.find((x) => x.id === e.id);
-      return { id: e.id, name: e.name, amount: -e.available, carried: !!(env && env.carryOverspending) };
+      return { id: e.id, name: e.name, amount: -e.available, carried: !!(env && carriesIn(env, month)) };
     }).sort((x, y) => y.amount - x.amount);
     // Envelopes overspent in at least 3 of the last 4 months.
     const hints = [];
@@ -2152,7 +2233,7 @@
     setAssigned, assignedIn, readyToAssign, envelopeStatus, envelopeInsight, monthView,
     shiftMonth, parseMoney, formatMoney, toInput, fromJSON,
     DOC_ID_RE, setTarget, normalizeTarget, targetText, monthIncome, fundAllTargets, weekdaysInMonth,
-    updateEnvelope, deleteEnvelope, updateTransaction, transactionKind,
+    updateEnvelope, carriesIn, carrySpan, deleteEnvelope, updateTransaction, transactionKind,
     moveGroup, moveEnvelope, childrenOf, updateRecurring, upcoming,
     accountTransactionsToDelete, deleteAccountTransactions, isInbox,
     envelopeGoals, validateBudget, keepHistory, groupColor,
