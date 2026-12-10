@@ -1491,3 +1491,37 @@ test('ivaPeriod: a credit is dropped 12 months after its period, counted from th
     assert.deepEqual([q1.carryIn, q1.payment, q1.carryOut], [-400000, 0, -200000], today);
   }
 });
+
+test('ivaPeriod: a return settled by a credit keeps its figure when what decided that credit is more than 24 months back', () => {
+  // The oldest credit is used first. Q1 2026's 2,000.00 comes out of Q1 2025's credit (under
+  // 12 months old then), so Q4 2025's 2,000.00 credit is left for Q4 2026, which owes nothing.
+  // Started 24 months back, the walk missed Q1 2025: Q1 2026 used Q4 2025's credit instead,
+  // and on 10 Apr 2027 Q4 2026 showed 2,000.00 "was due 25 Feb", with no new documents.
+  const quarterly = [
+    doc('purchase_invoice', '2025-02-10', [{ rate: 23, base: 4347826 }]), // Q1 2025: 1000000 credit
+    doc('purchase_invoice', '2025-11-10', [{ rate: 23, base: 869565 }]), // Q4 2025: 200000 credit
+    doc('sale_invoice', '2026-02-10', [{ rate: 23, base: 869565 }]), // Q1 2026: owes 200000
+    doc('sale_invoice', '2026-11-10', [{ rate: 23, base: 869565 }]), // Q4 2026: owes 200000
+  ];
+  for (const today of ['2026-12-10', '2027-01-10', '2027-03-10', '2027-04-10', '2027-04-20']) {
+    const r = F.ivaPeriod(quarterly, { period: 'quarter', today });
+    assert.deepEqual(r.previous.filter((p) => p.payment > 0 || p.overdue), [], today);
+    assert.equal(r.totalDue, 0, today);
+    const q4 = r.start === '2026-10-01' ? r : r.previous.find((p) => p.start === '2026-10-01');
+    if (q4) assert.deepEqual([q4.carryIn, q4.payment, q4.carryOut], [-200000, 0, 0], today);
+  }
+  // A monthly filer, the same shape: December 2026 owes nothing, before and after its deadline.
+  const monthly = [
+    doc('purchase_invoice', '2025-01-10', [{ rate: 23, base: 4347826 }]),
+    doc('purchase_invoice', '2025-12-10', [{ rate: 23, base: 869565 }]),
+    doc('sale_invoice', '2026-01-10', [{ rate: 23, base: 869565 }]),
+    doc('sale_invoice', '2026-12-10', [{ rate: 23, base: 869565 }]),
+  ];
+  for (const today of ['2027-01-10', '2027-02-10', '2027-03-10']) {
+    const r = F.ivaPeriod(monthly, { period: 'month', today });
+    assert.deepEqual(r.previous.filter((p) => p.payment > 0 || p.overdue), [], today);
+    assert.equal(r.totalDue, 0, today);
+    const dec = r.previous.find((p) => p.start === '2026-12-01');
+    if (dec) assert.deepEqual([dec.carryIn, dec.payment, dec.carryOut], [-200000, 0, 0], today);
+  }
+});

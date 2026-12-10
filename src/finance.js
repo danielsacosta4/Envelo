@@ -237,6 +237,9 @@
     };
   }
 
+  const IVA_KINDS = ['sale_invoice', 'purchase_invoice', 'sale_credit_note', 'purchase_credit_note'];
+  const monthNumber = (iso) => Number(iso.slice(0, 4)) * 12 + Number(iso.slice(5, 7)) - 1;
+
   // IVA due (charged less deductible) for each of `periods` (in date order, back
   // to back), in one pass over the documents.
   function ivaDues(docs, periods) {
@@ -244,9 +247,16 @@
     const from = periods[0].start;
     const to = periods[periods.length - 1].end;
     for (const d of live(docs)) {
-      if (!['sale_invoice', 'purchase_invoice', 'sale_credit_note', 'purchase_credit_note'].includes(d.kind)) continue;
+      if (!IVA_KINDS.includes(d.kind)) continue;
       if (!d.date || d.date < from || d.date > to) continue;
-      const i = periods.findIndex((p) => d.date <= p.end);
+      // The first period that ends on or after the date (a binary search: the
+      // walk can cover years of returns).
+      let i = 0;
+      let hi = periods.length - 1;
+      while (i < hi) {
+        const mid = (i + hi) >> 1;
+        if (d.date <= periods[mid].end) hi = mid; else i = mid + 1;
+      }
       const sale = isSaleSide(d);
       for (const v of d.vat || []) {
         const amount = signed(d, Number(v.amount) || 0);
@@ -262,9 +272,8 @@
   // 12 months), so Envelo never lets it hide a payment. The age is counted
   // from each return, not from today, so a return keeps the credit it was
   // filed with. To know what is left of each credit, the returns are worked
-  // out from IVA_WALK_MONTHS back.
+  // out from the period of the earliest IVA document (at least a year back).
   const IVA_CARRY_MONTHS = 12;
-  const IVA_WALK_MONTHS = 24;
 
   // A payment from the IVA envelope can pay a return only when it is dated after
   // the period ended and no later than this many days after its payment deadline.
@@ -320,8 +329,16 @@
     const bounds = (first) => periodBounds(first, shiftMonth(first, step - 1));
     const cur = bounds(firstMonth);
     const totals = ivaTotals(docs, cur.start, cur.end);
+    // From the period of the earliest IVA document: a credit that settled a
+    // return may have depended on any credit before it (the oldest is used first).
+    let earliest = null;
+    for (const d of docs || []) {
+      if (!d || d.status === 'void' || typeof d.date !== 'string' || d.date < '1900' || !IVA_KINDS.includes(d.kind)) continue;
+      if ((earliest === null || d.date < earliest) && ISO_DAY.test(d.date)) earliest = d.date;
+    }
+    const back = earliest ? Math.ceil((monthNumber(firstMonth) - monthNumber(earliest)) / step) : 0;
     const walk = [];
-    for (let k = IVA_WALK_MONTHS / step; k >= 1; k--) walk.push(bounds(shiftMonth(firstMonth, -step * k)));
+    for (let k = Math.max(IVA_CARRY_MONTHS / step, back); k >= 1; k--) walk.push(bounds(shiftMonth(firstMonth, -step * k)));
     const dues = ivaDues(docs, walk);
     walk.forEach((p, i) => { p.due = dues[i]; });
     const current = { ...cur, due: totals.due };
