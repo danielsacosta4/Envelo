@@ -1185,9 +1185,8 @@
   //   ix.find(id)           -> the envelope b.envelopes.find would return
   //   ix.income(month)      -> monthIncome(b, month), once per month
   //   ix.forget(id)         -> walk envelope `id` again (its assignment changed)
-  // `only`: the one envelope id the caller will ask about, to skip the rest.
-  const ALL_ENVELOPES = {};
-  function ledgerIndex(b, only = ALL_ENVELOPES) {
+  // `only`: a Set of the envelope ids the caller will ask about, to skip the rest.
+  function ledgerIndex(b, only = null) {
     let activity = null; // envelope id -> Map(month -> sum of its transactions)
     let first = null;
     let byId = null;
@@ -1198,7 +1197,7 @@
     const load = () => {
       activity = new Map();
       for (const t of b.transactions) {
-        if (only !== ALL_ENVELOPES && t.envelopeId !== only) continue;
+        if (only && !only.has(t.envelopeId)) continue;
         const m = monthOf(t.date);
         let row = activity.get(t.envelopeId);
         if (!row) activity.set(t.envelopeId, (row = new Map()));
@@ -1272,7 +1271,7 @@
   }
 
   function envelopeStatus(b, envId, month) {
-    return statusIn(ledgerIndex(b, envId), envId, month);
+    return statusIn(ledgerIndex(b, new Set([envId])), envId, month);
   }
 
   function statusIn(ix, envId, month) {
@@ -1846,27 +1845,36 @@
 
   // What the goal's money adds up to at the end of `month`.
   function goalValue(b, goal, month) {
-    return goalValueIn(ledgerIndex(b), goal, month);
+    return goalValuesIn(goalIndex(b, goal), goal, [month])[0];
   }
 
-  function goalValueIn(ix, goal, month) {
+  // A ledger index of just the goal's envelopes.
+  function goalIndex(b, goal) {
+    return ledgerIndex(b, goal.source === 'envelopes' && Array.isArray(goal.ids) ? new Set(goal.ids) : null);
+  }
+
+  // goalValue for each of `months`; account and net worth goals in one pass.
+  function goalValuesIn(ix, goal, months) {
     const b = ix.b;
-    const end = monthEnd(month);
+    const ends = months.map(monthEnd);
     if (goal.source === 'envelopes') {
-      return goal.ids.reduce((sum, id) => (b.envelopes.some((e) => e.id === id) ? sum + ix.ledger(ix.find(id), month).available : sum), 0);
+      return months.map((month) => goal.ids.reduce((sum, id) => (b.envelopes.some((e) => e.id === id) ? sum + ix.ledger(ix.find(id), month).available : sum), 0));
     }
     const ids = goal.source === 'accounts' ? new Set(goal.ids) : null;
-    let sum = 0;
-    for (const t of b.transactions) if (t.date <= end && (!ids || ids.has(t.accountId))) sum += t.amount;
-    return sum;
+    const sums = months.map(() => 0);
+    for (const t of b.transactions) {
+      if (ids && !ids.has(t.accountId)) continue;
+      for (let k = 0; k < ends.length; k++) if (t.date <= ends[k]) sums[k] += t.amount;
+    }
+    return sums;
   }
 
   // Progress, history and a forecast for one goal, as of `month`.
   function goalStatus(b, goal, month, historyMonths = 12) {
     const months = [];
     for (let k = historyMonths - 1; k >= 0; k--) months.push(shiftMonth(month, -k));
-    const ix = ledgerIndex(b);
-    const history = months.map((m) => ({ month: m, value: goalValueIn(ix, goal, m) }));
+    const values = goalValuesIn(goalIndex(b, goal), goal, months);
+    const history = months.map((m, i) => ({ month: m, value: values[i] }));
     const value = history[history.length - 1].value;
     const progress = Math.max(0, Math.min(1, value / goal.amount));
     const remaining = Math.max(0, goal.amount - value);
@@ -1988,8 +1996,7 @@
     const txs = b.transactions.filter((t) => monthOf(t.date) === month && t.envelopeId && t.amount < 0);
     const biggest = txs.sort((x, y) => x.amount - y.amount)[0] || null;
     const goals = [...(b.goals || []), ...envelopeGoals(b)].map((g) => {
-      const now = goalValueIn(ix, g, month);
-      const before = goalValueIn(ix, g, prev);
+      const [now, before] = goalValuesIn(ix, g, [month, prev]);
       return { id: g.id, name: g.name, now, change: now - before, amount: g.amount, progress: Math.max(0, Math.min(1, now / g.amount)) };
     });
     const worth = netWorthSeries(b, [prev, month]);
