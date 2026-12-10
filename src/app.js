@@ -605,7 +605,7 @@
     }
     target.focus();
   }
-  function toast(message, { action = null, onAction = null, ms = 5000 } = {}) {
+  function toast(message, { action = null, onAction = null, ms = action ? 5000 : 3200 } = {}) {
     const el = $('#toast');
     clearTimeout(toastState.gone);
     el.innerHTML = `<span>${esc(message)}</span>${action ? `<button type="button">${esc(action)}</button>` : ''}`;
@@ -624,7 +624,7 @@
     el.classList.remove('show');
     void el.offsetWidth; // restart the transition
     el.classList.add('show');
-    toastState.left = action ? ms + 2000 : 3200;
+    toastState.left = action ? ms + 2000 : ms;
     runToastTimer();
   }
   {
@@ -2783,22 +2783,31 @@
   // reloaded), else the newest one a closed tab left. A copy holding just what the server has
   // (serverJSON()) has nothing unsent: it is removed, not offered. `releases`: the closed tabs'
   // copies to remove once this tab has stored its own (the one opened, and any holding the same).
+  let openTabsUnsent = false;
   async function readPending(serverJSON) {
     const open = await openTabs();
     await pendingChain.catch(() => {});
     const prefix = pendingPrefix();
     const own = ownPendingKey();
     const copies = [];
+    const openTabsCopies = [];
     if (pendingInTab && pendingInTab.key === own) copies.push({ key: own, text: pendingInTab.text, mine: true });
     else {
       for (const key of await storedPendingKeys(prefix)) {
         const tab = key.slice(prefix.length + 1); // '' for a copy from 0.4.0
-        if (key !== own && tab && open.has(tab)) continue; // that tab's
         const text = await readStored(key);
+        if (key !== own && tab && open.has(tab)) { if (text) openTabsCopies.push(text); continue; } // that tab's
         if (text) copies.push({ key, text, mine: key === own });
       }
     }
     let server = null;
+    // Left to their tabs, but said: another open tab has changes the server does not have yet.
+    openTabsUnsent = openTabsCopies.some((text) => {
+      const json = pendingJSON(text);
+      if (json === null) return false;
+      if (server === null) server = serverJSON();
+      return json !== server;
+    });
     const left = [];
     for (const c of copies) {
       c.json = pendingJSON(c.text);
@@ -2872,6 +2881,7 @@
     } catch { /* ignore a damaged copy */ }
     // Create any recurring transactions that came due since the last visit.
     settleLoaded();
+    if (openTabsUnsent) toast('Another open tab has changes that are not saved yet. This tab shows the last saved version.', { ms: 8000 });
   }
 
   async function logout() {

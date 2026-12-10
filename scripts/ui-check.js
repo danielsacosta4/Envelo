@@ -7627,6 +7627,33 @@ check('csv-preview-lazy-envelope-lists', async (page, ctx) => {
   });
 });
 
+// Review of I7 (minor): a new tab shows the server's version; when another open tab has changes not
+// saved yet, it says so (editing here too would later ask that tab which version to keep).
+check('new-tab-notes-open-tabs-changes', async (page, ctx, mode = {}) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const t = await ownTabs(page, 'tabnote', mode, 'tabs');
+  const NOTE = /Another open tab has changes that are not saved yet/;
+  const toastOf = (p) => p.evaluate(() => document.getElementById('toast').textContent);
+  try {
+    const C0 = await t.open();
+    if (NOTE.test(await toastOf(C0))) throw new Error('a new tab speaks of unsaved changes in another tab when there are none');
+    await C0.close();
+    const Bt = await t.open({ failing: true });
+    await t.set(Bt, 'Groceries', '123');
+    await Bt.waitForTimeout(1200); // its save fails; the copy is kept on the device
+    const C = await t.open();
+    await C.waitForFunction((src) => new RegExp(src).test(document.getElementById('toast').textContent), NOTE.source, { timeout: 3000 })
+      .catch(async () => { throw new Error(`a new tab says nothing of the open tab's unsaved change (toast "${await toastOf(C)}")`); });
+    await t.closeFailing(Bt);
+  } finally {
+    await t.context.close();
+  }
+});
+{
+  const { fn } = checks.find((c) => c.name === 'new-tab-notes-open-tabs-changes');
+  check('new-tab-notes-open-tabs-changes-nolocks', (page, ctx) => fn(page, ctx, { noLocks: true }));
+}
+
 // APP-LEDGER minor: Undo of a row deleted from the keyboard (Ctrl+Z, or Enter on the toast's Undo)
 // puts focus on the row it brings back, not on <body> or the next row.
 check('undo-delete-focus-on-row', async (page, ctx) => {
