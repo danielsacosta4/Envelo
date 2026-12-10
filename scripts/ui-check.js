@@ -7869,6 +7869,58 @@ check('a11y-charts', async (page, ctx) => {
   if (bad.length) throw new Error(bad.join('; '));
 });
 
+// VS-9 + A11Y-20: on phones every target is at least 24x24 (or has room around it), and the bottom
+// tabs, the More sheet and the close/dismiss × buttons are 44px.
+const a11ySmallTargets = () => {
+  const sel = 'button, a[href], input:not([type=hidden]), select, textarea, summary, [role=button], label.file-btn';
+  const rects = [...document.querySelectorAll(sel)].filter((e) => {
+    if (e.closest('[hidden], dialog:not([open]), [inert], .sr-only')) return false;
+    const cs = getComputedStyle(e);
+    if (cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+    const r = e.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
+  }).map((e) => ({ e, r: e.getBoundingClientRect() }));
+  const small = (x) => x.r.width < 23.5 || x.r.height < 23.5;
+  const out = [];
+  for (const s of rects.filter(small)) {
+    // A small target passes if a 24px circle on its centre touches no other target (WCAG 2.5.8).
+    const cx = s.r.left + s.r.width / 2; const cy = s.r.top + s.r.height / 2;
+    const crowded = rects.some((o) => {
+      if (o === s || o.e.contains(s.e) || s.e.contains(o.e)) return false;
+      if (small(o)) return Math.hypot(o.r.left + o.r.width / 2 - cx, o.r.top + o.r.height / 2 - cy) < 24;
+      return Math.hypot(Math.max(o.r.left - cx, 0, cx - o.r.right), Math.max(o.r.top - cy, 0, cy - o.r.bottom)) < 12;
+    });
+    if (crowded) out.push(`${s.e.tagName.toLowerCase()} "${(s.e.getAttribute('aria-label') || s.e.textContent || s.e.className).trim().replace(/\s+/g, ' ').slice(0, 24)}" ${Math.round(s.r.width)}x${Math.round(s.r.height)}`);
+  }
+  return out;
+};
+check('a11y-touch-targets', async (page, ctx) => {
+  if (ctx.width !== 390 || ctx.theme !== 'light') return;
+  const bad = new Set();
+  const h = await page.evaluate(() => document.documentElement.scrollHeight);
+  try {
+    for (let y = 0; y < h; y += 600) {
+      await page.evaluate((top) => window.scrollTo(0, top), y);
+      await page.waitForTimeout(40);
+      for (const s of await page.evaluate(`(${a11ySmallTargets.toString()})()`)) bad.add(s);
+    }
+  } finally { await page.evaluate(() => window.scrollTo(0, 0)); }
+  const size = (sel) => page.evaluate((s) => [...document.querySelectorAll(s)].filter((e) => e.getClientRects().length).map((e) => { const r = e.getBoundingClientRect(); return { t: (e.textContent || e.getAttribute('aria-label') || '').trim(), w: Math.round(r.width), h: Math.round(r.height) }; }), sel);
+  for (const b of await size('.bottom-nav button')) if (b.h < 44) bad.add(`bottom tab "${b.t}" ${b.w}x${b.h}`);
+  if (ctx.view === 'budget') {
+    await page.click('.bottom-nav [data-action="more"]');
+    await page.waitForSelector('#more-dialog[open]', { timeout: 3000 });
+    for (const b of await size('#more-dialog button')) if (b.h < 44) bad.add(`More sheet "${b.t}" ${b.w}x${b.h}`);
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    for (const b of await size('#recap-banner .icon, .arr')) if (b.h < 44 || b.w < 44) bad.add(`"${b.t}" ${b.w}x${b.h}`);
+    await page.click('.bottom-nav [data-action="new-tx"]');
+    await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+    for (const b of await size('#tx-dialog .drawer-head .icon')) if (b.h < 44 || b.w < 44) bad.add(`drawer close ${b.w}x${b.h}`);
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+  }
+  if (bad.size) throw new Error([...bad].slice(0, 8).join('; ') + (bad.size > 8 ? ` (+${bad.size - 8} more)` : ''));
+});
+
 // Parked 0.4.1 minor: the Assigned field of a funded envelope shows a 3:1 focus indicator in every
 // style and theme (an outline, a ring or a border), read once its transition has run.
 check('a11y-fund-full-focus', async (page, ctx) => {

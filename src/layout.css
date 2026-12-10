@@ -370,3 +370,15 @@
   :root[data-theme="dark"][data-style="classic"] .stamp.done, :root[data-style="classic"]:not([data-theme="light"]) .stamp.done { color: #17744a; }
   :root[data-theme="dark"][data-style="classic"] .stamp.over, :root[data-style="classic"]:not([data-theme="light"]) .stamp.over { color: #b8281a; }
 }
+/* VS-9 / A11Y-20: on phones every target is at least 24px (WCAG 2.5.8); the tabs, the More sheet, the month arrows and the × buttons 44px. */
+.danger-zone > summary { padding-block: 3px; }
+@media (max-width: 899px) {
+  .env-link, .group-toggle, .gh .g-act .icon-text { min-height: 24px; }
+  :root[data-style="studio"] #envelope-rows .gh .color-dot { width: 24px; height: 24px; margin: -6px; background: none; }
+  :root[data-style="studio"] #envelope-rows .gh .color-dot::before { content: ""; position: absolute; inset: 6px; border-radius: 3px; background: var(--gh, var(--muted)); }
+  :root[data-style="classic"] .color-dot { width: 24px; height: 24px; }
+  #view-payees td.sel input[type="checkbox"] { width: 24px; height: 24px; }
+  .bottom-nav button:not(.plus), #more-dialog button { min-height: 44px; }
+  #page-head .arr { width: 44px; height: 44px; }
+  .drawer-head .icon, #recap-banner .icon { min-width: 44px; min-height: 44px; }
+}
