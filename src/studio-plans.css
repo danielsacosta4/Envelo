@@ -119,7 +119,7 @@
   border: var(--bw) solid var(--rule); border-radius: var(--radius); background: var(--card); font-family: var(--font-ui); font-variant-numeric: tabular-nums;
 }
 :root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) :is(input, select, textarea):focus {
-  border-color: var(--coral); box-shadow: 0 0 0 2px var(--coral); outline: none;
+  border-color: var(--focus-c); box-shadow: 0 0 0 2px var(--focus-c); outline: 2px solid transparent;
 }
 :root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) :is(.calc-grid label, .stack label, .rc-row label) {
   font: 500 12.5px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted);
@@ -132,7 +132,7 @@
 :root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn.primary { background: var(--ink); color: var(--card); border-color: var(--ink); box-shadow: none; }
 :root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn.primary:hover { background: var(--ink); filter: brightness(1.2); }
 :root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn.danger { color: var(--bad); }
-:root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+:root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn:focus-visible { outline: 2px solid var(--focus-c); outline-offset: 2px; }
 :root[data-style="studio"] #view-loans .loan-card > .row { gap: 8px; }
 
 /* Dialogs */

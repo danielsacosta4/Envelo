@@ -3258,6 +3258,80 @@ check('classic-focus-ring', async (page, ctx) => {
 
 // ---- runner ----
 
+// 0.4.1 CSS-STUDIO: every text input shows a focus indicator (outline, ring or border change) that stands
+// 3:1 from the surface behind it. Budget, accounts, one register, Transactions, Payees, Shared, the bank-file
+// and Reconcile dialogs.
+check('inputs-show-focus', async (page, ctx) => {
+  if (ctx.style !== 'studio') return;
+  const scan = async (scope, label) => {
+    await page.keyboard.press('Shift');
+    const n = await page.evaluate((sc) => {
+      const els = [...document.querySelectorAll(`${sc} input`)].filter((e) => !/^(checkbox|radio|file|hidden|range|button|submit)$/.test(e.type) && e.getClientRects().length && !e.disabled);
+      els.forEach((e, i) => e.setAttribute('data-ifx', i));
+      return els.length;
+    }, scope);
+    const bad = [];
+    for (let i = 0; i < Math.min(n, 12); i++) {
+      const sel = `${scope} input[data-ifx="${i}"]`;
+      const read = () => page.evaluate(([s, f]) => {
+        const el = document.querySelector(s);
+        const ratio = new Function(`return (${f})()`)();
+        const cs = getComputedStyle(el);
+        let q = el.parentElement; let surf = 'rgb(255, 255, 255)';
+        while (q) { const b = getComputedStyle(q).backgroundColor; if (!/rgba\(.*, 0\)$/.test(b) && b !== 'transparent') { surf = b; break; } q = q.parentElement; }
+        const shadow = cs.boxShadow === 'none' ? null : (cs.boxShadow.match(/rgba?\([^)]*\)/) || [null])[0];
+        const ring = cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0 ? cs.outlineColor : null;
+        return { ring, shadow, border: cs.borderTopColor, surf, ringR: ring ? ratio(ring, surf) : 0, shadowR: shadow ? ratio(shadow, surf) : 0, borderR: ratio(cs.borderTopColor, surf) };
+      }, [sel, contrastFn.toString()]);
+      await page.locator(sel).first().evaluate((e) => e.blur());
+      const before = await read();
+      await page.locator(sel).first().focus();
+      await page.waitForTimeout(260);
+      const after = await read();
+      const changed = after.ring !== before.ring || after.shadow !== before.shadow || after.border !== before.border;
+      const best = Math.max(after.ringR, after.shadowR, after.borderR);
+      if (!changed || best < 3) bad.push(`${label} input #${i}: changed=${changed} best ${best.toFixed(2)} ${JSON.stringify(after)}`);
+      await page.locator(sel).first().evaluate((e) => e.blur());
+    }
+    await page.evaluate((sc) => document.querySelectorAll(`${sc} input[data-ifx]`).forEach((e) => e.removeAttribute('data-ifx')), scope);
+    return bad;
+  };
+  const out = [];
+  if (['budget', 'accounts', 'search', 'payees', 'shared', 'goals', 'loans'].includes(ctx.view)) out.push(...await scan(`#view-${ctx.view}`, ctx.view));
+  if (ctx.view === 'accounts') {
+    await page.evaluate(() => document.querySelector('#view-accounts [data-action="bank-import"]').click());
+    await page.waitForSelector('#csv-dialog[open] #csv-file', { state: 'attached', timeout: 3000 });
+    await page.setInputFiles('#csv-file', { name: 'bank.csv', mimeType: 'text/csv', buffer: Buffer.from(CSV_SAMPLE) });
+    await page.waitForSelector('#csv-dialog .csv-preview', { timeout: 3000 });
+    out.push(...await scan('#csv-dialog', 'csv-dialog'));
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    await page.evaluate(() => document.querySelector('#view-accounts [data-action="open-account"]').click());
+    await page.waitForFunction(() => !document.getElementById('view-account').hidden, null, { timeout: 3000 });
+    out.push(...await scan('#view-account', 'account'));
+    await page.evaluate(() => document.querySelector('#acct-reconcile, [data-action="reconcile"]').click());
+    await page.waitForSelector('#reconcile-dialog[open]', { timeout: 3000 });
+    out.push(...await scan('#reconcile-dialog', 'reconcile-dialog'));
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    await page.evaluate(() => document.querySelector('[data-action="back-to-accounts"]').click());
+    await page.waitForFunction(() => !document.getElementById('view-accounts').hidden, null, { timeout: 3000 });
+  }
+  if (out.length) throw new Error(out.join('; '));
+});
+
+// 0.4.1 CSS-STUDIO: a money value in the KPI cards never wraps mid-number.
+check('studio-kpi-no-wrap', async (page, ctx) => {
+  if (ctx.style !== 'studio' || ctx.view !== 'budget') return;
+  const bad = await page.evaluate(() => [...document.querySelectorAll('#kpis .kpi .amount')].filter((e) => e.getClientRects().length).flatMap((e) => {
+    const r = document.createRange(); r.selectNodeContents(e);
+    const lines = new Set([...r.getClientRects()].map((x) => Math.round(x.top)));
+    const out = [];
+    if (lines.size > 1) out.push(`"${e.textContent}" wraps onto ${lines.size} lines`);
+    if (e.scrollWidth > e.clientWidth + 1) out.push(`"${e.textContent}" overflows (${e.scrollWidth} > ${e.clientWidth})`);
+    return out;
+  }));
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
   const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });

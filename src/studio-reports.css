@@ -32,8 +32,10 @@
   font: 600 11px/1.2 var(--font-ui); letter-spacing: .06em; text-transform: uppercase; color: var(--muted);
 }
 :root[data-style="studio"] #view-reports #report-kpis .kpi-value {
-  font: 600 26px/1.15 var(--font-ui); letter-spacing: -.01em; font-variant-numeric: tabular-nums; margin: 6px 0 4px;
+  font: 600 26px/1.15 var(--font-ui); letter-spacing: -.01em; font-variant-numeric: tabular-nums; margin: 6px 0 4px; white-space: nowrap; overflow-wrap: normal;
 }
+:root[data-style="studio"] #view-reports #report-kpis .kpi { container-type: inline-size; }
+:root[data-style="studio"] #view-reports #report-kpis .kpi-value { font-size: clamp(16px, 11cqi, 26px); }
 :root[data-style="studio"] #view-reports #report-kpis .kpi-sub,
 :root[data-style="studio"] #view-reports #report-kpis .kpi:nth-child(4n+1) .kpi-sub { font: 400 12px/1.35 var(--font-ui); color: var(--muted); }
 
@@ -93,5 +95,4 @@
 :root[data-style="studio"] #view-recap .hint-box { border: 1px dashed var(--rule); border-radius: var(--radius); }
 @media (max-width: 899px) {
   :root[data-style="studio"] #view-recap .recap-title { font-size: 30px; }
-  :root[data-style="studio"] #view-reports #report-kpis .kpi-value { font-size: 22px; }
 }

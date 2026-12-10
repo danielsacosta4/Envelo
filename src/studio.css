@@ -17,7 +17,9 @@
   --yellow: #fff1bd; --tile: #f6f4ee; --flash: #e3f5eb; --mint: #f1f8f4; --goal-card: #e3f5eb; --loan-card: #ece8fb;
   --fund-full: #1f8a5b; --fund-partial: #e0a100; --fund-none: #d02a1a; --chip-ok-bg: #1f8a5b;
   --pop-shadow: 0 12px 40px rgba(22, 23, 26, .16), 0 2px 8px rgba(22, 23, 26, .06);
-  --focus-ring: 2px solid var(--coral);
+  /* Focus colour: a deeper coral, so the ring is 3:1 or better on the page ground, group headers, banners and tinted cards, light and dark. */
+  --focus-c: #d93a1a;
+  --focus-ring: 2px solid var(--focus-c);
 }
 @media (prefers-color-scheme: dark) {
   :root[data-style="studio"]:not([data-theme="light"]) {
@@ -55,7 +57,7 @@
 :root[data-style="studio"] #envelope-rows .group-toggle { font: 600 14px/1.2 var(--font-ui); letter-spacing: 0; text-transform: none; gap: 8px; }
 :root[data-style="studio"] #envelope-rows .group-toggle:hover { text-decoration: none; }
 :root[data-style="studio"] #envelope-rows .group-toggle:focus-visible, :root[data-style="studio"] #envelope-rows .color-dot:focus-visible,
-:root[data-style="studio"] #envelope-rows .env-link:focus-visible, :root[data-style="studio"] #envelope-rows .avail:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+:root[data-style="studio"] #envelope-rows .env-link:focus-visible, :root[data-style="studio"] #envelope-rows .avail:focus-visible { outline: 2px solid var(--focus-c); outline-offset: 2px; }
 :root[data-style="studio"] #envelope-rows .color-dot {
   width: 12px; height: 12px; border: none; border-radius: 3px; background: var(--gh, var(--muted)); box-shadow: none; position: relative;
 }
@@ -91,7 +93,7 @@
   border: var(--bw) solid transparent; border-radius: var(--radius); padding: 6px 8px;
 }
 :root[data-style="studio"] #envelope-rows input.amt:hover { border-color: var(--rule); background: var(--card); }
-:root[data-style="studio"] #envelope-rows input.amt:focus { border-color: var(--coral); background: var(--card); color: var(--ink); box-shadow: 0 0 0 2px var(--coral); outline: none; }
+:root[data-style="studio"] #envelope-rows input.amt:focus { border-color: var(--focus-c); background: var(--card); color: var(--ink); box-shadow: 0 0 0 2px var(--focus-c); outline: none; }
 :root[data-style="studio"] #envelope-rows .spent { font: 400 14px/1.2 var(--font-num); font-variant-numeric: tabular-nums; color: var(--muted); }
 
 /* State pills: card fill, semantic text and dot (red overspent, green funded, amber underfunded, grey zero). */
@@ -177,7 +179,7 @@
    dark). Over-assigned the card is plain again, and the overspent line sits on the card colour:
    both keep the coral ring (3.1:1 on white, 5.5:1 on the dark card). */
 :root[data-style="studio"] #kpis .kpi.rta:not(.neg) :focus-visible { outline-color: #16171a; }
-:root[data-style="studio"] #kpis .kpi.rta .over-line :focus-visible { outline-color: var(--coral); }
+:root[data-style="studio"] #kpis .kpi.rta .over-line :focus-visible { outline-color: var(--focus-c); }
 
 /* Fields */
 :root[data-style="studio"] input, :root[data-style="studio"] select, :root[data-style="studio"] textarea {
@@ -185,7 +187,7 @@
 }
 :root[data-style="studio"] input::placeholder, :root[data-style="studio"] textarea::placeholder { color: var(--muted); opacity: .8; }
 :root[data-style="studio"] input:focus, :root[data-style="studio"] select:focus, :root[data-style="studio"] textarea:focus {
-  outline: 1px solid var(--coral); outline-offset: 0; box-shadow: none; border-color: var(--coral);
+  outline: 1px solid var(--focus-c); outline-offset: 0; box-shadow: 0 0 0 1px var(--focus-c); border-color: var(--focus-c);
 }
 :root[data-style="studio"] input[type="checkbox"], :root[data-style="studio"] input[type="radio"] { accent-color: var(--ink); padding: 0; }
 :root[data-style="studio"] input[type="checkbox"] { width: 16px; height: 16px; border-radius: 4px; }
@@ -257,7 +259,7 @@
   font: 600 13px/1 var(--font-ui); letter-spacing: 0; text-transform: none; padding: 7px 11px;
 }
 :root[data-style="studio"] .toast button:hover, :root[data-style="studio"] .update-bar button:hover { background: color-mix(in srgb, var(--paper) 14%, transparent); }
-:root[data-style="studio"] .toast button:focus-visible, :root[data-style="studio"] .update-bar button:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+:root[data-style="studio"] .toast button:focus-visible, :root[data-style="studio"] .update-bar button:focus-visible { outline: 2px solid var(--paper); outline-offset: 2px; }
 
 /* Auth / sign-in (including the 2FA code step): a quiet centred card on the ground. */
 :root[data-style="studio"] .auth { background: var(--paper); background-image: none; }
@@ -319,3 +321,8 @@
     color-scheme: light;
   }
 }
+
+/* KPI money never breaks mid-number: it stays on one line and scales with its card. */
+:root[data-style="studio"] #kpis .kpi { container-type: inline-size; }
+:root[data-style="studio"] #kpis .amount { white-space: nowrap; overflow-wrap: normal; font-size: clamp(17px, 12cqi, 28px); }
+:root[data-style="studio"] #kpis .kpi.rta .amount { font-size: clamp(20px, 13cqi, 34px); }
