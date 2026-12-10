@@ -414,64 +414,71 @@ const tokenColour = (page, v) => page.evaluate((name) => { const p = document.cr
 
 check('inspector-detail', async (page, ctx) => {
   if (ctx.view !== 'budget') return;
-  await selectEnv(page, 'Groceries');
-  const r = await page.evaluate(() => {
-    const ins = document.getElementById('inspector');
-    const d = document.getElementById('inspector-detail');
-    const row = [...document.querySelectorAll('#envelope-rows .env-row')].find((x) => x.querySelector('.env-link').textContent === 'Groceries');
-    const box = d.getBoundingClientRect();
-    const cur = d.querySelector('.insp-bar.current .insp-fill');
-    return {
-      name: (d.querySelector('.insp-name') || {}).textContent,
-      bars: d.querySelectorAll('.insp-bars .insp-bar').length,
-      recent: d.querySelectorAll('.insp-recent [data-action="edit-tx"]').length,
-      avail: (d.querySelector('.insp-avail') || {}).textContent,
-      rowAvail: row.querySelector('.avail').textContent,
-      selected: row.classList.contains('selected'),
-      others: document.querySelectorAll('#envelope-rows .env-row.selected').length,
-      sheet: ins.classList.contains('sheet') && ins.classList.contains('open'),
-      onScreen: box.width > 0 && box.left >= -1 && box.right <= window.innerWidth + 1,
-      over: d.scrollWidth - d.clientWidth,
-      doc: document.documentElement.scrollWidth - window.innerWidth,
-      actions: ['edit-target', 'new-tx', 'move-money', 'close-inspector'].filter((a) => !d.querySelector(`[data-action="${a}"]`)),
-      overview: getComputedStyle(document.getElementById('budget-side')).display,
-      cur: cur ? getComputedStyle(cur).backgroundColor : null,
-      tbar: !!d.querySelector('.tbar'),
-    };
-  });
-  if (r.name !== 'Groceries') throw new Error(`inspector name "${r.name}"`);
-  if (r.bars !== 6) throw new Error(`${r.bars} bars, expected 6`);
-  if (r.recent < 1 || r.recent > 5) throw new Error(`${r.recent} recent rows`);
-  if (!r.avail || r.avail.trim() !== r.rowAvail.trim()) throw new Error(`Available "${r.avail}" vs row "${r.rowAvail}"`);
-  if (!r.selected || r.others !== 1) throw new Error(`selected row: ${r.selected}, ${r.others} selected rows`);
-  if (r.sheet !== (ctx.width < 1200)) throw new Error(`sheet ${r.sheet} at ${ctx.width}`);
-  if (!r.onScreen) throw new Error('detail is off screen');
-  if (r.over > 1 || r.doc > 0) throw new Error(`overflow: detail ${r.over}px, page ${r.doc}px`);
-  if (r.actions.length) throw new Error(`missing actions ${r.actions.join(', ')}`);
-  if (ctx.width >= 1200 && r.overview !== 'none') throw new Error('overview still shows beside the detail');
-  if (ctx.width < 1200 && r.overview === 'none') throw new Error('overview cards vanished from under the table');
-  if (!r.tbar) throw new Error('no target bar');
-  if (r.cur !== await tokenColour(page, '--coral')) throw new Error(`current month bar ${r.cur}, expected coral`);
-  // Add transaction and Move money come preselected.
-  const id = await page.evaluate(() => [...document.querySelectorAll('#envelope-rows .env-link')].find((b) => b.textContent === 'Groceries').dataset.id);
-  await page.click('#inspector-detail [data-action="new-tx"]');
-  await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
-  const txEnv = await page.evaluate(() => document.querySelector('#tx-form').envelopeId.value);
-  await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
-  if (txEnv !== id) throw new Error(`Add transaction envelope ${txEnv}, expected ${id}`);
-  await page.click('#inspector-detail [data-action="move-money"]');
-  await page.waitForSelector('#move-dialog[open]', { timeout: 3000 });
-  const from = await page.evaluate(() => document.querySelector('#move-form').from.value);
-  await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
-  if (from !== id) throw new Error(`Move money from ${from}, expected ${id}`);
-  // Overspent: Available in red.
-  await closeInspector(page);
-  await selectEnv(page, 'Fun money');
-  const neg = await page.evaluate(() => { const a = document.querySelector('#inspector-detail .insp-avail'); return { cls: a.className, color: getComputedStyle(a).color }; });
-  if (!/\bneg\b/.test(neg.cls) || neg.color !== await tokenColour(page, '--bad')) throw new Error(`overspent Available ${neg.cls} ${neg.color}`);
-  await closeInspector(page);
-  const left = await page.evaluate(() => ({ sel: document.querySelectorAll('#envelope-rows .env-row.selected').length, open: document.getElementById('inspector').classList.contains('open') }));
-  if (left.sel || left.open) throw new Error(`after Close: ${JSON.stringify(left)}`);
+  try {
+    await selectEnv(page, 'Groceries');
+    const r = await page.evaluate(() => {
+      const ins = document.getElementById('inspector');
+      const d = document.getElementById('inspector-detail');
+      const row = [...document.querySelectorAll('#envelope-rows .env-row')].find((x) => x.querySelector('.env-link').textContent === 'Groceries');
+      const box = d.getBoundingClientRect();
+      const cur = d.querySelector('.insp-bar.current .insp-fill');
+      return {
+        name: (d.querySelector('.insp-name') || {}).textContent,
+        bars: d.querySelectorAll('.insp-bars .insp-bar').length,
+        recent: d.querySelectorAll('.insp-recent [data-action="edit-tx"]').length,
+        avail: (d.querySelector('.insp-avail') || {}).textContent,
+        rowAvail: row.querySelector('.avail').textContent,
+        selected: row.classList.contains('selected'),
+        others: document.querySelectorAll('#envelope-rows .env-row.selected').length,
+        sheet: ins.classList.contains('sheet') && ins.classList.contains('open'),
+        onScreen: box.width > 0 && box.left >= -1 && box.right <= window.innerWidth + 1,
+        over: d.scrollWidth - d.clientWidth,
+        doc: document.documentElement.scrollWidth - window.innerWidth,
+        actions: ['edit-target', 'new-tx', 'move-money', 'close-inspector'].filter((a) => !d.querySelector(`[data-action="${a}"]`)),
+        overview: getComputedStyle(document.getElementById('budget-side')).display,
+        cur: cur ? getComputedStyle(cur).backgroundColor : null,
+        tbar: !!d.querySelector('.tbar'),
+      };
+    });
+    if (r.name !== 'Groceries') throw new Error(`inspector name "${r.name}"`);
+    if (r.bars !== 6) throw new Error(`${r.bars} bars, expected 6`);
+    if (r.recent < 1 || r.recent > 5) throw new Error(`${r.recent} recent rows`);
+    if (!r.avail || r.avail.trim() !== r.rowAvail.trim()) throw new Error(`Available "${r.avail}" vs row "${r.rowAvail}"`);
+    if (!r.selected || r.others !== 1) throw new Error(`selected row: ${r.selected}, ${r.others} selected rows`);
+    if (r.sheet !== (ctx.width < 1200)) throw new Error(`sheet ${r.sheet} at ${ctx.width}`);
+    if (!r.onScreen) throw new Error('detail is off screen');
+    if (r.over > 1 || r.doc > 0) throw new Error(`overflow: detail ${r.over}px, page ${r.doc}px`);
+    if (r.actions.length) throw new Error(`missing actions ${r.actions.join(', ')}`);
+    if (ctx.width >= 1200 && r.overview !== 'none') throw new Error('overview still shows beside the detail');
+    if (ctx.width < 1200 && r.overview === 'none') throw new Error('overview cards vanished from under the table');
+    if (!r.tbar) throw new Error('no target bar');
+    // 0.4.2 VIS-7: Studio's current-month bar is ink (coral is kept for Ready to Assign, the selected row and focus); Classic keeps coral.
+    const curWant = ctx.style === 'studio' ? '--ink' : '--coral';
+    if (r.cur !== await tokenColour(page, curWant)) throw new Error(`current month bar ${r.cur}, expected ${curWant.slice(2)}`);
+    // Add transaction and Move money come preselected.
+    const id = await page.evaluate(() => [...document.querySelectorAll('#envelope-rows .env-link')].find((b) => b.textContent === 'Groceries').dataset.id);
+    await page.click('#inspector-detail [data-action="new-tx"]');
+    await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+    const txEnv = await page.evaluate(() => document.querySelector('#tx-form').envelopeId.value);
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    if (txEnv !== id) throw new Error(`Add transaction envelope ${txEnv}, expected ${id}`);
+    await page.click('#inspector-detail [data-action="move-money"]');
+    await page.waitForSelector('#move-dialog[open]', { timeout: 3000 });
+    const from = await page.evaluate(() => document.querySelector('#move-form').from.value);
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    if (from !== id) throw new Error(`Move money from ${from}, expected ${id}`);
+    // Overspent: Available in red.
+    await closeInspector(page);
+    await selectEnv(page, 'Fun money');
+    const neg = await page.evaluate(() => { const a = document.querySelector('#inspector-detail .insp-avail'); return { cls: a.className, color: getComputedStyle(a).color }; });
+    if (!/\bneg\b/.test(neg.cls) || neg.color !== await tokenColour(page, '--bad')) throw new Error(`overspent Available ${neg.cls} ${neg.color}`);
+    await closeInspector(page);
+    const left = await page.evaluate(() => ({ sel: document.querySelectorAll('#envelope-rows .env-row.selected').length, open: document.getElementById('inspector').classList.contains('open') }));
+    if (left.sel || left.open) throw new Error(`after Close: ${JSON.stringify(left)}`);
+  } finally {
+    // A failure above must not leave the sheet and its backdrop over the page for the checks that follow.
+    if (await page.evaluate(() => document.getElementById('inspector').classList.contains('open'))) await closeInspector(page).catch(() => {});
+  }
 });
 
 check('inspector-survives-delete', async (page, ctx) => {
