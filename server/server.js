@@ -1043,20 +1043,22 @@ function createApp({
   }
 
   // CRM connection, per user, in the database:
-  //   db.finance[email] = { crm: { url, token }, lastSyncAt, lastError,
-  //                         lastHealth, healthAt, healthError }
+  //   db.finance[email] = { financeId, crm: { url, token }, lastSyncAt,
+  //                         lastError, lastHealth, healthAt, healthError }
   // The token is sealed with its own context, so it stays encrypted even in a
   // decrypted copy of the data, and is never sent to the browser.
   // The documents are a cache of the CRM, kept out of db.json and its
   // backups: one encrypted file per user, DATA_DIR/finance/<sha256>.json,
-  // holding { url, cursor, documents }, loaded when first needed. A missing
-  // or unreadable file is pulled again from the start.
+  // holding { owner, url, cursor, documents }, loaded when first needed. A
+  // missing or unreadable file is pulled again from the start, and so is one
+  // whose owner stamp is not this connection's financeId (a file left behind
+  // by a deleted account with the same email, or one from before stamps).
   const crmContext = (email) => `envelo:crm:${email}`;
   const financeDir = path.join(dataDir, 'finance');
   const financeFile = (email) => path.join(financeDir, `${sha256(email)}.json`);
   const financeContext = (email) => `envelo:finance:${email}`;
   const financeCache = new Map(); // email -> state
-  // A state: { url, cursor, documents, sizes: id -> saved bytes, bytes }.
+  // A state: { owner, url, cursor, documents, sizes: id -> saved bytes, bytes }.
   const docBytes = (id, doc) => Buffer.byteLength(JSON.stringify(id)) + Buffer.byteLength(JSON.stringify(doc)) + 2;
   function setDoc(state, id, doc) {
     const old = state.sizes.get(id);
@@ -1072,41 +1074,50 @@ function createApp({
       state.bytes += size;
     }
   }
-  function newState(url = null, cursor = null, documents = null) {
-    const state = { url, cursor, documents: table(), sizes: new Map(), bytes: 0 };
+  function newState(owner, url = null, cursor = null, documents = null) {
+    const state = { owner, url, cursor, documents: table(), sizes: new Map(), bytes: 0 };
     if (documents) for (const [id, doc] of Object.entries(documents)) setDoc(state, id, doc);
     return state;
   }
   // Documents are never changed in place, so a shallow copy is a full one.
-  const copyState = (st) => ({ url: st.url, cursor: st.cursor, documents: Object.assign(table(), st.documents), sizes: new Map(st.sizes), bytes: st.bytes });
+  const copyState = (st) => ({ owner: st.owner, url: st.url, cursor: st.cursor, documents: Object.assign(table(), st.documents), sizes: new Map(st.sizes), bytes: st.bytes });
   function loadFinance(email) {
+    const owner = (db.finance[email] && db.finance[email].financeId) || null;
     let state = financeCache.get(email);
-    if (state) return state;
+    if (state && state.owner === owner) return state;
+    state = null;
     const again = 'they will be pulled from the CRM again';
     let buf = null;
-    try {
-      buf = fs.readFileSync(financeFile(email));
-    } catch (err) {
-      if (err.code !== 'ENOENT') console.warn(`Cannot read the business documents of ${email} (${err.code}); ${again}.`);
-      else if (db.finance[email] && db.finance[email].lastSyncAt) console.warn(`The business documents of ${email} are missing; ${again}.`);
+    // No connection was ever saved for this account: nothing on disk is its.
+    if (owner) {
+      try {
+        buf = fs.readFileSync(financeFile(email));
+      } catch (err) {
+        if (err.code !== 'ENOENT') console.warn(`Cannot read the business documents of ${email} (${err.code}); ${again}.`);
+        else if (db.finance[email].lastSyncAt) console.warn(`The business documents of ${email} are missing; ${again}.`);
+      }
     }
     if (buf) {
       try {
         const data = JSON.parse(store.decrypt(key, buf, { context: financeContext(email), allowPlain: false }).toString('utf8'));
         if (!data || typeof data !== 'object' || !data.documents || typeof data.documents !== 'object') throw new Error('not documents');
-        state = newState(typeof data.url === 'string' ? data.url : null, typeof data.cursor === 'string' ? data.cursor : null, data.documents);
+        if (data.owner !== owner) {
+          console.warn(`The business documents file of ${email} belongs to an earlier account or has no owner stamp; ${again}.`);
+        } else {
+          state = newState(owner, typeof data.url === 'string' ? data.url : null, typeof data.cursor === 'string' ? data.cursor : null, data.documents);
+        }
       } catch {
         console.warn(`The business documents of ${email} cannot be read (damaged, or saved with another key); ${again}.`);
       }
     }
-    state = state || newState();
+    state = state || newState(owner);
     financeCache.set(email, state);
     return state;
   }
   function saveFinance(email, state) {
     try {
       fs.mkdirSync(financeDir, { recursive: true, mode: 0o700 });
-      const plain = Buffer.from(JSON.stringify({ url: state.url, cursor: state.cursor, documents: state.documents }));
+      const plain = Buffer.from(JSON.stringify({ owner: state.owner, url: state.url, cursor: state.cursor, documents: state.documents }));
       writeAtomic(financeFile(email), store.encrypt(key, plain, financeContext(email)));
     } catch (err) {
       console.error(`Could not save the business documents of ${email}:`, err.message);
@@ -1145,8 +1156,9 @@ function createApp({
     throw new Error(`The CRM sent more documents than Envelo keeps (limit ${limit}).`);
   }
 
+  const newFinanceId = () => crypto.randomBytes(16).toString('hex');
   function financeFor(email) {
-    if (!db.finance[email]) db.finance[email] = { lastSyncAt: null, lastError: null, lastHealth: null, healthAt: null, healthError: null };
+    if (!db.finance[email]) db.finance[email] = { financeId: newFinanceId(), lastSyncAt: null, lastError: null, lastHealth: null, healthAt: null, healthError: null };
     return db.finance[email];
   }
   function crmStatus(email) {
@@ -1204,6 +1216,7 @@ function createApp({
     const f = db.finance[email];
     const conn = f && f.crm;
     if (!conn || !current()) return;
+    if (!f.financeId) f.financeId = newFinanceId(); // a connection saved before stamps
     let work = copyState(loadFinance(email));
     if (work.url !== conn.url) {
       // Another CRM: start from its beginning.
@@ -1339,6 +1352,9 @@ function createApp({
       if (db.users[email]) throw new HttpError(409, 'This email cannot be used. If it is yours, sign in instead.');
       db.users[email] = { email, salt, hash, kdf: { ...KDF }, createdAt: new Date().toISOString() };
       db.invites = db.invites.filter((i) => i.email !== email);
+      // A documents file an earlier account with this email left behind
+      // (it never shows here anyway: it carries the old owner stamp).
+      try { deleteFinance(email); } catch { /* best effort */ }
       const cookie = startSession(req, email);
       persist();
       return sendJson(res, 201, { user: userOut(db.users[email]) }, { 'Set-Cookie': cookie });

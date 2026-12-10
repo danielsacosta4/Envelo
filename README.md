@@ -255,6 +255,8 @@ Documents are a cache of the CRM: they are kept per user in their own
 encrypted file, `DATA_DIR/finance/<sha256 of the email>.json`, never in the
 budget or `db.json`, and are left out of backups. After a restore, or if the
 file is missing or cannot be read, they are pulled from the CRM again. The
+file carries an owner stamp kept with the connection, so a file left behind
+by a deleted account is never shown to a new account with the same email. The
 token is in `db.json`, sealed again with its own key context
 (`envelo:crm:<email>`), so it stays encrypted even in a decrypted copy of the
 data, and it never appears in answers or logs.

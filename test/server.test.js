@@ -1914,3 +1914,67 @@ test('purging documents that cannot be removed changes nothing and says so', asy
     await t.close();
   }
 });
+
+test('a documents file left by a deleted account is never shown to a new account with that email', async () => {
+  const t = await crmSetup();
+  const orig = console.warn;
+  try {
+    await t.connect();
+    await t.call('POST', '/api/crm/sync');
+    const { file } = financeFileOf(t.s.dataDir, OWNER);
+    const kept = fs.readFileSync(file);
+    assert.equal((await t.call('POST', '/api/account/delete', { password: 'longenough1' })).status, 200);
+    // Say the file could not be removed: it is back after the deletion...
+    fs.writeFileSync(file, kept);
+    console.warn = () => {};
+    const again = client(t.s.base);
+    await again('POST', '/api/register', { email: OWNER, password: 'longenough1' });
+    // ...and signing up with that email tries once more to remove it.
+    assert.ok(!fs.existsSync(file));
+    // Even if it still stays, it is not this account's.
+    fs.writeFileSync(file, kept);
+    assert.deepEqual((await again('GET', '/api/finance')).body.documents, []);
+    assert.equal((await again('GET', '/api/crm')).body.documentCount, 0);
+    await again('PUT', '/api/crm', { url: t.crm.url, token: CRM_TOKEN });
+    assert.deepEqual((await again('GET', '/api/finance')).body.documents, []);
+    const before = feedRequests(t.crm).length;
+    const sync = await again('POST', '/api/crm/sync');
+    assert.equal(feedRequests(t.crm)[before].since, null); // the old cursor is not used
+    assert.equal(sync.body.documentCount, 2);
+  } finally {
+    console.warn = orig;
+    await t.close();
+  }
+});
+
+test('a documents file without an owner stamp counts as missing', async () => {
+  const t = await crmSetup();
+  const orig = console.warn;
+  try {
+    await t.connect();
+    await t.call('POST', '/api/crm/sync');
+    const { file, data } = financeFileOf(t.s.dataDir, OWNER);
+    assert.ok(data.owner);
+    await t.s.close();
+    // As saved before files were stamped.
+    const store = require('../server/secure-store.js');
+    const key = Buffer.from(fs.readFileSync(path.join(t.s.dataDir, 'secret.key'), 'utf8').trim(), 'base64');
+    const old = { url: data.url, cursor: data.cursor, documents: data.documents };
+    fs.writeFileSync(file, store.encrypt(key, Buffer.from(JSON.stringify(old)), `envelo:finance:${OWNER}`));
+    const logged = [];
+    console.warn = (...args) => logged.push(args.join(' '));
+    t.s = await startOn(t.s.dataDir);
+    const again = client(t.s.base);
+    await again('POST', '/api/login', { email: OWNER, password: 'longenough1' });
+    assert.equal((await again('GET', '/api/crm')).body.documentCount, 0);
+    console.warn = orig;
+    assert.ok(logged.some((l) => /pulled from the CRM again/.test(l)));
+    const before = feedRequests(t.crm).length;
+    await again('POST', '/api/crm/sync');
+    assert.equal(feedRequests(t.crm)[before].since, null);
+    assert.equal(financeFileOf(t.s.dataDir, OWNER).data.owner, data.owner); // overwritten, stamped
+  } finally {
+    console.warn = orig;
+    await t.close();
+  }
+});
