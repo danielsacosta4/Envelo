@@ -346,15 +346,19 @@ data, and it never appears in answers or logs.
   host's Advanced tab).
 - **The address for `TRUST_PROXY`** is the one the proxy's connections come
   from, as Envelo sees them. That is not always the proxy's own IP.
-  - Nginx Proxy Manager in Docker, with Envelo on another machine or
-    container: Docker sends NPM's connections from the Docker host's address.
-    Put the Docker host's IP in `TRUST_PROXY`, not the NPM container's IP
-    (such as `172.17.0.2`).
-  - To check it, open Envelo through the proxy. Then, on the Envelo machine,
-    run `ss -tn state established '( sport = :80 )'` (use Envelo's port: 80
-    in the Proxmox install, 3000 by default). The Peer Address column shows
-    the proxy's address. Envelo does not log visitors' addresses:
-    `journalctl -u envelo` shows only start-up and errors.
+  - Nginx Proxy Manager in Docker, with Envelo on another machine, VM or
+    Proxmox container (LXC): Docker sends NPM's connections from the Docker
+    host's address. Put the Docker host's IP in `TRUST_PROXY`, not the NPM
+    container's IP (such as `172.17.0.2`).
+  - Envelo in a Docker container on NPM's own Docker network: the connections
+    come straight from the NPM container. Put the NPM container's IP in
+    `TRUST_PROXY`.
+  - To check it, sign in to Envelo through the proxy and keep the tab open:
+    `ss` lists only open connections, and the open tab keeps one open. Then,
+    on the Envelo machine, run `ss -tn state established '( sport = :80 )'`
+    (use Envelo's port: 80 in the Proxmox install, 3000 by default). The Peer
+    Address column shows the proxy's address. Envelo does not log visitors'
+    addresses: `journalctl -u envelo` shows only start-up and errors.
   - A wrong address means the proxy is not trusted. Envelo then ignores its
     `X-Forwarded-Proto`, takes every request for plain HTTP and stops marking
     the session cookie `Secure` (unless `SECURE_COOKIES=1`), with no HSTS.
