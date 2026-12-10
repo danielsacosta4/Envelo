@@ -5212,14 +5212,12 @@ check('company-iva-tile-fits', async (page, ctx) => {
   const docs = [doc('26/901', '2026-09-15', 1234567), doc('26/902', '2026-10-15', 283950), doc('26/903', '2026-11-15', 154321),
     doc('26/904', '2026-12-15', 99999), doc('27/1', '2027-01-10', 12345)];
   for (const locale of [null, 'en-GB', 'pt-PT']) {
-    // The page's own context (en-US), else one in that locale with the same sign-in, style and theme.
-    let other = null;
-    if (locale) {
-      other = await page.context().browser().newContext({ viewport: { width: ctx.width, height: 900 }, deviceScaleFactor: DSF, locale });
-      await other.addCookies(await page.context().cookies());
-      await other.addInitScript(([st, th]) => { try { localStorage.setItem('envelo.style', st); localStorage.setItem('envelo.theme', th); } catch { /* ignore */ } }, [ctx.style, ctx.theme]);
-    }
-    const p2 = await (other || page.context()).newPage();
+    // A context of its own (en-US, else that locale) with the same sign-in, style and theme: the
+    // fixed clock below stays in it, so later checks on the page's context see today's date.
+    const other = await page.context().browser().newContext({ viewport: { width: ctx.width, height: 900 }, deviceScaleFactor: DSF, ...(locale ? { locale } : {}) });
+    await other.addCookies(await page.context().cookies());
+    await other.addInitScript(([st, th]) => { try { localStorage.setItem('envelo.style', st); localStorage.setItem('envelo.theme', th); } catch { /* ignore */ } }, [ctx.style, ctx.theme]);
+    const p2 = await other.newPage();
     const errors = [];
     p2.on('pageerror', (e) => errors.push(e.message));
     try {
@@ -5295,7 +5293,7 @@ check('company-iva-tile-fits', async (page, ctx) => {
       if (errors.length) throw new Error(`page errors: ${errors.join(' | ')}`);
     } finally {
       await p2.close();
-      if (other) await other.close();
+      await other.close();
     }
   }
 });
@@ -5318,7 +5316,11 @@ check('company-iva-overdue-says-why', async (page, ctx) => {
     { period: 'quarter', docs: [doc('26/950', '2026-08-10', 100000)], paid: [['2027-01-05', 100000]], start: '2026-07-01' },
     { period: 'month', docs: [doc('26/951', '2026-09-05', 10000), doc('26/952', '2026-10-05', 10000)], paid: [['2026-12-20', 10000]], start: '2026-10-01' },
   ];
-  const p2 = await page.context().newPage();
+  // A context of its own: the fixed clock stays in it (later checks on the page's context see today's date).
+  const other = await page.context().browser().newContext({ viewport: { width: ctx.width, height: 900 }, deviceScaleFactor: DSF });
+  await other.addCookies(await page.context().cookies());
+  await other.addInitScript(([st, th]) => { try { localStorage.setItem('envelo.style', st); localStorage.setItem('envelo.theme', th); } catch { /* ignore */ } }, [ctx.style, ctx.theme]);
+  const p2 = await other.newPage();
   const errors = [];
   p2.on('pageerror', (e) => errors.push(e.message));
   try {
@@ -5359,6 +5361,7 @@ check('company-iva-overdue-says-why', async (page, ctx) => {
     if (errors.length) throw new Error(`page errors: ${errors.join(' | ')}`);
   } finally {
     await p2.close();
+    await other.close();
   }
 });
 
