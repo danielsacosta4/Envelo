@@ -3508,6 +3508,56 @@ check('invite-link-register', async (page, ctx) => {
   }
 });
 
+// The service worker never caches an invite link (/?invite=<token>: a one-time secret) and never
+// answers one from the cache, even an entry an older version left there. Offline, the link gets the
+// app shell, like any other page. A browser context of its own (a fresh worker and cache), signed out,
+// at localhost (the app registers its worker only there or over HTTPS); the tokens are made up.
+check('sw-invite-not-cached', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const base = new URL(page.url()).origin.replace('127.0.0.1', 'localhost');
+  const context = await page.context().browser().newContext();
+  const cachedUrls = (p) => p.evaluate(async () => {
+    const out = [];
+    for (const name of await caches.keys()) for (const r of await (await caches.open(name)).keys()) out.push(r.url);
+    return out;
+  });
+  try {
+    const p = await context.newPage();
+    await p.goto(`${base}/`);
+    await p.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 10000 })
+      .catch(() => { throw new Error('the service worker did not take control of the page'); });
+    // Online: the link goes to the network and nothing of it is kept.
+    const token = 'FictionalInviteToken0123456789abcdefABCD';
+    await p.goto(`${base}/?invite=${token}`);
+    await p.waitForSelector('#auth:not([hidden])', { timeout: 5000 });
+    await p.waitForTimeout(600); // a cache write would have landed by now
+    const urls = await cachedUrls(p);
+    if (!urls.some((u) => new URL(u).pathname === '/')) throw new Error(`fixture: the app shell is not cached (${urls.length} entries)`);
+    const leaked = urls.filter((u) => /invite|FictionalInviteToken/i.test(u));
+    if (leaked.length) throw new Error(`the cache holds the invite link: ${leaked.join(', ')}`);
+    // Offline: an invite link gets the app shell, as a plain page does.
+    await context.setOffline(true);
+    for (const u of ['/?view=budget', `/?invite=${token}`]) {
+      await p.goto(base + u);
+      if (!(await p.$('#auth'))) throw new Error(`offline, ${u.replace(token, '<token>')} did not get the app shell (title "${await p.title()}")`);
+    }
+    // An invite page an older version cached, ahead of the shell: offline, it is not what answers.
+    await p.evaluate(async () => {
+      const c = await caches.open((await caches.keys())[0]);
+      const shell = await c.match('/');
+      await c.delete('/');
+      await c.put('/?invite=FictionalStaleToken', new Response('<!doctype html><title>Stale invite page</title><p id="stale-invite">stale</p>', { headers: { 'Content-Type': 'text/html' } }));
+      await c.put('/', shell);
+    });
+    await p.goto(`${base}/?invite=FictionalStaleToken`);
+    if (await p.$('#stale-invite')) throw new Error('offline, the invite link was answered from the cache');
+    if (!(await p.$('#auth'))) throw new Error(`offline, the invite link did not get the app shell (title "${await p.title()}")`);
+  } finally {
+    await context.setOffline(false).catch(() => {});
+    await context.close();
+  }
+});
+
 // ---- 0.4.1: transactions ----
 // Serve the demo budget with extra transactions (saves are captured by mockCompany).
 async function withExtraTransactions(page, add) {

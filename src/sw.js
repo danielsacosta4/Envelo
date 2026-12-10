@@ -33,10 +33,14 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET' || url.origin !== self.location.origin) return;
   const isApi = url.pathname.startsWith('/api/');
   if (isApi && !CACHED_API.includes(url.pathname)) return;
+  // An invite link (/?invite=<token>) carries a one-time secret: it is never put
+  // in the cache (where the token would stay readable) and never answered from
+  // it. Offline it gets the app shell, like any other page.
+  const secret = url.searchParams.has('invite') || /invite/i.test(url.search);
   event.respondWith((async () => {
     try {
       const res = await fetch(req);
-      if (res.ok) {
+      if (res.ok && !secret) {
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put(isApi ? url.pathname : req, copy));
       }
@@ -44,7 +48,7 @@ self.addEventListener('fetch', (event) => {
       if (isApi && res.status === 401) caches.open(CACHE).then((c) => Promise.all(CACHED_API.map((p) => c.delete(p))));
       return res;
     } catch (err) {
-      const hit = await caches.match(isApi ? url.pathname : req, { ignoreSearch: !isApi });
+      const hit = secret ? null : await caches.match(isApi ? url.pathname : req, { ignoreSearch: !isApi });
       if (hit) return hit;
       if (req.mode === 'navigate') {
         const shell = await caches.match('/');
