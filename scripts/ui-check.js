@@ -8091,6 +8091,38 @@ check('lost-answer-when-connection-drops-no-conflict', async (page, ctx) => {
   }
 });
 
+// Second review: a toast's Undo acts only while its own change is the last step. Two Assigned
+// changes, Ctrl+Z takes back the second; the second's toast, clicked after, takes back nothing more.
+check('toast-undo-after-ctrl-z-undoes-nothing-more', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  await withFakeSaves(page, (route) => coJson(route, { revision: 1, savedAt: new Date().toISOString() }), async () => {
+    const inputs = page.locator('#envelope-rows input[data-env]:visible');
+    const ids = [await inputs.nth(0).getAttribute('data-env'), await inputs.nth(1).getAttribute('data-env')];
+    const field = (id) => page.locator(`#envelope-rows input[data-env="${id}"]`);
+    const values = () => page.evaluate((xs) => xs.map((x) => document.querySelector(`#envelope-rows input[data-env="${x}"]`).value), ids);
+    const start = await values();
+    await field(ids[0]).fill('1.11');
+    await field(ids[0]).press('Enter');
+    await page.waitForSelector('#toast.show button', { timeout: 4000 });
+    await page.evaluate(() => { window.__firstUndo = document.querySelector('#toast button'); });
+    await field(ids[1]).fill('2.22');
+    await field(ids[1]).press('Enter');
+    await page.waitForFunction(() => { const b = document.querySelector('#toast.show button'); return b && b !== window.__firstUndo; }, null, { timeout: 4000 })
+      .catch(() => { throw new Error('fixture: the second change showed no toast of its own'); });
+    const changed = await values();
+    if (changed[0] === start[0] || changed[1] === start[1]) throw new Error(`fixture: the changes did not take (${start} → ${changed})`);
+    await page.evaluate(() => { window.__oldUndo = document.querySelector('#toast button'); document.activeElement && document.activeElement.blur(); });
+    await page.keyboard.press('Control+z');
+    await page.waitForFunction(() => /Undone/.test(document.getElementById('toast').textContent), null, { timeout: 3000 });
+    const undone = await values();
+    if (undone[0] !== changed[0] || undone[1] !== start[1]) throw new Error(`fixture: Ctrl+Z left ${undone}, not ${[changed[0], start[1]]}`);
+    await page.evaluate(() => window.__oldUndo.click());
+    await page.waitForTimeout(300);
+    const after = await values();
+    if (after[0] !== changed[0]) throw new Error(`the old toast's Undo, clicked after Ctrl+Z, took back the first change too (${changed[0]} → ${after[0]})`);
+  });
+});
+
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
   const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });
