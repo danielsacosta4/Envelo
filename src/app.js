@@ -1902,8 +1902,8 @@
     const until = inviteUntil(inv.expiresAt);
     $('#link-body').innerHTML = `<h2>Invite link</h2>
       <p>Send this link to <strong>${esc(email)}</strong>. ${sharing ? 'Opening it lets them create their account (or sign in) with that email and see the envelopes you shared.' : 'Opening it lets them create an account on this Envelo with that email.'}
-        Envelo sends no emails: copy the link into a message to them.</p>
-      ${inv.replaced ? `<p class="link-replaced"><strong>The earlier link you made for ${esc(email)} no longer works.</strong> If you already sent it, send this one instead.</p>` : ''}
+        Envelo sends no emails: copy the link into a message to them.${inv.replaced ? `
+        <strong class="link-replaced">The earlier link you made for ${esc(email)} no longer works:</strong> if you already sent it, send this one instead.` : ''}</p>
       <div class="row grow-row"><label>Link <input type="text" id="link-url" readonly value="${esc(url)}"></label>
         <button type="button" class="btn primary" id="link-copy">Copy</button></div>
       <p class="hint">It works once, only for ${esc(email)}${until ? `, until ${esc(until)}` : ''}. It is only shown now: if it gets lost, make a new link.</p>
