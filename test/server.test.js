@@ -2297,9 +2297,14 @@ test('an invite is a one-time link for one email: forged, expired, reused or som
     const other = await reg('other@example.com', token);
     assert.equal(other.status, 403);
     assert.match(other.body.error, /different email/);
-    // Only the hash is kept on the server.
-    const raw = fs.readFileSync(path.join(s.dataDir, 'db.json'));
-    assert.ok(!raw.includes(Buffer.from(token)));
+    // Only the hash is kept on the server: not the token, even in the data once decrypted.
+    const store = require('../server/secure-store.js');
+    const key = Buffer.from(fs.readFileSync(path.join(s.dataDir, 'secret.key'), 'utf8').trim(), 'base64');
+    const plainDb = store.decrypt(key, fs.readFileSync(path.join(s.dataDir, 'db.json')), { context: 'envelo:db' }).toString('utf8');
+    assert.ok(!plainDb.includes(token), 'the raw invite token is in the decrypted data');
+    const hash = require('node:crypto').createHash('sha256').update(token).digest('hex');
+    assert.ok(plainDb.includes(hash), 'the invite token\'s sha256 is not in the decrypted data');
+    assert.ok(JSON.parse(plainDb).invites.some((i) => i.hash === hash && i.email === 'friend@example.com'));
     // The invited person, with the link.
     assert.equal((await reg('Friend@Example.com', token)).status, 201);
     // Used once: it is gone.
