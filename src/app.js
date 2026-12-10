@@ -915,7 +915,8 @@
     const allAssigned = view.readyToAssign === 0 && assignedThisMonth && budget.envelopes.length > 0;
     const hasTargets = budget.envelopes.some((e) => e.target && !B.isHidden(budget, e));
     // Overspending this month only comes off Ready to Assign next month; say so.
-    const over = envs.filter((e) => e.available < 0 && !e.inbox).reduce((t, e) => t - e.available, 0);
+    // Envelopes that carry their overspending keep it: it does not come off.
+    const over = B.overspentComingOff(budget, month);
     const overLine = over > 0 && month === thisMonth()
       ? `<div class="over-line">${esc(money(over))} overspent: it comes off next month. <button type="button" class="link" data-action="cover-all">Cover it now</button></div>`
       : '';
@@ -5099,7 +5100,7 @@
         let envelopeId = onBudget && t.envelopeId && !t.envelopeId.startsWith('__') ? t.envelopeId : null;
         if (onBudget && !envelopeId && !other && t.amount < 0) envelopeId = toCategorise();
         const tx = {
-          id: newId(), date: t.date, payee: t.payee, note: t.note, amount: t.amount,
+          id: newId(), date: t.date, payee: String(t.payee || '').slice(0, 500), note: String(t.note || '').slice(0, 2000), amount: t.amount,
           envelopeId, accountId: acct.id, ...(t.docId && !other && t.envelopeId !== '__transfer' ? { docId: t.docId } : {}), importKey: `bank:${C.dupKey({ ...t, payee: t.bankPayee || t.payee })}`,
         };
         budget.transactions.push(tx);
@@ -5285,7 +5286,7 @@
       </section>
       <section class="card recap-yellow"><h2>Came in</h2><div class="recap-big">${esc(money(r.income))}</div></section>
       <section class="card"><h2>Went out</h2><div class="recap-big">${esc(money(r.spending))}</div>
-        ${vsBefore === null ? '' : `<p class="hint">${vsBefore <= 0 ? `${esc(money(-vsBefore))} less` : `${esc(money(vsBefore))} more`} than ${esc(fmtMonthLong(prevM))}</p>`}</section>
+        ${vsBefore === null ? '' : `<p class="hint">${vsBefore === 0 ? 'The same as' : `${vsBefore < 0 ? `${esc(money(-vsBefore))} less` : `${esc(money(vsBefore))} more`} than`} ${esc(fmtMonthLong(prevM))}</p>`}</section>
       <section class="card recap-lilac"><h2>Net worth</h2><div class="recap-big">${esc(money(r.netWorth))}</div>
         <p>${r.netWorthChange >= 0 ? '▲' : '▼'} ${esc(money(Math.abs(r.netWorthChange)))} this month</p></section>
       <section class="card wide recap-over"><h2>Overspent</h2>
