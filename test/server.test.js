@@ -2801,7 +2801,7 @@ test('a burst of sign-ins from many addresses does not hold up the app\'s own fi
     let checked = 0;
     const burst = Array.from({ length: 40 }, (_, i) => loginFrom(s.base, `203.0.113.${100 + i}`, { email: `nobody${i}@example.com`, password: 'wrong-password' })
       .then((r) => { if (r.status === 401) checked += 1; return r.status; }));
-    await sleep(100);
+    await waitFor(() => checked >= 1, 10000); // the queue is working; then the file asks for its turn
     const file = await fetch(`${s.base}/src/app.js`);
     await file.arrayBuffer();
     const checkedFirst = checked;
@@ -3031,13 +3031,13 @@ test('one address holding idle connections cannot keep another address out', lin
     held = await holdConnections(s.base, '127.0.0.2', 260);
     // Another address is answered at once...
     assert.equal(await getFrom(s.base, '127.0.0.1', '/api/health'), 200);
-    await sleep(200);
-    // ...because one address may hold only 200 connections.
+    // ...because one address may hold only 200 connections (the surplus closes; wait for it, not a fixed time).
+    await waitFor(() => stillOpen(held) <= 200);
     assert.equal(stillOpen(held), 200);
     assert.equal(await getFrom(s.base, '127.0.0.2', '/api/health'), 'refused');
     // A connection it closes gives its place back.
     dropAll(held.filter((x) => !x.gone).slice(0, 10));
-    await sleep(200);
+    await waitFor(() => stillOpen(held) <= 190);
     assert.equal(await getFrom(s.base, '127.0.0.2', '/api/health'), 200);
   } finally {
     dropAll(held);
@@ -3064,7 +3064,7 @@ test('a trusted proxy is not held to the per-address limit; with TRUST_PROXY=1 o
     local = await holdConnections(any.base, '127.0.0.1', 260);
     other = await holdConnections(any.base, '127.0.0.2', 260);
     assert.equal(await getFrom(any.base, '127.0.0.1', '/api/health'), 200);
-    await sleep(200);
+    await waitFor(() => stillOpen(other) <= 200);
     assert.equal(stillOpen(local), 260);
     assert.equal(stillOpen(other), 200);
   } finally {

@@ -1866,11 +1866,14 @@ test('the month walk starts where 0.4.0 starts it: an odd first month ("2025-13"
   }
 });
 
-test('monthView on 15,000 transactions equals 0.4.0 and takes well under 80 ms (I13)', () => {
+test('monthView on 15,000 transactions equals 0.4.0 and is at least twice as fast as 0.4.0 (I13)', () => {
   const b = disciplinedBudget({ years: 5, envelopes: 60, transactions: 15000, seed: 11 });
   same('monthView 15k', (X) => X.monthView(b, '2026-11'));
   const { ms } = fastest(() => B.monthView(b, '2026-11'));
-  assert.ok(ms < 80, `monthView took ${ms.toFixed(1)} ms`);
+  // Against 0.4.0 on the same machine in the same moment (an absolute bound passed for 0.4.0 too:
+  // about 76 ms then, 13 ms now), so a busy machine slows both and the test still tells them apart.
+  const old = fastest(() => Old.monthView(b, '2026-11')).ms;
+  assert.ok(ms < old / 2, `monthView took ${ms.toFixed(1)} ms; 0.4.0 took ${old.toFixed(1)} ms`);
 });
 
 // ---- 0.4.1 carry overspending from a month (I5: MONEY-9, MONEY-13) ----
