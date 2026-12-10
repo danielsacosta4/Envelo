@@ -574,7 +574,7 @@
     <button type="button" data-action="more"><b>More</b></button>
   </nav>
 
-  <dialog id="more-dialog" class="sheet">
+  <dialog id="more-dialog" class="sheet" aria-label="More pages">
     <div class="sheet-grid">
       <button type="button" class="btn" data-view="reports">Reports</button>
       <button type="button" class="btn nav-company" data-view="company" hidden>Company</button>
@@ -587,7 +587,7 @@
     </div>
   </dialog>
 
-  <dialog id="tx-dialog" class="drawer">
+  <dialog id="tx-dialog" class="drawer" aria-labelledby="tx-heading">
     <form id="tx-form" class="stack" autocomplete="off">
       <div class="drawer-head">
         <h2 id="tx-heading">Add transaction</h2>
@@ -638,9 +638,9 @@
     </form>
   </dialog>
 
-  <dialog id="env-dialog" class="modal">
+  <dialog id="env-dialog" class="modal" aria-labelledby="env-title">
     <form id="env-form" class="stack" autocomplete="off">
-      <h2>New envelope</h2>
+      <h2 id="env-title">New envelope</h2>
       <div class="name-row">
         <div class="sticker-field">
           <span class="field-label">Sticker</span>
@@ -667,7 +667,7 @@
     </form>
   </dialog>
 
-  <dialog id="move-dialog" class="modal">
+  <dialog id="move-dialog" class="modal" aria-labelledby="move-title">
     <form id="move-form" class="stack" autocomplete="off">
       <h2 id="move-title">Move money</h2>
       <p class="hint" id="move-info"></p>
@@ -682,13 +682,13 @@
     </form>
   </dialog>
 
-  <dialog id="color-dialog" class="modal small">
+  <dialog id="color-dialog" class="modal small" aria-labelledby="color-title">
     <h2 id="color-title">Group colour</h2>
     <div id="color-swatches" class="swatches"></div>
     <div class="row"><button type="button" class="btn" data-action="close-dialog">Close</button></div>
   </dialog>
 
-  <dialog id="target-dialog" class="modal">
+  <dialog id="target-dialog" class="modal" aria-labelledby="target-title">
     <form id="target-form" class="stack" autocomplete="off">
       <h2 id="target-title">Envelope</h2>
       <p id="target-error" class="auth-message" role="alert" hidden></p>
@@ -768,7 +768,7 @@
     </form>
   </dialog>
 
-  <dialog id="reconcile-dialog" class="modal">
+  <dialog id="reconcile-dialog" class="modal" aria-labelledby="reconcile-title">
     <form id="reconcile-form" class="stack" autocomplete="off">
       <h2 id="reconcile-title">Reconcile</h2>
       <p class="hint" id="reconcile-info"></p>
@@ -782,7 +782,7 @@
     </form>
   </dialog>
 
-  <dialog id="conflict-dialog" class="modal">
+  <dialog id="conflict-dialog" class="modal" aria-labelledby="conflict-title">
     <form method="dialog" class="stack">
       <h2 id="conflict-title">Changed on another device</h2>
       <p id="conflict-text">Your budget was saved from another device while this one had changes that were not sent yet. Which version do you want to keep?</p>
@@ -807,7 +807,7 @@
     </form>
   </dialog>
 
-  <dialog id="share-dialog" class="modal">
+  <dialog id="share-dialog" class="modal" aria-labelledby="share-title">
     <form id="share-form" class="stack" autocomplete="off">
       <h2 id="share-title">Share envelopes</h2>
       <p id="share-error" class="auth-message" role="alert" hidden></p>
@@ -827,7 +827,7 @@
     </form>
   </dialog>
 
-  <dialog id="goal-dialog" class="modal">
+  <dialog id="goal-dialog" class="modal" aria-labelledby="goal-title">
     <form id="goal-form" class="stack" autocomplete="off">
       <h2 id="goal-title">New goal</h2>
       <p id="goal-error" class="auth-message" role="alert" hidden></p>
@@ -850,7 +850,7 @@
     </form>
   </dialog>
 
-  <dialog id="loan-dialog" class="modal">
+  <dialog id="loan-dialog" class="modal" aria-labelledby="loan-title">
     <form id="loan-form" class="stack" autocomplete="off">
       <h2 id="loan-title">Loan details</h2>
       <p id="loan-error" class="auth-message" role="alert" hidden></p>
@@ -874,7 +874,7 @@
   </dialog>
 
   <dialog id="check-dialog" class="modal wide"><div id="check-body"></div></dialog>
-  <dialog id="rule-dialog" class="modal">
+  <dialog id="rule-dialog" class="modal" aria-labelledby="rule-title">
     <form id="rule-form" class="stack" autocomplete="off">
       <h2 id="rule-title">Payee rule</h2>
       <div class="row grow-row">
@@ -896,7 +896,7 @@
     </form>
   </dialog>
 
-  <dialog id="bulk-dialog" class="modal">
+  <dialog id="bulk-dialog" class="modal" aria-labelledby="bulk-title">
     <form id="bulk-form" class="stack" autocomplete="off">
       <h2 id="bulk-title">Delete transactions</h2>
       <label>Which ones
@@ -952,7 +952,7 @@
     <div class="row"><button type="button" class="btn" data-action="close-dialog">Close</button></div>
   </dialog>
 
-  <dialog id="receipt-dialog" class="modal receipt-view">
+  <dialog id="receipt-dialog" class="modal receipt-view" aria-label="Receipt">
     <img id="receipt-img" alt="Receipt">
     <div class="row">
       <button type="button" class="btn" data-action="close-dialog">Close</button>

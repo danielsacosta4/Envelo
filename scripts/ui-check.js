@@ -7441,6 +7441,148 @@ check('loan-rate-decimal-point', async (page, ctx) => {
   if (!/^4\.2% a year/.test(text)) throw new Error(`loan rate reads "${text}", expected "4.2% a year ..."`);
 });
 
+// ---- 0.4.2 A11Y ----
+
+const A11Y_TWO = (ctx) => (ctx.style === 'studio' && ctx.theme === 'light' && ctx.width === 1440) || (ctx.style === 'classic' && ctx.theme === 'dark' && ctx.width === 390);
+const A11Y_VIEW_NAMES = { budget: 'Budget', accounts: 'Accounts', reports: 'Reports', goals: 'Goals', loans: 'Loans', payees: 'Payees', search: 'Transactions', settings: 'Settings' };
+const a11yClickView = (page, v) => page.evaluate((view) => {
+  const els = [...document.querySelectorAll(`[data-view="${view}"]`)];
+  (els.find((e) => e.offsetParent !== null) || els[0]).click();
+}, v).then(() => page.waitForFunction((view) => !document.getElementById(`view-${view}`).hidden, v, { timeout: 3000 }));
+
+// A11Y-6: every dialog has an accessible name: its heading (dialogs whose content is built when
+// they open take the heading put in then), or a label for the two without one.
+check('a11y-dialogs-named', async (page, ctx) => {
+  if (ctx.view !== 'budget' || !A11Y_TWO(ctx)) return;
+  const names = () => page.evaluate(() => [...document.querySelectorAll('dialog')].map((d) => {
+    const by = (d.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map((i) => document.getElementById(i));
+    const name = d.getAttribute('aria-label') || by.map((e) => (e ? e.textContent : '')).join(' ');
+    return { id: d.id, name: name.replace(/\s+/g, ' ').trim() };
+  }));
+  // The built-on-open bodies get a heading the way the app builds them.
+  await page.evaluate(() => {
+    for (const id of ['check-body', 'csv-body', 'twofa-body', 'pass-body', 'link-body', 'welcome-body']) {
+      const b = document.getElementById(id);
+      if (b && !b.innerHTML.trim()) { b.innerHTML = `<span class="dots"></span><h2>Heading of ${id}</h2><p>text</p>`; b.dataset.a11yFilled = '1'; }
+    }
+  });
+  await page.waitForTimeout(50);
+  try {
+    const bad = (await names()).filter((n) => !n.name).map((n) => `#${n.id}`);
+    if (bad.length) throw new Error(`dialogs without a name: ${bad.join(', ')}`);
+    // A body rebuilt for its next step names the dialog by its new heading.
+    await page.evaluate(() => { document.getElementById('csv-body').innerHTML = '<h2>Second step</h2>'; });
+    await page.waitForTimeout(50);
+    const csv = (await names()).find((n) => n.id === 'csv-dialog');
+    if (csv.name !== 'Second step') throw new Error(`#csv-dialog after a rebuild is named "${csv.name}"`);
+  } finally {
+    await page.evaluate(() => document.querySelectorAll('[data-a11y-filled], #csv-body').forEach((b) => { b.innerHTML = ''; delete b.dataset.a11yFilled; }));
+  }
+  // The real setup guide, read from the accessibility tree.
+  await a11yClickView(page, 'settings');
+  await page.click('#view-settings [data-action="open-welcome"]');
+  await page.waitForSelector('#welcome-dialog[open]', { timeout: 3000 });
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { root } = await cdp.send('DOM.getDocument', { depth: 0 });
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#welcome-dialog' });
+    const { nodes } = await cdp.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+    const name = nodes[0].name ? nodes[0].name.value : '';
+    if (!/Welcome/.test(name)) throw new Error(`the setup guide dialog is named "${name}" in the accessibility tree`);
+  } finally {
+    await cdp.detach();
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    await a11yClickView(page, 'budget');
+  }
+});
+
+async function main() {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
+  const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  fs.mkdirSync(SHOTS, { recursive: true });
+
+  const reg = await fetch(`${base}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'demo@example.com', password: 'demo-password-1' }),
+  });
+  if (reg.status !== 201) throw new Error(`register failed: ${reg.status}`);
+  const cookie = reg.headers.get('set-cookie').split(';')[0];
+  const [cname, cvalue] = [cookie.slice(0, cookie.indexOf('=')), cookie.slice(cookie.indexOf('=') + 1)];
+  const put = await fetch(`${base}/api/budget`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify(demoBudget({ month: new Date().toISOString().slice(0, 7) })), // the app opens on the current month
+  });
+  if (put.status !== 200) throw new Error(`PUT budget failed: ${put.status} ${await put.text()}`);
+
+  const browser = await chromium.launch(chromiumPath ? { executablePath: chromiumPath } : {});
+  let failures = 0;
+  let passes = 0;
+  const report = (ok, label, err) => {
+    if (ok) { passes++; console.log(`ok   ${label}`); } else { failures++; console.log(`FAIL ${label}: ${err && err.message || err}`); }
+  };
+
+  try {
+    for (const style of STYLES) {
+      for (const theme of THEMES) {
+        for (const width of WIDTHS) {
+          const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: DSF });
+          await context.addCookies([{ name: cname, value: cvalue, url: base }]);
+          await context.addInitScript(([s, t]) => {
+            try { localStorage.setItem('envelo.style', s); localStorage.setItem('envelo.theme', t); } catch { /* ignore */ }
+          }, [style, theme]);
+          const page = await context.newPage();
+          const errors = [];
+          page.on('pageerror', (e) => errors.push(e.message));
+          await page.goto(base + '/');
+          await page.waitForSelector('[data-view="budget"]', { state: 'attached' });
+          await page.waitForTimeout(500);
+
+          for (const view of VIEWS) {
+            const ctx = { style, theme, width, view };
+            const tag = `${style}/${theme}/${width}/${view}`;
+            await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+            const clicked = await page.evaluate((v) => {
+              const els = [...document.querySelectorAll(`[data-view="${v}"]`)];
+              const el = els.find((e) => e.offsetParent !== null) || els[0];
+              if (el) el.click();
+              return !!el;
+            }, view);
+            if (!clicked) throw new Error(`no [data-view="${view}"] element to open ${tag}`);
+            const shown = await page.waitForFunction(
+              (v) => { const el = document.getElementById(`view-${v}`); return !!el && !el.hidden; }, view, { timeout: 3000 },
+            ).then(() => true, () => false);
+            if (!shown) throw new Error(`view "${view}" did not become visible (${tag})`);
+            await page.waitForTimeout(250);
+            await page.screenshot({ path: path.join(SHOTS, `${style}-${theme}-${width}-${view}.png`) });
+            for (const c of checks.filter((k) => !process.env.ONLY || process.env.ONLY.split(",").includes(k.name))) {
+              try { await c.fn(page, ctx); report(true, `${c.name} ${tag}`); } catch (err) { report(false, `${c.name} ${tag}`, err); }
+            }
+          }
+          report(errors.length === 0, `no-page-errors ${style}/${theme}/${width}`, new Error(errors.join(' | ')));
+          await context.close();
+        }
+      }
+    }
+  } finally {
+    await browser.close();
+    await new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+  console.log(`\n${passes} ok, ${failures} failed`);
+  process.exit(failures ? 1 : 0);
+}
+
+// 0.4.2 LOANS (VIS-19): the loan's rate is written with a decimal point like every other number ("4.2%", not "4,2%").
+check('loan-rate-decimal-point', async (page, ctx) => {
+  if (ctx.view !== 'loans' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  const text = await page.$eval('#loan-list .loan-head .hint', (el) => el.textContent.trim());
+  if (!/^4\.2% a year/.test(text)) throw new Error(`loan rate reads "${text}", expected "4.2% a year ..."`);
+});
+
 // 0.4.2: a new invite link for an email says that the earlier one (still live) stopped working,
 // and the first link says nothing of the kind. A waiting share whose email got an account without
 // the link tells the owner so (served by a mocked /api/shares), without overflowing at 390 px.

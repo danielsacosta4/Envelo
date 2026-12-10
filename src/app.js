@@ -2820,6 +2820,19 @@
     document.querySelectorAll('dialog[open]').forEach((d) => d.close());
   }
 
+  // A11Y-6: every dialog is named by its heading. Those whose content is built when they open
+  // (or rebuilt for each step) point at whatever heading they hold now.
+  function nameByHeading(d) {
+    const h = d.querySelector('h2, h1, h3');
+    if (!h) return;
+    if (!h.id) h.id = `${d.id}-h`;
+    if (d.getAttribute('aria-labelledby') !== h.id) d.setAttribute('aria-labelledby', h.id);
+  }
+  for (const d of document.querySelectorAll('dialog:not([aria-labelledby]):not([aria-label])')) {
+    nameByHeading(d);
+    new MutationObserver(() => nameByHeading(d)).observe(d, { childList: true, subtree: true });
+  }
+
   function goTo(view) {
     currentView = view;
     closeDialogs();
