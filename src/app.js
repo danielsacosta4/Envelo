@@ -1257,8 +1257,8 @@
     const more = $('#register-rows tr.register-more');
     more.insertAdjacentHTML('beforebegin', registerShown.rows.slice(from, registerShown.limit).map((r) => registerRow(r, registerShown.names)).join(''));
     more.insertAdjacentHTML('afterend', registerMoreRow());
-    const first = more.previousElementSibling && $('#register-rows').children[from];
     more.remove();
+    const first = $('#register-rows').children[from];
     const target = first && first.querySelector('[data-action="edit-tx"]');
     if (target) target.focus();
   });
