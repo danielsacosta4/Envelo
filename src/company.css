@@ -195,6 +195,10 @@
   #view-company .co-profit-table thead th { padding: 0 0 8px 4px; }
   #view-company .co-profit-table tbody th:first-child { grid-column: 1 / -1; width: auto; padding: 8px 0 0; }
 }
+/* The narrowest phones (320 px): a little smaller, so seven-figure amounts still fit. */
+@media (max-width: 359px) {
+  #view-company .co-profit-table td { font-size: 11.5px; padding-left: 0; }
+}
 
 /* ---- Studio: white panels, 1px rules, no offset shadows ---- */
 :root[data-style="studio"] #view-company .card,

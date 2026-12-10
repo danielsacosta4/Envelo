@@ -7271,9 +7271,10 @@
       fmt: eur, fmtAxis: compactEur, label: `Revenue and costs per ${by}`,
     });
     const tone = (v) => (v < 0 ? 'neg' : v > 0 ? 'pos' : 'zero');
-    $('#co-profit-table').innerHTML = `<table class="co-table co-profit-table">
-      <thead><tr><th scope="col">${by === 'quarter' ? 'Quarter' : 'Month'}</th><th scope="col" class="num">Revenue</th><th scope="col" class="num">Costs</th><th scope="col" class="num">Profit</th></tr></thead>
-      <tbody>${[...rows].reverse().map((r) => `<tr><th scope="row">${esc(r.label)}</th><td class="num">${esc(eur(r.revenue))}</td><td class="num">${esc(eur(r.costs))}</td><td class="num co-pl ${tone(r.profit)}">${esc(eur(r.profit))}</td></tr>`).join('')}</tbody>
+    // The roles keep it a table for screen readers when narrow phones lay it out as a grid.
+    $('#co-profit-table').innerHTML = `<table class="co-table co-profit-table" role="table">
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">${by === 'quarter' ? 'Quarter' : 'Month'}</th><th scope="col" role="columnheader" class="num">Revenue</th><th scope="col" role="columnheader" class="num">Costs</th><th scope="col" role="columnheader" class="num">Profit</th></tr></thead>
+      <tbody role="rowgroup">${[...rows].reverse().map((r) => `<tr role="row"><th scope="row" role="rowheader">${esc(r.label)}</th><td role="cell" class="num">${esc(eur(r.revenue))}</td><td role="cell" class="num">${esc(eur(r.costs))}</td><td role="cell" class="num co-pl ${tone(r.profit)}">${esc(eur(r.profit))}</td></tr>`).join('')}</tbody>
     </table>`;
     const sh = six.shopify && six.shopify.total ? six.shopify.total : null;
     const has = sh && (sh.sales || sh.fees || sh.refunds);

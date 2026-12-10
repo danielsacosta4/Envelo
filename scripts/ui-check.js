@@ -8930,7 +8930,7 @@ check('company-busy-button-keeps-pointer', async (page, ctx) => {
   });
 });
 
-// CO-10: six- and seven-figure amounts in the Profit table fit their cells on 360 and 375 px phones.
+// CO-10: six- and seven-figure amounts in the Profit table fit their cells on 320, 360 and 375 px phones.
 check('company-profit-narrow', async (page, ctx) => {
   if (ctx.view !== 'settings' || ctx.theme !== 'light' || ctx.width !== 390) return;
   const Bm = require('../src/budget.js');
@@ -8948,26 +8948,30 @@ check('company-profit-narrow', async (page, ctx) => {
     try {
       for (const by of ['month', 'quarter']) {
         await page.click(`#co-profit [data-action="co-profit-by"][data-by="${by}"]`);
-        for (const w of [360, 375]) {
+        for (const w of [320, 360, 375]) {
           await page.setViewportSize({ width: w, height: 900 });
-          await page.waitForTimeout(250);
+          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
           const r = await page.evaluate(() => {
             const table = document.querySelector('#co-profit-table table');
             const card = document.getElementById('co-profit');
             const cut = [...table.querySelectorAll('th, td')].filter((c) => c.getClientRects().length && c.scrollWidth > c.clientWidth)
               .map((c) => `"${c.textContent.trim()}" ${c.scrollWidth}>${c.clientWidth}`);
             const text = table.textContent;
-            return { cut, wide: table.getBoundingClientRect().right > card.getBoundingClientRect().right - 1, text, page: document.documentElement.scrollWidth > window.innerWidth };
+            // Laid out as a grid, the table keeps its meaning for screen readers through roles (M3).
+            const role = (sel, want) => [...table.querySelectorAll(sel)].filter((el) => el.getAttribute('role') !== want).map((el) => `${el.tagName} ${el.textContent.trim()}`);
+            const roles = [table.getAttribute('role') === 'table' ? [] : ['table'], role('tr', 'row'), role('thead th', 'columnheader'), role('tbody th', 'rowheader'), role('td', 'cell')].flat();
+            return { cut, wide: table.getBoundingClientRect().right > card.getBoundingClientRect().right - 1, text, page: document.documentElement.scrollWidth > window.innerWidth, roles };
           });
           if (!/\d,\d{3},\d{3}\.\d{2}/.test(r.text)) throw new Error(`fixture: the table has no seven-figure amount: ${r.text}`);
+          if (r.roles.length) throw new Error(`${ctx.style} ${w}px by ${by}: no table role on ${r.roles.slice(0, 4).join(', ')}`);
           if (r.cut.length) throw new Error(`${ctx.style} ${w}px by ${by}: cut off ${r.cut.join(', ')}`);
           if (r.wide || r.page) throw new Error(`${ctx.style} ${w}px by ${by}: the table is wider than its card`);
         }
         await page.setViewportSize({ width: ctx.width, height: 900 });
       }
-      await page.setViewportSize({ width: 360, height: 900 });
-      await page.waitForTimeout(200);
-      await page.locator('#co-profit').screenshot({ path: path.join(SHOTS, `company-profit-360-${ctx.style}.png`) });
+      await page.setViewportSize({ width: 320, height: 900 });
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      await page.locator('#co-profit').screenshot({ path: path.join(SHOTS, `company-profit-320-${ctx.style}.png`) });
     } finally {
       await page.setViewportSize({ width: ctx.width, height: 900 });
     }
