@@ -6843,8 +6843,8 @@ check('loading-state', async (page, ctx) => {
     if (!/Loading/.test(text)) throw new Error(`the page is blank while loading (text: "${text.slice(0, 60)}")`);
     release();
     await p.waitForSelector('#app:not([hidden])', { timeout: 5000 });
-    const after = await p.evaluate(() => { const b = document.getElementById('boot'); return !!b && b.getClientRects().length > 0; });
-    if (after) throw new Error('the loading block stays after the app shows');
+    const after = await p.evaluate(() => !!document.getElementById('boot'));
+    if (after) throw new Error('the loading block stays in the page after the app shows (browsers without :has() would be covered by it)');
   } finally { release(); await c.close(); }
 });
 

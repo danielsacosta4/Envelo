@@ -2238,6 +2238,7 @@
 
   let authMode = 'login';
   function showAuth(message = '') {
+    document.getElementById('boot')?.remove(); // the loading screen is done (CSS hides it too, but not in browsers without :has)
     // A session ends (signed out, expired, account deleted): what is still on its way for it
     // is ignored, and the service worker's copies of its data go, whatever the way out.
     if (account) {
@@ -2283,6 +2284,7 @@
   }
 
   function showApp() {
+    document.getElementById('boot')?.remove();
     $('#auth').hidden = true;
     $('#app').hidden = false;
     // A link to a page (#reports), opened directly or before signing in, opens that page.
