@@ -1156,16 +1156,22 @@ function createApp({
     }
   }
 
-  async function setPassword(user, password) {
+  // A new password, checked and hashed but not stored yet: { salt, hash }.
+  async function hashNewPassword(password) {
     validPassword(password);
-    // Worked out first and stored together: a sign-in checked during the
-    // await must never see a new salt with the old hash.
     const salt = crypto.randomBytes(16).toString('hex');
-    const hash = await hashPassword(password, salt);
+    return { salt, hash: await hashPassword(password, salt) };
+  }
+  // Worked out first and stored together: a sign-in checked during the
+  // await must never see a new salt with the old hash.
+  function applyPassword(user, { salt, hash }) {
     user.salt = salt;
     user.hash = hash;
     user.kdf = { ...KDF };
     delete user.mustChangePassword;
+  }
+  async function setPassword(user, password) {
+    applyPassword(user, await hashNewPassword(password));
   }
 
   function newRecoveryCodes(user) {
@@ -1700,15 +1706,17 @@ function createApp({
           return sendJson(res, 403, { error: 'Choose a new password.', needNewPassword: true, needCode: !!user.totp && !body.code });
         }
         // Two-step sign-in: the password was right, now the code is needed.
-        if (user.totp) {
-          if (!body.code) return sendJson(res, 401, { error: 'Enter the code from your authenticator app.', needCode: true });
-          if (!checkSecondFactor(user, body.code)) {
-            attempt.fail();
-            persist();
-            return sendJson(res, 401, { error: 'That code is not right. Try the newest one.', needCode: true });
-          }
+        if (user.totp && !body.code) return sendJson(res, 401, { error: 'Enter the code from your authenticator app.', needCode: true });
+        // The new password is checked and hashed before the code is used up:
+        // a refusal there (too short, or "busy" with the hashing queue full)
+        // leaves the code (a recovery code is used once) for the next try.
+        const fresh = user.mustChangePassword ? await hashNewPassword(body.newPassword) : null;
+        if (user.totp && !checkSecondFactor(user, body.code)) {
+          attempt.fail();
+          persist();
+          return sendJson(res, 401, { error: 'That code is not right. Try the newest one.', needCode: true });
         }
-        if (user.mustChangePassword) await setPassword(user, body.newPassword);
+        if (fresh) applyPassword(user, fresh);
         else if (!user.kdf) {
           // Upgrade an older, cheaper hash now that the password is known,
           // unless the password changed meanwhile (the salt says so). While

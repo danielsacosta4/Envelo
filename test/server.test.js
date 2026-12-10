@@ -3050,3 +3050,99 @@ test('sign-ins past the hashing queue are refused at once as busy, not counted, 
     await s.close();
   }
 });
+
+// An account with two-step sign-in that the admin has reset: { email, temp, codes }.
+async function resetWithTwoStep(s, email) {
+  const a = client(s.base);
+  await a('POST', '/api/register', { email, password: 'longenough1' });
+  const setup = await a('POST', '/api/2fa/setup', { password: 'longenough1' });
+  const on = await a('POST', '/api/2fa/enable', { code: totp.codeAt(setup.body.secret, Math.floor(Date.now() / 30000)) });
+  assert.equal(on.status, 200);
+  const reset = await adminCall(s)('reset-password', { email });
+  assert.equal(reset.status, 200);
+  return { email, temp: reset.body.temporaryPassword, codes: on.body.recoveryCodes };
+}
+
+test('after an admin reset, a refused new password leaves the two-step code for the next try', async () => {
+  const s = await start({ trustProxy: ['127.0.0.1'] });
+  const crypto = require('node:crypto');
+  const realScrypt = crypto.scrypt;
+  const realError = console.error;
+  try {
+    const { email, temp, codes } = await resetWithTwoStep(s, 'reset-2fa@example.com');
+    const rc = codes[0];
+    const signIn = (newPassword) => loginFrom(s.base, '198.51.100.60', { email, password: temp, code: rc, newPassword });
+    // Too short: refused before the code is looked at.
+    assert.equal((await signIn('short')).status, 400);
+    // The new password's hash fails after the password check (where a full hashing
+    // queue would refuse it): nothing changed, and the recovery code is not used up.
+    const NEW = 'my-new-password-1';
+    crypto.scrypt = (password, ...rest) => (password === NEW
+      ? process.nextTick(rest[rest.length - 1], new Error('simulated hashing failure'))
+      : realScrypt(password, ...rest));
+    console.error = () => {};
+    const failed = await signIn(NEW);
+    crypto.scrypt = realScrypt;
+    console.error = realError;
+    assert.equal(failed.status, 500);
+    assert.equal(failed.headers.get('set-cookie'), null);
+    // The same recovery code still works, once.
+    const ok = await signIn(NEW);
+    assert.equal(ok.status, 200);
+    const me = await fetch(`${s.base}/api/me`, { headers: { Cookie: ok.headers.get('set-cookie').split(';')[0] } }).then((r) => r.json());
+    assert.equal(me.user.recoveryLeft, codes.length - 1);
+    assert.equal((await loginFrom(s.base, '198.51.100.61', { email, password: NEW, code: rc })).status, 401);
+    assert.equal((await loginFrom(s.base, '198.51.100.61', { email, password: NEW, code: codes[1] })).status, 200);
+  } finally {
+    crypto.scrypt = realScrypt;
+    console.error = realError;
+    await s.close();
+  }
+});
+
+test('after an admin reset, a "busy" refusal with the hashing queue full leaves the two-step code usable', async () => {
+  const s = await start({ trustProxy: ['127.0.0.1'] });
+  const crypto = require('node:crypto');
+  const realScrypt = crypto.scrypt;
+  const parked = [];
+  let hold = true;
+  try {
+    const { email, temp, codes } = await resetWithTwoStep(s, 'reset-busy@example.com');
+    const rc = codes[0];
+    const NEW = 'my-new-password-2';
+    // Sign-ins at unknown emails hash a stand-in password: those hashes are held, so
+    // two run and 16 wait (the most the queue holds) until they are let go.
+    crypto.scrypt = (password, ...rest) => {
+      if (hold && password === 'not-a-password') parked.push(() => realScrypt(password, ...rest));
+      else realScrypt(password, ...rest);
+    };
+    const fill = Array.from({ length: 18 }, (_, i) => loginFrom(s.base, `198.51.100.${180 + i}`, { email: `nobody-${i}@example.com`, password: 'wrong-pass-1' })
+      .then((r) => r.status));
+    const t0 = Date.now();
+    while (parked.length < 2 && Date.now() - t0 < 5000) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(parked.length, 2);
+    await new Promise((r) => setTimeout(r, 300)); // the other 16 arrive and wait
+    const busy = await Promise.race([
+      loginFrom(s.base, '198.51.100.70', { email, password: temp, code: rc, newPassword: NEW })
+        .then(async (r) => ({ status: r.status, error: (await r.json()).error })),
+      new Promise((r) => setTimeout(() => r({ status: 'no answer: the queue was not full' }), 3000)),
+    ]);
+    assert.equal(busy.status, 503);
+    assert.equal(busy.error, 'Envelo is busy checking other sign-ins. Try again in a moment.');
+    // Let the queue drain.
+    hold = false;
+    parked.splice(0).forEach((go) => go());
+    assert.deepEqual(await Promise.all(fill), Array(18).fill(401));
+    crypto.scrypt = realScrypt;
+    // The code was not used up: it signs in with the new password, once.
+    const ok = await loginFrom(s.base, '198.51.100.70', { email, password: temp, code: rc, newPassword: NEW });
+    assert.equal(ok.status, 200);
+    assert.equal((await loginFrom(s.base, '198.51.100.71', { email, password: NEW, code: rc })).status, 401);
+    assert.equal((await loginFrom(s.base, '198.51.100.71', { email, password: NEW, code: codes[1] })).status, 200);
+  } finally {
+    hold = false;
+    parked.splice(0).forEach((go) => go());
+    crypto.scrypt = realScrypt;
+    await s.close();
+  }
+});
