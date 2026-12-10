@@ -4090,3 +4090,59 @@ test('CRM on the local network: a CRM 0.4.1 saved after a rollback, or in a rest
     await t.close();
   }
 });
+
+test('CRM on the local network: the owner is recorded once, and when that account is deleted nobody takes its place (CO-12)', async () => {
+  const t = await crmSetup(); // open sign-up, the setting unset; OWNER is the first account
+  const login = async (email) => {
+    const c = client(t.s.base);
+    assert.equal((await c('POST', '/api/login', { email, password: 'longenough1' })).status, 200);
+    return c;
+  };
+  const lan = (c) => c('PUT', '/api/crm', { url: t.crm.url, token: CRM_TOKEN }).then((r) => r.status);
+  try {
+    await client(t.s.base)('POST', '/api/register', { email: 'member@example.com', password: 'longenough1' });
+    await t.s.close();
+    // Data from 0.4.1 has no owner: the first account is recorded the first time 0.4.2 loads it.
+    const db = readDbJson(t.s.dataDir);
+    delete db.owner;
+    writeDbJson(t.s.dataDir, db);
+    t.s = await startOn(t.s.dataDir);
+    assert.equal(await lan(await login('member@example.com')), 403);
+    const owner = await login(OWNER);
+    assert.equal(await lan(owner), 200);
+    await t.s.close();
+    const before = fs.readFileSync(path.join(t.s.dataDir, 'db.json'));
+
+    // The owner deletes their account: the member is now the oldest one, but not the owner;
+    // nor is anyone who signs up later, with that email or another.
+    t.s = await startOn(t.s.dataDir);
+    assert.equal((await (await login(OWNER))('POST', '/api/account/delete', { password: 'longenough1' })).status, 200);
+    assert.equal(await lan(await login('member@example.com')), 403);
+    for (const email of ['stranger@example.com', OWNER]) {
+      const c = client(t.s.base);
+      assert.equal((await c('POST', '/api/register', { email, password: 'longenough1' })).status, 201);
+      assert.equal(await lan(c), 403, email);
+    }
+    await t.s.close();
+    t.s = await startOn(t.s.dataDir);
+    assert.equal(await lan(await login('member@example.com')), 403);
+    await t.s.close();
+    // The setting still applies.
+    t.s = await startOn(t.s.dataDir, { crmLocalNetwork: 'everyone' });
+    assert.equal(await lan(await login('member@example.com')), 200);
+    await t.s.close();
+
+    // 0.4.1 (after a rollback) deleted the owner and someone registered that email again: not the owner.
+    fs.writeFileSync(path.join(t.s.dataDir, 'db.json'), before);
+    const back = readDbJson(t.s.dataDir);
+    const { [OWNER]: gone, ...others } = back.users;
+    back.users = { ...others, [OWNER]: { ...gone, createdAt: new Date(Date.parse(gone.createdAt) + 60000).toISOString() } };
+    delete back.finance[OWNER];
+    writeDbJson(t.s.dataDir, back);
+    t.s = await startOn(t.s.dataDir);
+    assert.equal(await lan(await login(OWNER)), 403);
+    assert.equal(await lan(await login('member@example.com')), 403);
+  } finally {
+    await t.close();
+  }
+});

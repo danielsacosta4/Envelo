@@ -782,6 +782,9 @@ function createApp({
     for (const k of crmUsersIn(loaded, (f) => !!f.crm && !f.crm.lanChecked)) {
       if (!loaded.crmKept.some((x) => x.email === k.email)) loaded.crmKept.push(k);
     }
+    // The owner (CO-12 rule c): the first account, recorded once (here, or when the first account
+    // signs up). null once that account is deleted: nobody else becomes the owner.
+    if (loaded.owner === undefined && Object.keys(loaded.users).length) loaded.owner = accountIn(loaded, Object.keys(loaded.users)[0]);
     return loaded;
   }
   function readDbFile() {
@@ -1567,12 +1570,11 @@ function createApp({
   const clearSkipNotes = (f) => setSkipNotes(f);
   // Whether this account's CRM may be on the server's own network (CO-12): with
   // CRM_LOCAL_NETWORK=everyone, any account; unset, any account while sign-up is by invite or
-  // closed (everyone was invited, as in 0.4.1); and always the owner (the first account) and the
-  // accounts kept from 0.4.1 (db.crmKept). Checked on every connect and sync.
-  const isInstanceOwner = (email) => Object.keys(db.users)[0] === email;
+  // closed (everyone was invited, as in 0.4.1); and always the owner (db.owner, the first account)
+  // and the accounts kept from 0.4.1 (db.crmKept). Checked on every connect and sync.
   const isAccount = (k, email) => !!k && k.email === email && !!db.users[email] && k.createdAt === accountIn(db, email).createdAt;
   const crmLocalOk = (email) => crmLocalNetwork === 'everyone' || (crmLocalNetwork == null && db.registration !== 'open')
-    || isInstanceOwner(email) || db.crmKept.some((k) => isAccount(k, email));
+    || isAccount(db.owner, email) || db.crmKept.some((k) => isAccount(k, email));
   // For `envelo health`: open sign-up with the setting unset limits new accounts.
   const crmLocalNote = () => (crmLocalNetwork == null && db.registration === 'open'
     ? 'Sign-up is open, so only the owner\'s account and accounts with a CRM from before 0.4.2 can connect a CRM on this server\'s own network. To allow every account, set CRM_LOCAL_NETWORK=everyone in /etc/envelo/envelo.env (CRM_LOCAL_NETWORK=owner keeps this and ends this note), then run: systemctl restart envelo'
@@ -1758,6 +1760,7 @@ function createApp({
     delete db.budgets[email];
     delete db.finance[email];
     db.crmKept = db.crmKept.filter((k) => k.email !== email);
+    if (db.owner && db.owner.email === email) db.owner = null;
     endSessions(email);
     // A share still waiting for its link was never this account's: it stays
     // for the person it was meant for. The invites this account sent end.
@@ -1864,6 +1867,7 @@ function createApp({
       // The link was cancelled (or its share stopped) while the password was hashed.
       if (inv && !db.invites.includes(inv)) throw new HttpError(403, INVITE_GONE);
       db.users[email] = { email, salt, hash, kdf: { ...KDF }, createdAt: new Date().toISOString() };
+      if (db.owner === undefined) db.owner = accountIn(db, email); // the first account (CO-12)
       if (inv) acceptInvite(inv);
       // Plain invites for this email are done with. Links that carry a share
       // stay: the share waits for its link (signing in through it attaches it).
