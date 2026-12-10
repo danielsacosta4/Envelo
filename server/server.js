@@ -535,9 +535,24 @@ function hostName(value) {
 // Names no site on the internet can point at this machine (DNS rebinding):
 // localhost, IP addresses, one-word names (a Docker service, the machine's
 // own name) and names under domains that only exist on a home network.
-const LOCAL_DOMAINS = ['.localhost', '.local', '.lan', '.home.arpa', '.internal', '.localdomain'];
+const LOCAL_DOMAINS = ['.localhost', '.local', '.lan', '.home', '.home.arpa', '.internal', '.localdomain'];
 function localHostName(name) {
   return name === 'localhost' || net.isIP(name) !== 0 || !name.includes('.') || LOCAL_DOMAINS.some((d) => name.endsWith(d));
+}
+// One ALLOWED_HOSTS entry as hostName spells it ("Budget.Example.com.:443"
+// and "https://budget.example.com" -> "budget.example.com"); anything that is
+// not a host name stops startup.
+function allowedName(entry) {
+  const text = String(entry).trim();
+  let name = null;
+  try {
+    const u = new URL(text.includes('://') ? text : `http://${text}`);
+    if (u.pathname === '/' && !u.search && !u.hash && !u.username && !u.password) name = hostName(u.host);
+  } catch { /* not a name */ }
+  if (!name || !(net.isIP(name) || /^[a-z0-9_-]+(\.[a-z0-9_-]+)*$/.test(name))) {
+    throw new Error(`ALLOWED_HOSTS must be a comma-separated list of host names, like budget.example.com,envelo.example.net (each name in full); "${text}" is not one.`);
+  }
+  return name;
 }
 
 // TRUST_PROXY from the environment: "1" trusts any socket (the old setting),
@@ -563,14 +578,16 @@ function parseCookies(header) {
 //     trusts any socket; a list of addresses trusts only those proxies.
 //   publicOrigin: the address browsers use (https://envelo.example.com); a
 //     request whose Origin matches it passes the cross-site check even when a
-//     proxy rewrites Host. When set, a request for any other host name is
-//     refused, except local ones (localHostName).
+//     proxy rewrites Host.
+//   allowedHosts: host names this Envelo answers at (ALLOWED_HOSTS). Empty
+//     or unset, every name is answered; set, other names are refused, except
+//     local ones (localHostName) and PUBLIC_ORIGIN's (refusedHost).
 //   registration: 'open' | 'invite' | 'closed' (the first account can always register)
 //   crm*, financeMax*: CRM sync timings and per-user document limits (the
 //     defaults above; tests use smaller ones)
 //   firstRequestMs: how long a new connection may stay silent (FIRST_REQUEST_MS)
 function createApp({
-  dataDir, publicDir, secureCookies = false, keyFile, trustProxy = false, publicOrigin = null, registration = 'invite', receiptQuotaMb = 200, maxTracked = 20000,
+  dataDir, publicDir, secureCookies = false, keyFile, trustProxy = false, publicOrigin = null, allowedHosts = null, registration = 'invite', receiptQuotaMb = 200, maxTracked = 20000,
   crmTimeoutMs = CRM_TIMEOUT_MS, crmFirstSyncMs = CRM_FIRST_SYNC_MS, crmSyncEveryMs = CRM_SYNC_EVERY_MS, crmSyncWaitMs = CRM_SYNC_WAIT_MS,
   financeMaxDocs = FINANCE_MAX_DOCS, financeMaxBytes = FINANCE_MAX_BYTES, firstRequestMs = FIRST_REQUEST_MS,
 }) {
@@ -578,7 +595,8 @@ function createApp({
   const trustedProxies = Array.isArray(trustProxy) ? new Set(trustedList(trustProxy)) : null;
   const ownOrigin = originOf(publicOrigin);
   if (publicOrigin && !ownOrigin) throw new Error(`PUBLIC_ORIGIN must look like https://envelo.example.com (got "${publicOrigin}").`);
-  const ownHost = ownOrigin ? hostName(new URL(ownOrigin).host) : null;
+  const allowedNames = Array.isArray(allowedHosts) && allowedHosts.length ? new Set(allowedHosts.map(allowedName)) : null;
+  if (allowedNames && ownOrigin) allowedNames.add(hostName(new URL(ownOrigin).host));
   // Startup problems with the files get a message that says what to fix.
   const denied = (err) => err && (err.code === 'EACCES' || err.code === 'EPERM');
   const deniedMessage = (file) => `Envelo cannot read ${file}: permission denied (a permission problem, not damaged data). The user Envelo runs as must own it (as root: chown envelo:envelo ${file}, or for the whole data folder: chown -R envelo:envelo ${dataDir}).`;
@@ -2519,22 +2537,32 @@ function createApp({
     stream.pipe(res);
   }
 
-  // PUBLIC_ORIGIN set: a request for another host name is refused. A page on
-  // another site whose name now points at this machine (DNS rebinding) sends
-  // its own name, and to the browser its requests are "same-origin". Local
-  // names (localHostName) and a missing Host always pass, so the machine's
-  // own address, a proxy that rewrites Host and `envelo` itself still work.
+  // ALLOWED_HOSTS set: a request for another host name is refused, and this
+  // returns what to answer (null: the name is fine). A page on another site
+  // whose name now points at this machine (DNS rebinding) sends its own name,
+  // and to the browser its requests are "same-origin". Local names
+  // (localHostName) and a missing Host always pass, so the machine's own
+  // address and `envelo` itself still work. From a proxy in TRUST_PROXY's
+  // list, the name in X-Forwarded-Host counts too (the last one: the nearest
+  // proxy's); with TRUST_PROXY=1 anyone could send that header.
   const refusedHosts = new Set(); // logged once each (at most 20)
-  function refuseOtherHost(req) {
-    if (!ownHost || req.headers.host === undefined) return;
-    const name = hostName(req.headers.host);
-    if (name !== null && (name === ownHost || localHostName(name))) return;
-    const shown = JSON.stringify(String(name === null ? req.headers.host : name).slice(0, 100));
+  function refusedHost(req) {
+    if (!allowedNames || req.headers.host === undefined) return null;
+    const passes = (value) => {
+      const name = hostName(value);
+      return name !== null && (allowedNames.has(name) || localHostName(name));
+    };
+    if (passes(req.headers.host)) return null;
+    const xfh = req.headers['x-forwarded-host'];
+    const forwarded = trustedProxies && xfh !== undefined && viaTrustedProxy(req) ? String(xfh).split(',').pop() : null;
+    if (forwarded !== null && passes(forwarded)) return null;
+    const asked = forwarded ?? req.headers.host;
+    const shown = JSON.stringify(String(hostName(asked) ?? asked).trim().slice(0, 100));
     if (refusedHosts.size < 20 && !refusedHosts.has(shown)) {
       refusedHosts.add(shown);
-      console.warn(`Refused a request for the host name ${shown}: PUBLIC_ORIGIN is ${ownOrigin}, so only that name, IP addresses and local names are answered.`);
+      console.warn(`Refused a request for the host name ${shown}: it is not in ALLOWED_HOSTS (IP addresses, localhost and local names are always answered).`);
     }
-    throw new HttpError(403, `This Envelo answers at ${ownOrigin} (its PUBLIC_ORIGIN), not at ${shown}. Open it at ${ownOrigin}, or at the server's IP address.`);
+    return `Envelo does not answer at the name ${shown}. Open it at its usual address, or at the server's IP address. (Whoever runs this Envelo can add the name to ALLOWED_HOSTS.)`;
   }
   // TRUST_PROXY=1 believes X-Forwarded-For from every connection. That is
   // only safe while nothing but a proxy on this machine can connect.
@@ -2547,7 +2575,7 @@ function createApp({
   // Advice about how this Envelo is set up, in the health details.
   function setupNotes() {
     const notes = [];
-    if (!ownOrigin) notes.push('PUBLIC_ORIGIN is not set, so Envelo answers requests for any host name. Set it to the address people open Envelo at (PUBLIC_ORIGIN=https://budget.example.com) to refuse other names, which a site on the internet could point at this machine (DNS rebinding).');
+    if (!allowedNames) notes.push('ALLOWED_HOSTS is not set, so Envelo answers requests for any host name, also one that a site on the internet points at this machine (DNS rebinding). To refuse other names, set ALLOWED_HOSTS to the names people open Envelo at (ALLOWED_HOSTS=budget.example.com in /etc/envelo/envelo.env, then systemctl restart envelo); IP addresses, localhost and local names are always answered.');
     const trust = openTrustNote();
     if (trust) notes.push(trust);
     return notes;
@@ -2573,7 +2601,13 @@ function createApp({
     try {
       const pathname = routePath(req);
       // Monitoring may ask for health by any name: it answers { ok, version }.
-      if (!(req.method === 'GET' && pathname === '/api/health')) refuseOtherHost(req);
+      const refused = req.method === 'GET' && pathname === '/api/health' ? null : refusedHost(req);
+      if (refused && !pathname.startsWith('/api/')) {
+        // A page opened at that name: a short text, not JSON.
+        res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': Buffer.byteLength(refused), 'Cache-Control': 'no-store' });
+        return res.end(req.method === 'HEAD' ? undefined : refused);
+      }
+      if (refused) throw new HttpError(403, refused);
       if (pathname.startsWith('/api/')) {
         // Requests that change something must come from this site's own pages.
         // Browsers always send Origin on such requests; tools like the admin
@@ -2705,6 +2739,7 @@ if (require.main === module) {
       keyFile: process.env.KEY_FILE || undefined,
       trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
       publicOrigin: process.env.PUBLIC_ORIGIN || null,
+      allowedHosts: String(process.env.ALLOWED_HOSTS || '').split(',').map((x) => x.trim()).filter(Boolean),
       receiptQuotaMb: Number(process.env.RECEIPT_QUOTA_MB) > 0 ? Number(process.env.RECEIPT_QUOTA_MB) : 200,
       registration: ['open', 'invite', 'closed'].includes(process.env.REGISTRATION) ? process.env.REGISTRATION : 'invite',
     });

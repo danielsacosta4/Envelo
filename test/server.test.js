@@ -3561,49 +3561,70 @@ function requestFor(base, host, target = '/', { method = 'GET', headers = '', bo
   return rawRequest(base, `${method} ${target} ${version}\r\n${hostLine}${headers}${length}Connection: close\r\n\r\n${body}`);
 }
 
-test('with PUBLIC_ORIGIN set, requests for other host names are refused (DNS rebinding); IPs, localhost and local names still work', async () => {
-  const s = await start({ publicOrigin: 'https://budget.example.com' });
+test('with ALLOWED_HOSTS set, requests for other host names are refused (DNS rebinding); listed names, IPs, localhost and local names still work', async () => {
+  const s = await start({ allowedHosts: ['Budget.Example.com.', 'second.example.org:8443'] });
   const realWarn = console.warn;
   const warned = [];
   console.warn = (...a) => warned.push(a.join(' '));
   try {
     const port = new URL(s.base).port;
-    for (const host of ['budget.example.com', 'BUDGET.example.com.', 'budget.example.com:443', `127.0.0.1:${port}`, `localhost:${port}`, 'app.localhost',
-      `[::1]:${port}`, '192.168.1.20:3000', '[fd00::20]', 'envelo:3000', 'nas.local', 'envelo.lan', 'envelo.home.arpa', null]) {
+    for (const host of ['budget.example.com', 'BUDGET.example.com.', 'budget.example.com:443', 'second.example.org', `127.0.0.1:${port}`, `localhost:${port}`, 'app.localhost',
+      `[::1]:${port}`, '192.168.1.20:3000', '[fd00::20]', 'envelo:3000', 'nas.local', 'envelo.lan', 'envelo.home.arpa', 'envelo.home:3000', null]) {
       assert.equal(statusOf(await requestFor(s.base, host, '/')), 200, `GET / for ${host}`);
       assert.equal(statusOf(await requestFor(s.base, host, '/api/registration')), 200, `GET /api/registration for ${host}`);
     }
     // A page on another site whose name now points at this machine: its own
     // requests are "same-origin" to the browser, so only the Host tells.
     const body = JSON.stringify({ email: 'first@example.com', password: 'longenough1' });
-    for (const host of ['rebind.attacker.example:3000', 'budget.example.com.evil.example', 'example.com', 'evil.local.example']) {
+    for (const host of ['rebind.attacker.example:3000', 'budget.example.com.evil.example', 'example.com', 'evil.local.example', 'www.budget.example.com']) {
+      // A page gets a short text, not JSON, and does not say which names are answered.
       const page = await requestFor(s.base, host, '/');
       assert.equal(statusOf(page), 403, `GET / for ${host}`);
-      assert.match(page, /https:\/\/budget\.example\.com/);
+      assert.match(page, /\r\nContent-Type: text\/plain; charset=utf-8\r\n/i);
+      const text = page.split('\r\n\r\n')[1];
+      assert.match(text, /^Envelo does not answer at the name "/);
+      assert.match(text, /ALLOWED_HOSTS/);
+      assert.ok(!text.includes('"budget.example.com"') && !text.includes('second.example.org'), text);
+      assert.equal(page.split('\r\n\r\n')[1], (await requestFor(s.base, host, '/index.html')).split('\r\n\r\n')[1]);
+      assert.equal((await requestFor(s.base, host, '/', { method: 'HEAD' })).split('\r\n\r\n')[1], '');
       const reg = await requestFor(s.base, host, '/api/register', {
         method: 'POST', body, headers: `Content-Type: application/json\r\nOrigin: http://${host}\r\nSec-Fetch-Site: same-origin\r\n`,
       });
       assert.equal(statusOf(reg), 403, `POST /api/register for ${host}`);
-      assert.match(reg, /"error":"[^"]*PUBLIC_ORIGIN/);
+      assert.match(reg, /"error":"Envelo does not answer at the name .*ALLOWED_HOSTS/);
     }
     // Nobody got the first account that way, and monitoring may still ask for health by any name.
     assert.equal((await client(s.base)('GET', '/api/registration')).body.mode, 'open');
     assert.equal(statusOf(await requestFor(s.base, 'rebind.attacker.example', '/api/health')), 200);
     // The refusals are logged once per host name, for `journalctl -u envelo`.
     assert.equal(warned.filter((w) => w.includes('rebind.attacker.example')).length, 1);
+    assert.match(warned.find((w) => w.includes('rebind.attacker.example')), /ALLOWED_HOSTS/);
     // No note about the Host check in the health details.
     const h = await (await fetch(`${s.base}/api/health`)).json();
-    assert.ok(!(h.notes || []).some((n) => /PUBLIC_ORIGIN/.test(n)), JSON.stringify(h.notes));
+    assert.ok(!(h.notes || []).some((n) => /ALLOWED_HOSTS/.test(n)), JSON.stringify(h.notes));
   } finally {
     console.warn = realWarn;
     await s.close();
   }
-  // Without PUBLIC_ORIGIN every name is answered as before, and the health details say so.
+  // With ALLOWED_HOSTS, PUBLIC_ORIGIN's own name is answered too.
+  const u = await start({ allowedHosts: ['envelo.example.net'], publicOrigin: 'https://budget.example.com' });
+  try {
+    assert.equal(statusOf(await requestFor(u.base, 'budget.example.com', '/')), 200);
+    assert.equal(statusOf(await requestFor(u.base, 'envelo.example.net', '/')), 200);
+    assert.equal(statusOf(await requestFor(u.base, 'rebind.attacker.example', '/')), 403);
+  } finally {
+    await u.close();
+  }
+  // A name that cannot be one stops startup, naming the setting.
+  for (const bad of [['budget.example.com/app'], ['*.example.com'], ['two words']]) {
+    assert.throws(() => createApp({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-test-')), publicDir: ROOT, allowedHosts: bad }), /^Error: ALLOWED_HOSTS /);
+  }
+  // Without ALLOWED_HOSTS every name is answered as before, and the health details say so.
   const t = await start();
   try {
     assert.equal(statusOf(await requestFor(t.base, 'rebind.attacker.example:3000', '/')), 200);
     const h = await (await fetch(`${t.base}/api/health`)).json();
-    assert.ok(h.notes.some((n) => /PUBLIC_ORIGIN is not set/.test(n) && /any host name/.test(n)), JSON.stringify(h.notes));
+    assert.ok(h.notes.some((n) => /ALLOWED_HOSTS is not set/.test(n) && /any host name/.test(n)), JSON.stringify(h.notes));
     // Only the machine itself sees the notes.
     assert.deepEqual(Object.keys(await healthFrom(t.base, '203.0.113.7')).sort(), ['ok', 'version']);
   } finally {
@@ -3683,7 +3704,7 @@ test('bad settings stop the server with a plain message that names the setting, 
   const { spawnSync, spawn } = require('node:child_process');
   const serverJs = path.join(ROOT, 'server', 'server.js');
   const runWith = (env, dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-test-'))) => {
-    const r = spawnSync(process.execPath, [serverJs], { env: { ...process.env, DATA_DIR: dataDir, HOST: '127.0.0.1', PORT: '0', KEY_FILE: '', TRUST_PROXY: '', PUBLIC_ORIGIN: '', ...env }, encoding: 'utf8', timeout: 15000 });
+    const r = spawnSync(process.execPath, [serverJs], { env: { ...process.env, DATA_DIR: dataDir, HOST: '127.0.0.1', PORT: '0', KEY_FILE: '', TRUST_PROXY: '', PUBLIC_ORIGIN: '', ALLOWED_HOSTS: '', ...env }, encoding: 'utf8', timeout: 15000 });
     return { code: r.status, out: `${r.stdout}${r.stderr}` };
   };
   const cases = [
@@ -3694,6 +3715,7 @@ test('bad settings stop the server with a plain message that names the setting, 
     [{ PORT: '3000', HOST: '192.0.2.1' }, /HOST=192\.0\.2\.1/],
     [{ PORT: '3000', TRUST_PROXY: 'yes' }, /TRUST_PROXY/],
     [{ PORT: '3000', PUBLIC_ORIGIN: 'nonsense' }, /PUBLIC_ORIGIN/],
+    [{ PORT: '3000', ALLOWED_HOSTS: 'budget.example.com, two words' }, /ALLOWED_HOSTS/],
   ];
   for (const [env, message] of cases) {
     const r = runWith(env);
@@ -3726,5 +3748,77 @@ test('bad settings stop the server with a plain message that names the setting, 
     assert.doesNotMatch(out, /^\s+at /m);
   } finally {
     busy.close();
+  }
+});
+
+test('PUBLIC_ORIGIN alone refuses no host name: behind a proxy that rewrites Host, every request is answered as in 0.4.1', async () => {
+  const s = await start({ publicOrigin: 'https://budget.example.com', trustProxy: ['127.0.0.1'] });
+  try {
+    // nginx `proxy_pass http://envelo-ct.home.example.net:3000` (with and
+    // without X-Forwarded-Host), Apache without ProxyPreserveHost, a second
+    // public name, a Tailscale name, a router's `.home` name.
+    const cases = [
+      ['envelo-ct.home.example.net:3000', 'X-Forwarded-Host: budget.example.com\r\nX-Forwarded-For: 203.0.113.9\r\n'],
+      ['envelo-ct.home.example.net:3000', 'X-Forwarded-For: 203.0.113.9\r\n'],
+      ['www.budget.example.com', ''],
+      ['envelo.tail1234.ts.net', ''],
+      ['envelo.home:3000', ''],
+    ];
+    for (const [host, headers] of cases) {
+      assert.equal(statusOf(await requestFor(s.base, host, '/', { headers })), 200, `GET / for ${host} ${headers}`);
+      assert.equal(statusOf(await requestFor(s.base, host, '/api/registration', { headers })), 200, `GET /api/registration for ${host} ${headers}`);
+    }
+    // Signing up through the proxy works: the Origin is PUBLIC_ORIGIN whatever Host the proxy passes on.
+    const body = JSON.stringify({ email: 'first@example.com', password: 'longenough1' });
+    const reg = await requestFor(s.base, 'envelo-ct.home.example.net:3000', '/api/register', {
+      method: 'POST', body, headers: 'Content-Type: application/json\r\nOrigin: https://budget.example.com\r\nX-Forwarded-For: 203.0.113.9\r\n',
+    });
+    assert.equal(statusOf(reg), 201, reg.split('\r\n')[0]);
+    // The health details suggest ALLOWED_HOSTS, the setting that refuses other names.
+    const h = await (await fetch(`${s.base}/api/health`)).json();
+    const note = h.notes.find((n) => /ALLOWED_HOSTS is not set/.test(n));
+    assert.ok(note, JSON.stringify(h.notes));
+    assert.match(note, /DNS rebinding/);
+    assert.match(note, /ALLOWED_HOSTS=budget\.example\.com/);
+  } finally {
+    await s.close();
+  }
+});
+
+test('with ALLOWED_HOSTS set, a proxy in the TRUST_PROXY list may name the host in X-Forwarded-Host; with TRUST_PROXY=1 that header is not believed', async () => {
+  const realWarn = console.warn;
+  console.warn = () => {};
+  const upstream = 'envelo-ct.home.example.net:3000';
+  const forwarded = (name) => `X-Forwarded-Host: ${name}\r\nX-Forwarded-For: 203.0.113.9\r\n`;
+  try {
+    // The tests connect from 127.0.0.1: the listed proxy.
+    const s = await start({ allowedHosts: ['budget.example.com'], trustProxy: ['127.0.0.1'] });
+    try {
+      for (const name of ['budget.example.com', 'Budget.Example.com.:443', 'rebind.attacker.example, budget.example.com']) {
+        assert.equal(statusOf(await requestFor(s.base, upstream, '/', { headers: forwarded(name) })), 200, `X-Forwarded-Host: ${name}`);
+        assert.equal(statusOf(await requestFor(s.base, upstream, '/api/registration', { headers: forwarded(name) })), 200, `X-Forwarded-Host: ${name}`);
+      }
+      // The name the proxy passes on is not listed, or the nearest proxy (the last name) says another one.
+      for (const name of ['rebind.attacker.example', 'budget.example.com, rebind.attacker.example']) {
+        assert.equal(statusOf(await requestFor(s.base, upstream, '/', { headers: forwarded(name) })), 403, `X-Forwarded-Host: ${name}`);
+      }
+      assert.equal(statusOf(await requestFor(s.base, upstream, '/')), 403, 'no X-Forwarded-Host');
+      // A listed Host needs no X-Forwarded-Host.
+      assert.equal(statusOf(await requestFor(s.base, 'budget.example.com', '/', { headers: forwarded('rebind.attacker.example') })), 200);
+    } finally {
+      await s.close();
+    }
+    // TRUST_PROXY=1, or a list without this address: anyone could send the header.
+    for (const trustProxy of [true, ['10.0.0.5'], false]) {
+      const t = await start({ allowedHosts: ['budget.example.com'], trustProxy });
+      try {
+        assert.equal(statusOf(await requestFor(t.base, upstream, '/', { headers: forwarded('budget.example.com') })), 403, `TRUST_PROXY ${JSON.stringify(trustProxy)}`);
+        assert.equal(statusOf(await requestFor(t.base, 'budget.example.com', '/')), 200);
+      } finally {
+        await t.close();
+      }
+    }
+  } finally {
+    console.warn = realWarn;
   }
 });
