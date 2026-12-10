@@ -1467,3 +1467,321 @@ test('a refund can become income for Ready to Assign and back, keeping its histo
   assert.equal(B.readyToAssign(b, '2026-10'), rta);
   assert.deepEqual(B.validateBudget(b), []);
 });
+
+// ---- 0.4.1 month figures from one ledger index (C4, I13) ----
+// test/fixtures/budget-0.4.0.js is `git show 83ebcf6:src/budget.js`, frozen:
+// every month figure must stay exactly what 0.4.0 worked out.
+const Old = require('./fixtures/budget-0.4.0.js');
+
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6D2B79F5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// A random budget built the way the app builds one (ported from the audit's
+// money/fuzz.js), with the 0.4.0 functions so the budgets never change.
+// `corrupt` adds data the model allows but never makes itself.
+function randomBudget(seed, { corrupt = false } = {}) {
+  const O = Old;
+  const r = rng(seed);
+  const pick = (arr) => arr[Math.floor(r() * arr.length)];
+  const int = (a, c) => a + Math.floor(r() * (c - a + 1));
+  // A few months with gaps, across a year end.
+  const start = O.shiftMonth('2024-10', int(0, 9));
+  const months = [...new Set(Array.from({ length: int(2, 6) }, () => O.shiftMonth(start, int(0, 16))))].sort();
+  const day = (list = months) => `${pick(list)}-${String(int(1, 28)).padStart(2, '0')}`;
+  const later = () => O.shiftMonth(months[months.length - 1], int(1, 8));
+  const amt = () => pick([1, 99, 100, 1250, 5000, 12345, 99999, 250000]);
+  const b = O.create();
+  const ops = {
+    addEnvelope() {
+      const target = r() < 0.4 ? null : pick([
+        { type: 'monthly', amount: amt() }, { type: 'monthly', amount: amt(), until: pick(months) },
+        { type: 'weekly', amount: amt(), weekday: int(0, 6) },
+        { type: 'refill', amount: amt() }, { type: 'balance', amount: amt() },
+        { type: 'byDate', amount: amt(), date: pick(months) }, { type: 'repeating', amount: amt(), every: int(1, 12), next: pick(months) },
+        { type: 'percent', percent: pick([1, 10, 12.5, 33.33, 100]) },
+      ]);
+      const parent = r() < 0.2 ? b.envelopes.find((e) => !e.parentId) : null;
+      O.addEnvelope(b, { name: `Envelope ${int(1, 99)}`, group: `Group ${int(1, 4)}`, target, parentId: parent ? parent.id : undefined });
+    },
+    addAccount() {
+      // Negative starting balances are credit cards and loans.
+      O.addAccount(b, { name: `Account ${int(1, 9)}`, balance: r() < 0.7 ? int(-50000, 500000) : 0, date: day(), offBudget: r() < 0.25 });
+    },
+    addTx() {
+      const kind = pick(['income', 'spend', 'spend', 'transfer']);
+      O.addTransaction(b, { kind, date: r() < 0.1 ? day([later()]) : day(), payee: `Payee ${int(1, 9)}`, amount: amt(),
+        envelopeId: pick(b.envelopes)?.id, accountId: pick(b.accounts)?.id, toAccountId: pick(b.accounts)?.id });
+    },
+    editTx() {
+      // Like app.js: a transfer is edited from its sending side.
+      const t0 = pick(b.transactions); if (!t0) return;
+      const t = t0.transferId && t0.amount > 0 ? b.transactions.find((x) => x.transferId === t0.transferId && x.amount < 0) || t0 : t0;
+      const kind = r() < 0.5 ? O.transactionKind(t) : pick(['income', 'spend', 'transfer']);
+      const fields = { kind, date: r() < 0.5 ? t.date : day(), payee: t.payee, note: '', amount: r() < 0.5 ? Math.abs(t.amount) : amt(),
+        envelopeId: r() < 0.5 ? t.envelopeId : pick(b.envelopes)?.id, noEnvelope: !t.transferId && !t.envelopeId && t.amount < 0,
+        accountId: r() < 0.7 ? t.accountId : pick(b.accounts).id, toAccountId: kind === 'transfer' ? (t.toAccountId || pick(b.accounts).id) : null };
+      const oldCopy = { ...t };
+      if (t.splitId) {
+        O.removeTransaction(b, t.id);
+        const main = O.addTransaction(b, fields); main.id = t.id; O.keepHistory(oldCopy, main);
+      } else O.updateTransaction(b, t.id, fields);
+    },
+    removeTx() { const t = pick(b.transactions); if (t) O.removeTransaction(b, t.id); },
+    addSplit() {
+      const a = pick(b.accounts.filter((x) => !x.offBudget)); if (!a || !b.envelopes.length) return;
+      O.addSplit(b, { date: day(), payee: 'Split shop', accountId: a.id, lines: [{ envelopeId: pick(b.envelopes).id, amount: amt() }, { envelopeId: pick(b.envelopes).id, amount: amt() }] });
+    },
+    assign() { const e = pick(b.envelopes); if (e) O.setAssigned(b, r() < 0.1 ? O.shiftMonth(months[0], -int(1, 3)) : pick(months), e.id, int(-30000, 300000)); },
+    assign2() { const e = pick(b.envelopes); if (e) O.setAssigned(b, pick(months), e.id, int(0, 300000)); },
+    move() { O.moveMoney(b, pick(months), r() < 0.3 ? null : pick(b.envelopes)?.id || null, r() < 0.3 ? null : pick(b.envelopes)?.id || null, amt()); },
+    fundAll() { O.fundAllTargets(b, pick(months)); },
+    coverAll() {
+      const m = pick(months);
+      const over = O.monthView(b, m).groups.flatMap((g) => g.envelopes).filter((e) => e.available < 0 && !e.inbox);
+      for (const e of over) O.setAssigned(b, m, e.id, e.assigned - e.available);
+    },
+    deleteEnvelope() {
+      const e = pick(b.envelopes); if (!e) return;
+      const other = pick(b.envelopes.filter((x) => x.id !== e.id));
+      O.deleteEnvelope(b, e.id, other ? other.id : null);
+    },
+    updateEnvelope() {
+      const e = pick(b.envelopes); if (!e) return;
+      O.updateEnvelope(b, e.id, { name: r() < 0.1 ? 'To categorise' : e.name, group: `Group ${int(1, 4)}`, carryOverspending: r() < 0.3, hidden: r() < 0.2 });
+    },
+    reconcile() { const a = pick(b.accounts); if (a) O.reconcileAccount(b, a.id, int(-10000, 900000), day()); },
+    recurring() {
+      const a = pick(b.accounts); if (!a) return;
+      O.addRecurring(b, { kind: pick(['spend', 'income']), amount: amt(), payee: 'Rent co', envelopeId: pick(b.envelopes)?.id, accountId: a.id,
+        freq: pick(['weekly', 'monthly', 'yearly', 'once']), every: int(1, 3), next: day() });
+    },
+    applyRecurring() { O.applyRecurring(b, day()); },
+    link() { const p = O.findTransferPairs(b)[0]; if (p) O.linkTransfer(b, p.outId, p.inId); },
+    fixStart() { const a = pick(b.accounts); if (a) O.fixStartingBalance(b, a.id); },
+    bulkDelete() { const a = pick(b.accounts); if (a) O.deleteAccountTransactions(b, a.id, { from: day(), keepStart: r() < 0.5 }); },
+    deleteAccount() { const a = pick(b.accounts); if (a) O.deleteAccount(b, a.id); },
+    hideGroup() { const g = pick(O.groupNames(b)); if (g) O.setGroupHidden(b, g, r() < 0.5); },
+    goal() {
+      const source = pick(['accounts', 'envelopes', 'networth']);
+      const ids = source === 'accounts' ? b.accounts.filter(() => r() < 0.5).map((a) => a.id)
+        : source === 'envelopes' ? b.envelopes.filter(() => r() < 0.5).map((e) => e.id) : [];
+      O.addGoal(b, { name: `Goal ${int(1, 9)}`, amount: amt() * int(1, 20), by: r() < 0.5 ? O.shiftMonth(pick(months), int(-2, 12)) : null, source, ids });
+    },
+    csv() {
+      // 0.4.0 gives off-budget CSV rows an envelope (MONEY-4): leave that out.
+      if (!b.accounts[0] || b.accounts[0].offBudget) return;
+      const rows = ['Date,Payee,Category,Amount'];
+      for (let i = 0; i < 3; i++) rows.push(`${day()},Shop ${int(1, 3)},${pick(['Food', 'Income', 'Rent', ''])},${pick(['-12.50', '1.234,56', '300', '-0.99'])}`);
+      O.importTransactionsCsv(b, rows.join('\n'));
+    },
+  };
+  const names = Object.keys(ops);
+  for (let i = 0; i < 3; i++) { ops.addAccount(); ops.addEnvelope(); }
+  const steps = int(10, 90);
+  for (let step = 0; step < steps; step++) {
+    const name = pick(names);
+    const before = JSON.stringify(b);
+    try { ops[name](); } catch {
+      // The app restores its snapshot when a change throws.
+      const restored = JSON.parse(before);
+      for (const k of Object.keys(b)) delete b[k];
+      Object.assign(b, restored);
+    }
+  }
+  // A tidy budgeter covers overspending and assigns all of Ready to Assign
+  // every month, so the streaks run long.
+  const keep = b.envelopes.find((x) => !O.isInbox(x));
+  if (keep && r() < 0.35) {
+    for (const m of monthsToCheck(b, months)) {
+      for (const x of O.monthView(b, m).groups.flatMap((g) => g.envelopes)) {
+        if (x.available < 0 && !x.inbox) O.setAssigned(b, m, x.id, x.assigned - x.available);
+      }
+      const left = O.readyToAssign(b, m);
+      if (left) O.setAssigned(b, m, keep.id, O.assignedIn(b, m, keep.id) + left);
+    }
+  }
+  if (corrupt) {
+    const e = () => pick(b.envelopes);
+    const kinds = ['dangling', 'duplicate', 'oddMonth', 'fraction', 'inboxFlag', 'legacyGoal', 'emptyRow'];
+    for (let i = int(1, 3); i > 0; i--) {
+      const kind = pick(kinds);
+      if (kind === 'dangling' && b.envelopes.length > 1) b.envelopes.splice(int(0, b.envelopes.length - 1), 1);
+      if (kind === 'duplicate' && e()) { const d = e(); b.envelopes.push({ ...d, name: `${d.name} copy`, carryOverspending: !d.carryOverspending }); }
+      if (kind === 'oddMonth' && e()) b.assignments[`${pick(months).slice(0, 4)}-${pick(['00', '13', '99'])}`] = { [e().id]: int(-5000, 50000) };
+      if (kind === 'fraction' && b.transactions.length) pick(b.transactions).amount += pick([0.5, 0.25, -0.1]);
+      if (kind === 'fraction' && e()) { const m = pick(months); b.assignments[m] = { ...b.assignments[m], [e().id]: 1000.5 }; }
+      if (kind === 'inboxFlag' && e()) e().inbox = true;
+      if (kind === 'legacyGoal' && e()) { const x = e(); delete x.target; x.goal = amt(); }
+      if (kind === 'emptyRow') b.assignments[later()] = {};
+    }
+  }
+  return { b, months };
+}
+
+// The months to look at: every month from before the first to after the
+// last one with data (empty months and future-dated rows included).
+function monthsToCheck(b, months) {
+  const seen = [...months];
+  for (const t of b.transactions) seen.push(t.date.slice(0, 7));
+  for (const m of Object.keys(b.assignments)) if (/^\d{4}-(0[1-9]|1[0-2])$/.test(m)) seen.push(m);
+  seen.sort();
+  const out = [];
+  for (let m = Old.shiftMonth(seen[0], -2); m <= Old.shiftMonth(seen[seen.length - 1], 2); m = Old.shiftMonth(m, 1)) out.push(m);
+  return out;
+}
+
+// Same result, or the same error, from 0.4.0 and from now.
+function same(label, f) {
+  let want; let got; let wantErr = null; let gotErr = null;
+  try { want = f(Old); } catch (e) { wantErr = e; }
+  try { got = f(B); } catch (e) { gotErr = e; }
+  if (wantErr || gotErr) {
+    assert.equal(gotErr && gotErr.message, wantErr && wantErr.message, `${label}: error`);
+    return;
+  }
+  assert.deepStrictEqual(got, want, label);
+}
+
+test('month figures equal 0.4.0 on 520 random budgets: views, Ready to Assign, statuses, goals, recap, streaks', () => {
+  for (let seed = 1; seed <= 520; seed++) {
+    const { b, months } = randomBudget(seed, { corrupt: seed % 3 === 0 });
+    const qs = monthsToCheck(b, months);
+    if (seed % 7 === 0) qs.push(`${qs[1].slice(0, 4)}-13`, `${qs[1].slice(0, 4)}-00`);
+    const ids = [...new Set(b.envelopes.map((e) => e.id)), 'no-such-envelope'];
+    const goals = () => [...(b.goals || []), ...Old.envelopeGoals(b)];
+    qs.forEach((q, i) => {
+      const at = `seed ${seed} month ${q}`;
+      same(`${at} monthView`, (X) => X.monthView(b, q));
+      same(`${at} readyToAssign`, (X) => X.readyToAssign(b, q));
+      for (const id of ids) same(`${at} envelopeStatus ${id}`, (X) => X.envelopeStatus(b, id, q));
+      same(`${at} targetForecasts`, (X) => X.targetForecasts(b, q));
+      same(`${at} monthForecast`, (X) => X.monthForecast(b, q, `${q}-${String(1 + (seed % 28)).padStart(2, '0')}`));
+      for (const g of goals()) {
+        same(`${at} goalValue ${g.name}`, (X) => X.goalValue(b, g, q));
+        same(`${at} goalStatus(2) ${g.name}`, (X) => X.goalStatus(b, g, q, 2));
+      }
+      if (i % 3 !== seed % 3 && i !== qs.length - 3) return;
+      same(`${at} streaks`, (X) => X.streaks(b, q));
+      same(`${at} recap`, (X) => X.recap(b, q));
+      for (const g of goals()) same(`${at} goalStatus ${g.name}`, (X) => X.goalStatus(b, g, q));
+      if (b.envelopes.length) same(`${at} envelopeInsight`, (X) => X.envelopeInsight(b, b.envelopes[seed % b.envelopes.length].id, q, `${q}-15`));
+      same(`${at} fundAllTargets`, (X) => {
+        const c = JSON.parse(JSON.stringify(b));
+        const total = X.fundAllTargets(c, q);
+        return { total, assignments: c.assignments };
+      });
+    });
+  }
+});
+
+// On-budget money is all somewhere: Ready to Assign plus what the envelopes
+// hold, at the end of every month. A transfer between two budget accounts
+// whose other half is dated after the month is money in transit.
+test('Ready to Assign plus every envelope equals the on-budget balance, every month of 300 random budgets', () => {
+  for (let seed = 1001; seed <= 1300; seed++) {
+    const { b, months } = randomBudget(seed);
+    for (const q of monthsToCheck(b, months)) {
+      const end = B.monthEnd(q);
+      let inTransit = 0;
+      for (const t of b.transactions) {
+        if (!t.transferId || t.date > end || t.envelopeId || !B.isOnBudget(b, t.accountId)) continue;
+        const twin = b.transactions.find((x) => x.transferId === t.transferId && x.id !== t.id);
+        if (twin && B.isOnBudget(b, twin.accountId) && twin.date > end) inTransit += t.amount;
+      }
+      const view = B.monthView(b, q);
+      const held = view.groups.flatMap((g) => g.envelopes).reduce((s, e) => s + e.available, 0);
+      assert.equal(view.readyToAssign + held, B.netWorthSeries(b, [q])[0].onBudget - inTransit, `seed ${seed} month ${q}`);
+    }
+  }
+});
+
+// A disciplined budget like the audit's perf data: three budget accounts, a
+// loan, transfers and splits; every month is assigned in full and nothing is
+// ever overspent, so all three streaks run the whole history (the worst case).
+function disciplinedBudget({ years, envelopes: nEnv, transactions: nTx, seed }) {
+  const O = Old;
+  const r = rng(seed);
+  const pick = (arr) => arr[Math.floor(r() * arr.length)];
+  const int = (a, c) => a + Math.floor(r() * (c - a + 1));
+  const b = O.create();
+  const months = [];
+  for (let i = years * 12 - 1; i >= 0; i--) months.push(O.shiftMonth('2026-11', -i));
+  const day = (m) => `${m}-${String(int(1, 28)).padStart(2, '0')}`;
+  const on = [1, 2, 3].map((i) => O.addAccount(b, { name: `Account ${i}`, balance: int(50000, 500000), date: `${months[0]}-01` }));
+  const loan = O.addAccount(b, { name: 'Loan', balance: -int(2000000, 9000000), date: `${months[0]}-01`, offBudget: true });
+  const envs = Array.from({ length: nEnv }, (_, i) => O.addEnvelope(b, { name: `Envelope ${i + 1}`, group: `Group ${(i % 6) + 1}`,
+    target: i % 5 === 0 ? { type: 'monthly', amount: int(2000, 60000) } : i % 5 === 1 ? { type: 'balance', amount: int(100000, 900000) } : null }));
+  const perMonth = Math.floor(nTx / months.length) - 3;
+  for (const m of months) {
+    let spent = 0;
+    for (let made = 0; made < perMonth;) {
+      const k = made % 20;
+      if (k === 5) {
+        const lines = [{ envelopeId: pick(envs).id, amount: int(500, 8000) }, { envelopeId: pick(envs).id, amount: int(500, 8000) }];
+        O.addSplit(b, { date: day(m), payee: 'Shop', accountId: pick(on).id, lines });
+        spent += lines[0].amount + lines[1].amount;
+        made += 2;
+      } else if (k === 7) {
+        O.addTransaction(b, { kind: 'transfer', date: day(m), amount: int(5000, 90000), accountId: on[0].id, toAccountId: on[1].id });
+        made += 2;
+      } else if (k === 9) {
+        O.addTransaction(b, { kind: 'transfer', date: day(m), amount: 50000, accountId: on[0].id, toAccountId: loan.id, envelopeId: envs[1].id });
+        spent += 50000;
+        made += 2;
+      } else {
+        const amount = int(150, 25000);
+        O.addTransaction(b, { kind: 'spend', date: day(m), payee: `Payee ${int(1, 300)}`, amount, envelopeId: pick(envs).id, accountId: pick(on).id });
+        spent += amount;
+        made++;
+      }
+    }
+    for (let i = 0; i < 3; i++) O.addTransaction(b, { kind: 'income', date: `${m}-${String(1 + i * 9).padStart(2, '0')}`, payee: 'Employer', amount: Math.round((spent * 1.15 + 100000) / 3), accountId: on[i].id });
+  }
+  const spendBy = new Map();
+  const incomeBy = new Map();
+  for (const t of b.transactions) {
+    const m = t.date.slice(0, 7);
+    if (t.envelopeId) {
+      if (!spendBy.has(m)) spendBy.set(m, new Map());
+      spendBy.get(m).set(t.envelopeId, (spendBy.get(m).get(t.envelopeId) || 0) - t.amount);
+    } else if (O.countsAsIncome(b, t)) incomeBy.set(m, (incomeBy.get(m) || 0) + t.amount);
+  }
+  for (const m of months) {
+    let total = 0;
+    for (const e of envs) {
+      const a = (spendBy.get(m)?.get(e.id) || 0) + (e.target && e.target.type === 'monthly' ? 1000 : 0);
+      if (a) { O.setAssigned(b, m, e.id, a); total += a; }
+    }
+    O.setAssigned(b, m, envs[2].id, O.assignedIn(b, m, envs[2].id) + (incomeBy.get(m) || 0) - total);
+  }
+  return b;
+}
+
+// Fastest of three runs, so a busy machine does not fail the test.
+function fastest(fn) {
+  let best = Infinity;
+  let out;
+  for (let i = 0; i < 3; i++) {
+    const t0 = process.hrtime.bigint();
+    out = fn();
+    best = Math.min(best, Number(process.hrtime.bigint() - t0) / 1e6);
+  }
+  return { ms: best, out };
+}
+
+test('streaks on a disciplined year equal 0.4.0 and run the whole history', () => {
+  const b = disciplinedBudget({ years: 1, envelopes: 25, transactions: 1200, seed: 5 });
+  assert.deepEqual(B.streaks(b, '2026-11'), { noOverspending: 12, allAssigned: 12, saving: 12 });
+  for (const m of ['2026-11', '2026-12', '2026-06', '2025-12', '2025-11', '2025-10']) {
+    same(`streaks ${m}`, (X) => X.streaks(b, m));
+    same(`recap ${m}`, (X) => X.recap(b, m));
+  }
+});
