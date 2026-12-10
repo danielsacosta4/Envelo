@@ -154,7 +154,8 @@
       method,
       credentials: 'same-origin',
       headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), 'X-Client-Id': clientId, ...extraHeaders },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      // The budget comes already as JSON (worked out once per change, see budgetJSON).
+      body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
     });
     const text = await res.text();
     const data = text ? JSON.parse(text) : {};
@@ -204,6 +205,15 @@
     clearTimeout(saveTimer);
     saveTimer = setTimeout(flush, 300);
   }
+  // The budget as JSON, once per change: the save sends it, the copy kept on this device stores
+  // it, and the next change keeps it to undo (or to go back to if the change fails).
+  const jsonCache = { budget: null, changeCount: -1, text: '' };
+  function budgetJSON() {
+    if (jsonCache.budget !== budget || jsonCache.changeCount !== changeCount) {
+      Object.assign(jsonCache, { budget, changeCount, text: JSON.stringify(budget) });
+    }
+    return jsonCache.text;
+  }
 
   async function flush() {
     clearTimeout(saveTimer);
@@ -216,8 +226,9 @@
     }
     inFlight = true;
     dirty = false;
+    const body = budgetJSON();
     try {
-      const res = await api('PUT', '/api/budget', budget, { 'If-Match': String(revision) });
+      const res = await api('PUT', '/api/budget', body, { 'If-Match': String(revision) });
       revision = res.revision;
       dropPending();
       const { savedAt } = res;
@@ -329,7 +340,7 @@
   // removed but not re-added, money taken from one envelope but not given to
   // the other) can never be saved.
   function attempt(fn, undoLabel = null) {
-    const snapshot = JSON.stringify(budget);
+    const snapshot = budgetJSON();
     try {
       fn();
       showError('');
@@ -352,7 +363,7 @@
   // For dialogs that show their own error: run the change all-or-nothing and
   // return the error message (or null). On success it can be undone.
   function tryChange(fn, undoLabel) {
-    const snapshot = JSON.stringify(budget);
+    const snapshot = budgetJSON();
     try {
       fn();
     } catch (err) {
@@ -3545,11 +3556,14 @@
 
   async function loadShares() {
     if (!account) return;
+    const before = JSON.stringify(shares);
     try {
       shares = await api('GET', '/api/shares');
     } catch {
       return;
     }
+    // Nothing shared, before or now (most budgets): nothing to redraw (the first load drew once).
+    const same = !shares.incoming.length && JSON.stringify(shares) === before;
     await Promise.all(shares.incoming.map(async (sh) => {
       try {
         const res = await api('GET', `/api/shared/${esc(sh.id)}`);
@@ -3561,6 +3575,7 @@
     for (const id of Object.keys(sharedData)) if (!shares.incoming.some((sh) => sh.id === id)) delete sharedData[id];
     document.querySelectorAll('.nav-shared').forEach((el) => { el.hidden = !shares.incoming.length; });
     if (currentView === 'shared' && !shares.incoming.length) currentView = 'budget';
+    else if (same) return;
     render();
   }
 
