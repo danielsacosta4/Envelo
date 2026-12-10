@@ -4810,7 +4810,7 @@
   function invoiceSuggestion(tx, taken = new Set(), pool = invoicePool(taken)) {
     if (!pool) return null;
     // A pool that keeps its matcher (a bank import's) matches without indexing the documents again.
-    const found = pool.matcher ? pool.matcher(tx, { linkedDocIds: pool.skip }) : F.matchInvoice(tx, pool.docs, { linkedDocIds: pool.skip });
+    const found = pool.matcher ? pool.matcher(tx, { linkedDocIds: pool.skip }) : F.matchInvoice(tx, pool.docs, { linkedDocIds: pool.skip, today: todayISO() });
     const best = Array.isArray(found) ? found[0] : found;
     return best && usableDoc(best) ? best : null;
   }
@@ -4830,7 +4830,7 @@
     const { docs, skip } = invoicePool();
     // The documents are indexed once per pool (F.invoiceMatcher); each row then passes the
     // documents linked or taken at that moment.
-    csv.pool = { from: financeCache.docs, budget, txCount: budget.transactions.length, docs, skip, byId: new Map(docs.map((d) => [d.id, d])), matcher: F.invoiceMatcher(docs) };
+    csv.pool = { from: financeCache.docs, budget, txCount: budget.transactions.length, docs, skip, byId: new Map(docs.map((d) => [d.id, d])), matcher: F.invoiceMatcher(docs, { today: todayISO() }) };
     return csv.pool;
   }
   const csvMatchTx = (row) => ({ date: row.date, amount: row.amount, payee: row.bankPayee || row.payee, memo: row.note });
@@ -5065,6 +5065,9 @@
     }
     const pool = csvInvoicePool();
     if (changed && csv.matchedWith !== pool) changed = null; // new documents: match every row
+    // A document open credit notes are taken off (M-2): taking it or giving it back moves the
+    // credit to another of that party's documents, whose amount left changes. Every row again.
+    if (changed && pool && typeof pool.matcher.nets === 'function' && changed.docs.some((d) => pool.matcher.nets(d.id))) changed = null;
     if (!changed) csv.matchedWith = pool;
     const taken = new Set([...csv.docPicks.values()].map((p) => p.id));
     const passPool = pool && { docs: pool.docs, matcher: pool.matcher, skip: new Set([...pool.skip, ...taken]) };
@@ -6936,8 +6939,15 @@
     $(`#co-${key}-note`).innerHTML = rows.length
       ? `${esc(plural(rows.length, side === 'sale' ? 'open invoice' : 'open bill'))}${lateRows ? ` · <span class="co-bad">${lateRows} overdue</span>` : ''}`
       : '';
+    // Open credit notes with no open document of the same party left to go against: listed,
+    // never taken off another party's documents, and left out of the total.
+    const left = (Array.isArray(res.leftover) ? res.leftover : []).filter((c) => c && Number(c.amount) > 0);
+    const noteName = (c) => `${c.number ? String(c.number) : 'No number'}${c.party && typeof c.party.name === 'string' && c.party.name.trim() ? ` from ${c.party.name.trim()}` : ''}`;
+    const leftHtml = left.length
+      ? `<p class="co-period co-leftover">${left.length === 1 ? 'An open credit note is' : `${left.length} open credit notes are`} not taken off anything: no open ${side === 'sale' ? 'invoice of the same client' : 'bill of the same supplier'} is left. ${left.slice(0, 5).map((c) => esc(`${noteName(c)}, ${eur(c.amount)}${Number(c.total) > c.amount ? ` left of ${eur(c.total)}` : ''}`)).join('; ')}${left.length > 5 ? `; and ${left.length - 5} more` : ''}. ${left.length === 1 ? 'It is' : 'They are'} left out of the total.</p>`
+      : '';
     if (!rows.length) {
-      $(`#co-${key}-table`).innerHTML = `<p class="co-none">${side === 'sale' ? 'Nothing is owed to you right now.' : 'No bills to pay right now.'}</p>`;
+      $(`#co-${key}-table`).innerHTML = `<p class="co-none">${side === 'sale' ? 'Nothing is owed to you right now.' : 'No bills to pay right now.'}</p>${leftHtml}`;
       return;
     }
     const vatTotal = rows.reduce((t, r) => t + (Number(r.vat) || 0), 0);
@@ -6972,7 +6982,7 @@
       <tbody>${body}</tbody>
       <tfoot><tr><th scope="row" colspan="3">Total${res.overdueTotal ? ` <span class="co-foot-late">· ${esc(eur(res.overdueTotal))} overdue</span>` : ''}</th>
         <td class="num co-out" id="co-${key}-total">${esc(eur(res.total))}</td><td class="num co-vat" data-label="IVA">${esc(eur(vatTotal))}</td></tr></tfoot>
-    </table>${Number(res.credited) > 0 ? `<p class="co-period co-credit-note">Open credit notes (${esc(eur(res.credited))}) are taken off the same ${side === 'sale' ? "client's" : "supplier's"} open ${side === 'sale' ? 'invoices' : 'bills'}, earliest due first: the CRM does not say which one each belongs to.</p>` : ''}`;
+    </table>${Number(res.credited) > 0 ? `<p class="co-period co-credit-note">Open credit notes (${esc(eur(res.credited))}) are taken off the same ${side === 'sale' ? "client's" : "supplier's"} open ${side === 'sale' ? 'invoices' : 'bills'}, earliest due first: the CRM does not say which one each belongs to.</p>` : ''}${leftHtml}`;
   }
 
   // The envelope IVA is kept in: the one picked on this device, else "IVA a entregar" by name.
@@ -7152,17 +7162,23 @@
   function drawCash(run, fc) {
     const months = run.months;
     const burn = Number(run.avgMonthlyBurn) || 0;
+    // The average is of the complete months since the first transaction, up to 3 (CO-9): with
+    // none yet there is nothing to divide by, which is not "cash is not running down".
+    const counted = Number.isInteger(run.monthsCounted) ? run.monthsCounted : 3;
+    const span = counted === 1 ? 'the last complete month' : `the last ${counted} complete months`;
     $('#co-cash-note').textContent = 'Next 90 days';
     $('#co-runway').innerHTML = `
       <div class="co-kpi-label">Runway</div>
       <div class="co-big${months !== null && months < 3 ? ' short' : ''}">${months === null ? '—' : `${esc(fmtNum(months))} <small>${months === 1 ? 'month' : 'months'}</small>`}</div>
       <dl class="co-dl">
         <div><dt>Cash on budget accounts</dt><dd${run.cash < 0 ? ' class="co-bad"' : ''}>${esc(money(run.cash))}</dd></div>
-        <div><dt>${burn >= 0 ? 'Average net outflow a month' : 'Average net inflow a month'}</dt><dd>${esc(money(Math.abs(burn)))}</dd></div>
+        <div><dt>${burn >= 0 ? 'Average net outflow a month' : 'Average net inflow a month'}</dt><dd>${counted ? esc(money(Math.abs(burn))) : '<span class="co-muted">not known yet</span>'}</dd></div>
       </dl>
-      <p class="co-period">${months === null
-        ? 'Money in covered money out over the last 3 months, so cash is not running down.'
-        : 'Cash divided by the average net outflow of the last 3 complete months.'}</p>`;
+      <p class="co-period">${!counted
+        ? `Not enough history yet: runway needs a complete month of transactions${run.countsFrom ? `, so it starts counting on ${esc(fmtDate(run.countsFrom))}` : ' on budget accounts'}.`
+        : months === null
+          ? `Money in covered money out over ${span}, so cash is not running down.`
+          : `Cash divided by the average net outflow of ${span}.`}</p>`;
     const pts = Array.isArray(fc.points) ? fc.points : [];
     if (pts.length) {
       Charts.lines($('#co-forecast-chart'), {

@@ -1539,6 +1539,8 @@ check('tx-invoice-ineligible-kinds', async (page, ctx) => {
     if (await page.locator('#tx-invoice .inv-suggest').count()) throw new Error('a repeating transaction shows an invoice hint');
     await page.selectOption('#tx-form select[name="repeat"]', '');
     await page.check('#tx-form input[name="kind"][value="spend"]', { force: true });
+    // Accepting above made the client the payee: a bill from another party is not suggested for it (CO-7).
+    await page.fill('#tx-form input[name="payee"]', '');
     await page.fill('#tx-form input[name="amount"]', '492.00');
     await page.waitForSelector('#tx-invoice .inv-suggest button', { timeout: 3000 });
     await page.click('#split-toggle');
@@ -8689,6 +8691,111 @@ check('invite-link-replaced-and-claimed', async (page, ctx) => {
     if (o.errors.length) throw new Error(`page errors: ${o.errors.join(' | ')}`);
   } finally {
     await o.context.close();
+  }
+});
+
+// ---- 0.4.2 Company fixes ----
+// The IVA tile's amount and a Company text, as shown.
+const coIvaTile = (page) => page.evaluate(() => {
+  const t = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : '');
+  const tile = [...document.querySelectorAll('#co-kpis .co-kpi')].find((k) => /IVA/.test(t(k.querySelector('.co-kpi-label'))));
+  return t(tile && tile.querySelector('.co-kpi-value'));
+});
+const coFmtDate = (page, d) => page.evaluate((iso) => {
+  const [y, m, day] = iso.split('-').map(Number);
+  const o = { day: 'numeric', month: 'short' };
+  if (y !== new Date().getFullYear()) o.year = 'numeric';
+  return new Date(y, m - 1, day).toLocaleDateString(undefined, o);
+}, d);
+
+// CO-9: with no complete month of history yet, Runway says so and when it starts counting,
+// instead of "cash is not running down"; with 3 complete months it says which months it averages.
+check('company-runway-no-history', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  const Bm = require('../src/budget.js');
+  const b = Bm.create();
+  const month = coDay(0).slice(0, 7);
+  const last = Bm.shiftMonth(month, -1);
+  const acct = Bm.addAccount(b, { name: 'Conta empresa', balance: 3000000, date: `${last}-01` });
+  const supply = Bm.addEnvelope(b, { name: '📦 Fornecedores', group: 'Negócio' });
+  for (const m of [last, month]) {
+    Bm.addTransaction(b, { kind: 'income', date: `${m}-01`, payee: 'Cliente Exemplo Lda', amount: 200000, accountId: acct.id });
+    Bm.addTransaction(b, { kind: 'spend', date: `${m}-01`, payee: 'Fornecedor Alfa Lda', amount: 500000, envelopeId: supply.id, accountId: acct.id });
+  }
+  if (Bm.ensureGroupColors) Bm.ensureGroupColors(b);
+  const budget = JSON.parse(JSON.stringify(b));
+  await withCompany(page, ctx, { budget }, async (st) => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    const runway = () => coText(page, '#co-runway');
+    const r = await runway();
+    const from = await coFmtDate(page, `${Bm.shiftMonth(last, 2)}-01`);
+    if (/not running down/.test(r)) throw new Error(`with one month of history, Runway says cash is not running down: "${r}"`);
+    if (!r.includes(`Not enough history yet: runway needs a complete month of transactions, so it starts counting on ${from}.`)) throw new Error(`Runway reads "${r}", expected it to say it starts counting on ${from}`);
+    if (!/Average net outflow a month\s*not known yet/.test(r)) throw new Error(`the average reads as known: "${r}"`);
+    // The usual fixture: transactions from 3 months ago, the first of them partial (it may start
+    // mid-month), so the average is of the 2 complete months since, and says so.
+    const full = coBudget();
+    for (const k of Object.keys(budget)) delete budget[k];
+    Object.assign(budget, full);
+    await st.reload();
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    const r3 = await runway();
+    if (!r3.includes('Cash divided by the average net outflow of the last 2 complete months.')) throw new Error(`Runway with 2 complete months reads "${r3}"`);
+  });
+});
+
+// Open credit notes that no open invoice of the same party is left for: listed under the table,
+// never taken off another party's invoices, and not in the total.
+check('company-leftover-credit-note', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  const docs = coDocs();
+  const nc = docs.find((d) => d.id === 'moloni:NC 26/12');
+  docs.push({ ...nc, id: 'moloni:NC 26/14', number: 'NC 26/14', party: { name: 'Cliente Sem Faturas Lda', nif: '500000099', country: 'PT' },
+    status: 'open', paid_amount: 0, net: 20000, vat: [{ rate: 23, base: 20000, amount: 4600 }], total: 24600 });
+  await withCompany(page, ctx, { docs }, async () => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    const note = await coText(page, '#co-owed .co-leftover');
+    const total = await coText(page, '#co-owed-total');
+    const want = `NC 26/14 from Cliente Sem Faturas Lda, ${await coMoney(page, 24600)}`;
+    if (!note || !note.includes(want) || !/left out of the total/.test(note)) throw new Error(`the credit note with nothing to go against is not listed: "${note}"`);
+    if (total !== await coMoney(page, 459700)) throw new Error(`Owed total ${total}, expected ${await coMoney(page, 459700)} (the credit note is not taken off anything)`);
+    if (await coText(page, '#co-bills .co-leftover')) throw new Error('Bills to pay lists a leftover credit note');
+  });
+});
+
+// M-2: a bank row for what is left of an invoice after the client's open credit note is suggested,
+// and taking the invoice moves the credit note on to the client's next invoice: rows are matched again.
+check('csv-invoice-net-of-credit-note', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const [ft] = FICTIONAL_DOCS();
+  const extraDocs = [
+    { ...ft, id: 'moloni:FT 26/290', number: 'FT 26/290', date: isoDay(-2), due_date: isoDay(20), net: 50000, vat: [{ rate: 23, base: 50000, amount: 11500 }], total: 61500 },
+    { ...ft, id: 'moloni:NC 26/9', kind: 'sale_credit_note', number: 'NC 26/9', date: isoDay(-3), due_date: null, net: 20000, vat: [{ rate: 23, base: 20000, amount: 4600 }], total: 24600 },
+  ];
+  const mock = await mockCompany(page, { extraDocs });
+  // 1,230.00: FT 26/284 in full. 369.00: FT 26/290 less the credit note, once FT 26/284 is taken.
+  // 984.00: FT 26/284 less the credit note (246.00 taken off the client's earliest due invoice).
+  const csvText = `Date,Description,Amount\n${isoDay(0)},TRF CLIENTE EXEMPLO LDA,1230.00\n${isoDay(0)},TRF CLIENTE EXEMPLO LDA,369.00\n${isoDay(-1)},TRF CLIENTE EXEMPLO LDA,984.00\n`;
+  const hints = () => page.$$eval('#csv-dialog .inv-slot', (els) => els.map((s) => {
+    const h = s.querySelector('.inv-suggest');
+    return h ? `${h.classList.contains('linked') ? 'linked' : 'suggest'} ${(h.querySelector('.inv-text').textContent.match(/F[TC] \d+\/\d+/) || [''])[0]}` : '';
+  }).join(','));
+  try {
+    await page.evaluate(() => document.querySelector('[data-action="bank-import"]').click());
+    await page.waitForSelector('#csv-dialog[open] #csv-file', { state: 'attached', timeout: 3000 });
+    await page.setInputFiles('#csv-file', { name: 'extrato.csv', mimeType: 'text/csv', buffer: Buffer.from(csvText) });
+    await page.waitForSelector('#csv-dialog .inv-slot[data-inv="0"] .inv-suggest', { timeout: 3000 });
+    await page.waitForTimeout(200);
+    if (await hints() !== 'suggest FT 26/284,,suggest FT 26/284') throw new Error(`before: ${await hints()}`);
+    await page.click('#csv-dialog .inv-slot[data-inv="0"] button');
+    if (await hints() !== 'linked FT 26/284,suggest FT 26/290,') throw new Error(`after taking FT 26/284 in full: ${await hints()}`);
+    await page.click('#csv-dialog .inv-slot[data-inv="0"] button'); // Unlink
+    if (await hints() !== 'suggest FT 26/284,,suggest FT 26/284') throw new Error(`after unlinking: ${await hints()}`);
+  } finally {
+    await mock.done();
   }
 });
 

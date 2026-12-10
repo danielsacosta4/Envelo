@@ -109,6 +109,7 @@
 #view-company .co-prev-total { padding-top: 8px; border-top: var(--bw-thin) solid var(--rule); }
 #view-company .co-prev + .co-prev-total { margin-top: 8px; }
 #view-company #co-iva-more .co-period { margin: 10px 0 0; }
+#view-company .co-leftover { margin: 10px 0 0; }
 #view-company .co-env-pick { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; margin-top: 16px; min-width: 0; }
 #view-company .co-env-pick label { color: var(--muted); font: 600 13px/1.3 var(--font-ui); }
 #view-company .co-env-pick select {
