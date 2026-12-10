@@ -3905,64 +3905,104 @@ check('csv-accept-updates-other-rows', async (page, ctx) => {
 const savedToMock = (page) => page.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent), null, { timeout: 4000 }).catch(() => {});
 
 // C3: Reconcile shows, prefills and compares one balance: the one up to the reconcile date (today
-// unless changed), and says which date. The demo's Checking has rows dated after today, so
-// accepting the prefilled amount must book no adjustment. Saves are intercepted.
+// unless changed), and says which date. The loaded budget gets an account of its own with a row
+// before and a row after the page's today (so any day of the month works), and accepting the
+// prefilled amount must book no adjustment. What is compared is always the figure in the field:
+// if the budget changes while the dialog is open (Ctrl+Z), an untouched submit is not "matches".
+// Saves are intercepted.
 check('reconcile-later-dated', async (page, ctx) => {
   if (!MATCH_ONCE(ctx)) return;
+  const B = require('../src/budget.js');
   const mock = await mockCompany(page);
+  const NAME = 'Reconcile test';
+  const today = await page.evaluate(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; });
+  const day = (n) => { const d = new Date(`${today}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  await page.route('**/api/budget', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const res = await route.fetch();
+    const body = await res.json();
+    const b = B.fromJSON(body.budget, { trusted: true });
+    const env = b.envelopes.find((e) => !B.isInbox(e) && !B.isHidden(b, e));
+    const acct = B.addAccount(b, { name: NAME, balance: 100000, date: day(-20) });
+    B.addTransaction(b, { kind: 'spend', date: day(-2), payee: 'Earlier', amount: 4000, envelopeId: env.id, accountId: acct.id });
+    B.addTransaction(b, { kind: 'spend', date: day(3), payee: 'Later', amount: 2500, envelopeId: env.id, accountId: acct.id });
+    return route.fulfill({ response: res, json: { ...body, budget: b } });
+  });
   try {
-    const today = isoDay(0);
-    const later = isoDay(400);
-    // Worked out from the saved budget (the page's own copy is private).
-    const bal = await page.evaluate(async ([day, far]) => {
-      const res = await fetch('/api/budget');
-      const b = Budget.fromJSON((await res.json()).budget, { trusted: true });
-      const a = b.accounts.find((x) => x.name === 'Checking');
-      const upTo = Budget.accountBalance(b, a.id, day);
-      const all = Budget.accountBalance(b, a.id, far);
-      return {
-        id: a.id, upTo, all,
-        upToInput: Budget.toInput(upTo), allInput: Budget.toInput(all),
-        upToMoney: Budget.formatMoney(upTo, b.currency), allMoney: Budget.formatMoney(all, b.currency),
-        adjustments: b.transactions.filter((t) => t.accountId === a.id && t.adjustment).length,
-      };
-    }, [today, later]);
-    if (bal.upTo === bal.all) throw new Error('fixture: Checking has no rows dated after today');
-    await page.evaluate(() => { const els = [...document.querySelectorAll('[data-view="accounts"]')]; (els.find((e) => e.offsetParent) || els[0]).click(); });
-    await page.waitForSelector('#view-accounts:not([hidden])', { timeout: 3000 });
-    await page.click(`#accounts-list [data-action="reconcile"][data-id="${bal.id}"]`);
-    await page.waitForSelector('#reconcile-dialog[open]', { timeout: 3000 });
+    await page.reload();
+    await page.waitForSelector('[data-view="budget"]', { state: 'attached' });
+    await page.waitForTimeout(400);
+    const fmt = (c) => page.evaluate((x) => Budget.formatMoney(x, 'EUR'), c);
+    const upToMoney = await fmt(96000);
+    const allMoney = await fmt(93500);
+    const open = async () => {
+      await page.evaluate(() => { const els = [...document.querySelectorAll('[data-view="accounts"]')]; (els.find((e) => e.offsetParent) || els[0]).click(); });
+      await page.waitForSelector('#view-accounts:not([hidden])', { timeout: 3000 });
+      const acctId = await page.evaluate((n) => {
+        const row = [...document.querySelectorAll('#accounts-list .account-row')].find((x) => x.querySelector('.env-link').textContent === n);
+        return row ? row.querySelector('[data-action="reconcile"]').dataset.id : null;
+      }, NAME);
+      if (!acctId) throw new Error(`fixture: no "${NAME}" account`);
+      await page.click(`#accounts-list [data-action="reconcile"][data-id="${acctId}"]`);
+      await page.waitForSelector('#reconcile-dialog[open]', { timeout: 3000 });
+      return acctId;
+    };
     const read = () => page.evaluate(() => {
       const f = document.getElementById('reconcile-form');
       return { info: document.getElementById('reconcile-info').textContent, bank: f.bank.value, date: f.date.value };
     });
+    const toastNow = () => page.evaluate(() => (document.getElementById('toast') || {}).textContent || '');
+    const submit = async () => {
+      await page.click('#reconcile-form button[type="submit"]');
+      await page.waitForFunction(() => !document.querySelector('#reconcile-dialog[open]'), null, { timeout: 3000 });
+      return toastNow();
+    };
+    const id = await open();
+    const adjOf = (b) => b.transactions.filter((t) => t.accountId === id && t.adjustment).map((t) => t.amount);
     let r = await read();
     if (r.date !== today) throw new Error(`the date is ${r.date}, expected today ${today}`);
-    if (r.bank !== bal.upToInput) throw new Error(`prefilled ${r.bank}, expected the balance up to today ${bal.upToInput} (all dates: ${bal.allInput})`);
-    if (!r.info.includes(bal.upToMoney)) throw new Error(`the dialog shows "${r.info}", expected ${bal.upToMoney}`);
+    if (r.bank !== '960.00') throw new Error(`prefilled ${r.bank}, expected the balance up to today 960.00 (all dates: 935.00)`);
+    if (!r.info.includes(upToMoney)) throw new Error(`the dialog shows "${r.info}", expected ${upToMoney}`);
     if (!/today/i.test(r.info)) throw new Error(`the dialog does not say which date: "${r.info}"`);
-    if (r.info.includes(bal.allMoney)) throw new Error(`the dialog still shows the all-dates balance: "${r.info}"`);
+    if (r.info.includes(allMoney)) throw new Error(`the dialog still shows the all-dates balance: "${r.info}"`);
     // A later date: the shown balance and the prefill follow it.
-    await page.fill('#reconcile-form input[name="date"]', later);
+    await page.fill('#reconcile-form input[name="date"]', day(10));
     r = await read();
-    if (r.bank !== bal.allInput || !r.info.includes(bal.allMoney)) throw new Error(`as of ${later}: prefilled ${r.bank}, "${r.info}"; expected ${bal.allInput}`);
+    if (r.bank !== '935.00' || !r.info.includes(allMoney)) throw new Error(`as of ${day(10)}: prefilled ${r.bank}, "${r.info}"; expected 935.00`);
     // A number the user typed is kept when the date changes.
     await page.fill('#reconcile-form input[name="bank"]', '123.45');
     await page.fill('#reconcile-form input[name="date"]', today);
     r = await read();
     if (r.bank !== '123.45') throw new Error(`the typed balance became ${r.bank} when the date changed`);
-    if (!r.info.includes(bal.upToMoney)) throw new Error(`back to today the dialog shows "${r.info}"`);
+    if (!r.info.includes(upToMoney)) throw new Error(`back to today the dialog shows "${r.info}"`);
     // Accepting Envelo's number books nothing.
-    await page.fill('#reconcile-form input[name="bank"]', bal.upToInput);
-    await page.click('#reconcile-form button[type="submit"]');
-    await page.waitForFunction(() => !document.querySelector('#reconcile-dialog[open]'), null, { timeout: 3000 });
-    const toastText = await page.evaluate(() => (document.getElementById('toast') || {}).textContent || '');
+    await page.fill('#reconcile-form input[name="bank"]', '960.00');
+    let toastText = await submit();
     if (!/matches your bank/.test(toastText)) throw new Error(`toast after accepting the prefill: "${toastText}"`);
-    const saved = await waitSaved(mock, (b) => (b.accounts.find((a) => a.id === bal.id) || {}).reconciledAt === today);
-    const adj = saved.transactions.filter((t) => t.accountId === bal.id && t.adjustment).length;
-    if (adj !== bal.adjustments) throw new Error(`accepting the prefilled balance added ${adj - bal.adjustments} adjustment(s)`);
-    if (saved.accounts.find((a) => a.id === bal.id).reconciledBalance !== bal.upTo) throw new Error('the reconciled balance is not the balance up to today');
+    let saved = await waitSaved(mock, (b) => (b.accounts.find((a) => a.id === id) || {}).reconciledAt === today);
+    if (adjOf(saved).length) throw new Error(`accepting the prefilled balance added adjustments ${adjOf(saved)}`);
+    if (saved.accounts.find((a) => a.id === id).reconciledBalance !== 96000) throw new Error('the reconciled balance is not the balance up to today');
+    // A different bank balance books the difference.
+    await open();
+    await page.fill('#reconcile-form input[name="bank"]', '970.00');
+    toastText = await submit();
+    if (!/adjustment of €10\.00/.test(toastText)) throw new Error(`toast for 970.00: "${toastText}"`);
+    saved = await waitSaved(mock, (b) => adjOf(b).length === 1);
+    // The budget changes under the open dialog (Ctrl+Z undoes that adjustment): the untouched
+    // 970.00 is compared with Envelo's 960.00 of now, not taken as a match.
+    await open();
+    r = await read();
+    if (r.bank !== '970.00') throw new Error(`prefilled ${r.bank} after the adjustment, expected 970.00`);
+    await page.focus('#reconcile-form button[type="submit"]');
+    await page.keyboard.press('Control+z');
+    await page.waitForFunction(() => /Undone/.test((document.getElementById('toast') || {}).textContent || ''), null, { timeout: 3000 });
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !document.querySelector('#reconcile-dialog[open]'), null, { timeout: 3000 });
+    toastText = await toastNow();
+    if (!/adjustment of €10\.00/.test(toastText)) throw new Error(`untouched submit after the budget changed: "${toastText}", expected an adjustment of €10.00`);
+    await waitSaved(mock, (b) => adjOf(b).length === 1 && b.accounts.find((a) => a.id === id).reconciledBalance === 97000);
   } finally {
+    await savedToMock(page);
     await mock.done();
   }
 });

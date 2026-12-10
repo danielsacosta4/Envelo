@@ -2682,13 +2682,13 @@
     $('#reconcile-dialog').showModal();
   }
   $('#reconcile-form').date.addEventListener('input', showReconcileBalance);
+  $('#reconcile-form').date.addEventListener('change', showReconcileBalance);
 
   $('#reconcile-form').addEventListener('submit', (ev) => {
     ev.preventDefault();
     const f = ev.target;
-    // Envelo's own number, accepted as it was offered, matches by definition: never an adjustment.
-    const accepted = f.bank.value === reconcilePrefill && /^\d{4}-\d{2}-\d{2}$/.test(f.date.value);
-    const bank = accepted ? B.accountBalance(budget, reconcilingAccount, f.date.value) : B.parseMoney(f.bank.value);
+    // The figure in the field against Envelo's balance for that date now (reconcileAccount).
+    const bank = B.parseMoney(f.bank.value);
     let diff = 0;
     const snapshot = JSON.stringify(budget);
     try {
