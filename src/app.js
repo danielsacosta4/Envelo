@@ -5148,7 +5148,9 @@
     $('#target-error').hidden = true;
     fillEnvFields(f, 'envName', { name: env.name, group: env.group, parentId: env.parentId, selfId: env.id });
     $('#add-sub-btn').hidden = !!env.parentId;
-    f.carryOverspending.checked = !!env.carryOverspending;
+    carryMonth = month;
+    f.carryOverspending.checked = B.carriesIn(env, month);
+    syncCarryText();
     f.envHidden.checked = !!env.hidden;
     const others = budget.envelopes.filter((e) => e.id !== envId);
     const used = budget.transactions.some((t) => t.envelopeId === envId)
@@ -5176,6 +5178,20 @@
   }
   $('#target-form').type.addEventListener('change', syncTargetFields);
 
+  // The carry box says from which month overspending carries: where the
+  // carrying that reaches the month on screen started, or that month itself
+  // (ticking or unticking the box changes that month on, never earlier ones).
+  let carryMonth = null;
+  function syncCarryText() {
+    const f = $('#target-form');
+    const env = budget.envelopes.find((e) => e.id === editingTarget);
+    const span = env && f.carryOverspending.checked ? B.carrySpan(budget, env, carryMonth) : null;
+    $('#carry-text').textContent = !span ? `Carry overspending from ${fmtMonth(carryMonth)}`
+      : span.until === span.from ? `Carry overspending in ${fmtMonth(span.from)}`
+        : `Carry overspending from ${fmtMonth(span.from)}${span.until ? ` until ${fmtMonth(span.until)}` : ''}`;
+  }
+  $('#target-form').carryOverspending.addEventListener('change', syncCarryText);
+
   $('#target-form').addEventListener('submit', (ev) => {
     ev.preventDefault();
     const f = ev.target;
@@ -5194,7 +5210,7 @@
     }
     const problem = tryChange(() => {
       B.updateEnvelope(budget, editingTarget, {
-        ...readEnvFields(f, 'envName'), carryOverspending: f.carryOverspending.checked,
+        ...readEnvFields(f, 'envName'), carryOverspending: f.carryOverspending.checked, month: carryMonth,
         hidden: f.envHidden.checked,
       });
       B.setTarget(budget, editingTarget, target);

@@ -4371,6 +4371,96 @@ check('studio-card-focus-ring', async (page, ctx) => {
   if (bad.length) throw new Error(bad.join('; '));
 });
 
+// 0.4.1 CARRY (I5): the envelope dialog says from which month overspending
+// carries; ticking or unticking it changes that month on, never earlier ones.
+// The demo's Fun money is overspent by 13.00 this month.
+check('carry-overspending-dialog', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  const nav = async (action) => {
+    await page.evaluate((a) => {
+      const els = [...document.querySelectorAll(`[data-action="${a}"]`)];
+      (els.find((e) => e.offsetParent !== null) || els[0]).click();
+    }, action);
+    await page.waitForTimeout(150);
+  };
+  const rta = () => page.$eval('#kpis .kpi.rta .amount', (el) => el.textContent.trim());
+  const funAvail = () => page.evaluate(() => {
+    const link = [...document.querySelectorAll('#envelope-rows .env-link')].find((b) => b.textContent === 'Fun money');
+    const chip = link && link.closest('.env-row').querySelector('.avail');
+    return chip ? chip.textContent.trim() : '';
+  });
+  const openDialog = async () => {
+    await selectEnv(page, 'Fun money');
+    await page.click('#inspector-detail [data-action="edit-target"]');
+    await page.waitForSelector('#target-dialog[open]', { timeout: 3000 });
+  };
+  const box = () => page.evaluate(() => {
+    const f = document.getElementById('target-form');
+    const text = document.getElementById('carry-text');
+    return { checked: f.carryOverspending.checked, text: text ? text.textContent.replace(/\s+/g, ' ').trim() : '(no #carry-text)' };
+  });
+  const save = async () => {
+    await page.click('#target-form button[type="submit"]');
+    await page.waitForFunction(() => !document.querySelector('#target-dialog[open]'), null, { timeout: 3000 });
+  };
+  const { now, fm } = await page.evaluate(() => {
+    const d = new Date();
+    const [y, m] = [d.getFullYear(), d.getMonth()];
+    const name = (k) => new Date(y, m + k, 1).toLocaleString(undefined, { month: 'short', year: 'numeric' });
+    return { now: `${y}-${String(m + 1).padStart(2, '0')}`, fm: { now: name(0), next: name(1) } };
+  });
+  const expect = (got, want, what) => { if (got !== want) throw new Error(`${what}: "${got}", expected "${want}"`); };
+  try {
+    // Before: this month, last month, and next month (which pays for the 13.00).
+    const before = { now: await rta(), fun: await funAvail() };
+    await nav('prev-month'); before.prev = await rta();
+    await nav('next-month'); await nav('next-month'); before.next = await rta();
+    await nav('prev-month');
+    if (before.next === before.now) throw new Error(`next month's Ready to Assign ${before.next} does not pay for the overspending`);
+    // Ticked this month: "from <this month>", saved as a range from it.
+    await openDialog();
+    let r = await box();
+    if (r.checked) throw new Error('the carry box is ticked before ticking it');
+    expect(r.text, `Carry overspending from ${fm.now}`, 'unticked label');
+    await page.check('#target-form input[name="carryOverspending"]');
+    expect((await box()).text, `Carry overspending from ${fm.now}`, 'label after ticking');
+    await save();
+    const saved = await waitSaved(mock, (b) => b.envelopes.some((e) => e.name === 'Fun money' && Array.isArray(e.carryRanges)));
+    const fun = saved.envelopes.find((e) => e.name === 'Fun money');
+    expect(JSON.stringify(fun.carryRanges), JSON.stringify([{ from: now }]), 'saved carry months');
+    if (fun.carryOverspending) throw new Error('the all-months flag was saved');
+    // This month and last month read as before; next month keeps the 13.00 in Fun money.
+    expect(await rta(), before.now, "this month's Ready to Assign");
+    expect(await funAvail(), before.fun, "this month's Fun money");
+    await nav('prev-month'); expect(await rta(), before.prev, "last month's Ready to Assign");
+    await nav('next-month'); await nav('next-month');
+    expect(await rta(), before.now, "next month's Ready to Assign (the overspending stays in Fun money)");
+    expect(await funAvail(), before.fun, "next month's Fun money");
+    // Next month: ticked, "from <this month>". Unticked there: "from <next month>".
+    await openDialog();
+    r = await box();
+    if (!r.checked) throw new Error('the carry box is not ticked next month');
+    expect(r.text, `Carry overspending from ${fm.now}`, 'ticked label next month');
+    await page.uncheck('#target-form input[name="carryOverspending"]');
+    expect((await box()).text, `Carry overspending from ${fm.next}`, 'label after unticking next month');
+    await save();
+    const saved2 = await waitSaved(mock, (b) => { const e = b.envelopes.find((x) => x.name === 'Fun money'); return e && JSON.stringify(e.carryRanges) !== JSON.stringify([{ from: now }]); });
+    expect(JSON.stringify(saved2.envelopes.find((e) => e.name === 'Fun money').carryRanges), JSON.stringify([{ from: now, until: now }]), 'saved after unticking');
+    expect(await rta(), before.now, "next month's Ready to Assign after unticking");
+    // Back to this month: it still carries, this month only.
+    await nav('prev-month');
+    await openDialog();
+    r = await box();
+    if (!r.checked) throw new Error('the carry box is not ticked this month after unticking next month');
+    expect(r.text, `Carry overspending in ${fm.now}`, 'label for one month');
+    await page.click('#target-form [data-action="close-target"]');
+    expect(await rta(), before.now, "this month's Ready to Assign at the end");
+  } finally {
+    await mock.done();
+  }
+});
+
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
   const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });
