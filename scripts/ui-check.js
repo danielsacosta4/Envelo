@@ -5887,6 +5887,29 @@ check('reloaded-tab-opens-own-copy', async (page, ctx) => {
   }
 });
 
+// Re-review of I28: Undo clicked with nothing focused leaves the page where it was (focus goes to
+// the heading without scrolling to it).
+check('undo-keeps-scroll', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width === 1000) return;
+  await withFakeSaves(page, (route) => coJson(route, { revision: 1, savedAt: new Date().toISOString() }), async () => {
+    const inputs = page.locator('#envelope-rows input[data-env]:visible');
+    const last = inputs.nth((await inputs.count()) - 1);
+    await last.scrollIntoViewIfNeeded();
+    await last.fill('5.67');
+    await last.press('Enter');
+    await page.waitForSelector('#toast.show button', { timeout: 4000 });
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    const y0 = await page.evaluate(() => Math.round(window.scrollY));
+    await page.click('#toast button');
+    await page.waitForTimeout(300);
+    const y1 = await page.evaluate(() => Math.round(window.scrollY));
+    await page.evaluate(() => window.scrollTo(0, 0));
+    if (y0 < 100) throw new Error(`the page did not scroll down for the check (scrollY ${y0})`);
+    // (At 390 the redrawn rows can move it by some 17 px, as in 0.4.0.)
+    if (Math.abs(y1 - y0) > 40) throw new Error(`Undo with the mouse scrolled the page from ${y0} to ${y1}`);
+  });
+});
+
 // ---- runner ----
 
 // 0.4.1 CSS-STUDIO: every text input shows a focus indicator (outline, ring or border change) that stands

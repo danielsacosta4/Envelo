@@ -525,7 +525,7 @@
   }
   const canFocus = (e) => !!e && e.nodeType === 1 && e.isConnected && !e.closest('[inert], [hidden], dialog:not([open])') && e.getClientRects().length > 0;
   // Focus on a control, or on the same control as the page draws it now (the same id, or the same
-  // tag and data-* attributes), else on the heading of the page.
+  // tag and data-* attributes), else on the heading of the page (without scrolling to it).
   function focusAgain(old) {
     let target = canFocus(old) ? old : null;
     if (!target && old && old.nodeType === 1) {
@@ -538,8 +538,10 @@
       const view = document.getElementById(`view-${currentView}`);
       target = [currentView === 'budget' ? $('#month-label') : null, ...(view ? view.querySelectorAll('h1, h2') : []), $('#month-label')].find(canFocus) || null;
       if (target && !target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+      if (target) target.focus({ preventScroll: true });
+      return;
     }
-    if (target) target.focus();
+    target.focus();
   }
   function toast(message, { action = null, onAction = null, ms = 5000 } = {}) {
     const el = $('#toast');
