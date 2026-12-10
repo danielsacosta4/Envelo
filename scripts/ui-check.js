@@ -9440,4 +9440,36 @@ check('company-nav-one-key', async (page, ctx) => {
   });
 });
 
+// FINAL UI m4: a proxy's HTML error page (a 502) for GET /api/crm or /api/finance reads "The server did not answer." on
+// the Company page, not the JSON parser's text.
+check('company-proxy-error-plain', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  await withCompany(page, ctx, {}, async (st) => {
+    const html = (route) => route.fulfill({ status: 502, contentType: 'text/html', body: '<html><body><h1>502 Bad Gateway</h1></body></html>' });
+    const parser = /Unexpected token|JSON|<html|DOCTYPE/i;
+    const isCrm = (u) => u.pathname === '/api/crm';
+    await page.route(isCrm, html);
+    try {
+      await st.reload();
+      await coOpen(page, 'company');
+      await coState(page, 'offline');
+      const msg = await coText(page, '#co-message');
+      if (!/could not reach its server/.test(msg) || !/The server did not answer\./.test(msg) || parser.test(msg)) throw new Error(`/api/crm answers a 502 page: "${msg}"`);
+    } finally {
+      await page.unroute(isCrm, html);
+    }
+    const isFinance = (u) => u.pathname === '/api/finance';
+    await page.route(isFinance, html);
+    try {
+      await st.reload();
+      await coOpen(page, 'company');
+      await coState(page, 'error');
+      const alert = await coText(page, '#co-alert');
+      if (!/The documents could not be loaded: The server did not answer\./.test(alert) || parser.test(alert)) throw new Error(`/api/finance answers a 502 page: "${alert}"`);
+    } finally {
+      await page.unroute(isFinance, html);
+    }
+  });
+});
+
 main().catch((err) => { console.error(err); process.exit(1); });

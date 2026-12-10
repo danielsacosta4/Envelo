@@ -6433,6 +6433,10 @@
   // A request that never reached the server (fetch rejects), as opposed to an answer with an error.
   const isOffline = (err) => !!err && !err.status
     && (navigator.onLine === false || (err.name === 'TypeError' && /fetch|network|load failed/i.test(String(err.message))));
+  // An error in plain words. A proxy's error page (HTML, say a 502) fails in api() as it is parsed, before
+  // its status is read: an error that is a SyntaxError or has no status says the server did not answer.
+  const plainError = (err, fallback) => (err && (err.name === 'SyntaxError' || (!err.status && !isOffline(err)))
+    ? 'The server did not answer.' : (err && err.message) || fallback);
   const showCompanyNav = (on) => document.querySelectorAll('.nav-company').forEach((el) => { el.hidden = !on; });
   const eur = (c) => B.formatMoney(c, 'EUR');
   const compactEur = (c) => {
@@ -6545,7 +6549,7 @@
       if (err.status !== 404) {
         // Offline, or no answer: keep what is shown. Not known yet, the Company page says why.
         if (!crmKnown) {
-          crmUnreachable = isOffline(err) ? 'offline' : err.message || 'The server did not answer.';
+          crmUnreachable = isOffline(err) ? 'offline' : plainError(err, 'The server did not answer.');
           renderCrm();
         }
         return;
@@ -6648,7 +6652,7 @@
       else applyCrm(res);
     } catch (err) {
       if (epoch !== crmEpoch) return;
-      crmNote = err.message;
+      crmNote = plainError(err, 'The server did not answer.');
     }
     crmBusy = '';
     if (crm.running && crm.configured) {
@@ -6707,7 +6711,7 @@
       ok = true;
     } catch (err) {
       if (epoch !== crmEpoch) return;
-      crmFormError(`${err.message} Paste the token again to retry.`);
+      crmFormError(`${plainError(err, 'The server did not answer.')} Paste the token again to retry.`);
     }
     crmBusy = '';
     invalidateFinance();
@@ -6748,7 +6752,7 @@
       toast(`Disconnected${purge ? ', and the downloaded invoices deleted' : ''}. Revoke the token in the CRM's Settings too.`);
     } catch (err) {
       if (epoch !== crmEpoch) return;
-      crmNote = err.message;
+      crmNote = plainError(err, 'The server did not answer.');
     }
     crmBusy = '';
     renderCrm();
@@ -6835,7 +6839,7 @@
       const docs = await loadFinanceDocs({ force, status: crmKnown ? crm : undefined });
       next = { docs: docs || [], error: '', loading: false };
     } catch (err) {
-      next = { docs: co.docs, error: err.message || 'The documents could not be loaded.', offline: isOffline(err), loading: false };
+      next = { docs: co.docs, error: plainError(err, 'The documents could not be loaded.'), offline: isOffline(err), loading: false };
     }
     if (seq !== coSeq) return;
     co = next;
