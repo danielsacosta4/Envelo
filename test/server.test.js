@@ -1950,7 +1950,8 @@ test('sealed text opens only as ENV2 with its own context', () => {
 });
 
 test('documents and CRM settings belong to one user only', async () => {
-  const t = await crmSetup();
+  // A second account connects the same CRM on 127.0.0.1: allowed for everyone here (CO-12).
+  const t = await crmSetup({ crmLocalNetwork: 'everyone' });
   try {
     await t.connect();
     await t.call('POST', '/api/crm/sync');
@@ -2224,7 +2225,7 @@ test('a missing or unreadable documents file is pulled again from the start', as
 });
 
 test('the scheduled sync skips users that no longer exist', async () => {
-  const t = await crmSetup();
+  const t = await crmSetup({ crmLocalNetwork: 'everyone' }); // the ghost's CRM is on 127.0.0.1 (CO-12)
   try {
     t.crm.token = [CRM_TOKEN, 'ghost-token'];
     await t.connect();
@@ -3849,5 +3850,92 @@ test('with ALLOWED_HOSTS set, a listed proxy\'s X-Forwarded-Host must itself be 
     }
   } finally {
     console.warn = realWarn;
+  }
+});
+
+// ---- 0.4.2: CO-12, the CRM on the server's own network ----
+// A lookup that sends one made-up name to the fake CRM on 127.0.0.1 (no DNS needed).
+const fakeLookup = (name, address) => (hostname, options, callback) => {
+  if (hostname !== name) return require('node:dns').lookup(hostname, options, callback);
+  return options && options.all ? callback(null, [{ address, family: 4 }]) : callback(null, address, 4);
+};
+
+test('CRM on the local network: the owner may connect it, other accounts may not (CO-12)', async () => {
+  const t = await crmSetup({ crmLookup: fakeLookup('crm.example.test', '127.0.0.1') });
+  try {
+    const port = new URL(t.crm.url).port;
+    // The owner (the first account): the LAN CRM keeps working, by address or by a name for it.
+    assert.equal((await t.call('PUT', '/api/crm', { url: 'http://192.168.1.65:8080', token: CRM_TOKEN })).status, 200);
+    assert.equal((await t.connect()).status, 200);
+    const own = await t.call('POST', '/api/crm/sync');
+    assert.equal(own.body.lastError, null);
+    assert.equal(own.body.documentCount, 2);
+    assert.equal((await t.connect(`http://crm.example.test:${port}`)).status, 200);
+    assert.equal((await t.call('POST', '/api/crm/sync')).body.lastError, null);
+
+    const member = client(t.s.base);
+    await member('POST', '/api/register', { email: 'member@example.com', password: 'longenough1' });
+    const before = t.crm.requests.length;
+    for (const url of [t.crm.url, 'http://192.168.1.65:8080', 'http://10.1.2.3', 'http://172.20.0.5:9000', 'http://169.254.169.254',
+      'http://100.64.0.1', 'http://0.0.0.0:8080', 'http://localhost:8080', 'http://crm.localhost', 'http://[::1]:8080',
+      'http://[::ffff:192.168.1.65]:8080', 'http://[fd12:3456::1]', 'http://[fe80::1]', 'http://[64:ff9b::a00:1]', 'https://127.1.2.3']) {
+      const put = await member('PUT', '/api/crm', { url, token: CRM_TOKEN });
+      assert.equal(put.status, 403, url);
+      assert.match(put.body.error, /Only the owner of this Envelo can connect a CRM on its own network/, url);
+    }
+    assert.equal((await member('GET', '/api/crm')).body.configured, false);
+    // A public address is fine; a name that leads to the local network is refused when syncing,
+    // before anything is sent to it, with the same message for every port.
+    assert.equal((await member('PUT', '/api/crm', { url: 'https://crm.example.com', token: CRM_TOKEN })).status, 200);
+    assert.equal((await member('PUT', '/api/crm', { url: `http://crm.example.test:${port}`, token: CRM_TOKEN })).status, 200);
+    const sync = await member('POST', '/api/crm/sync');
+    assert.match(sync.body.lastError, /Only the owner of this Envelo can connect a CRM on its own network/);
+    assert.equal(sync.body.documentCount, 0);
+    assert.equal(t.crm.requests.length, before, 'nothing reached the CRM on 127.0.0.1');
+    assert.equal((await member('PUT', '/api/crm', { url: 'http://crm.example.test:1', token: CRM_TOKEN })).status, 200);
+    assert.equal((await member('POST', '/api/crm/sync')).body.lastError, sync.body.lastError);
+    // The owner's own sync is untouched.
+    assert.equal((await t.call('POST', '/api/crm/sync')).body.lastError, null);
+  } finally {
+    await t.close();
+  }
+});
+
+test('CRM on the local network: CRM_LOCAL_NETWORK=everyone allows it, and a connection saved before 0.4.2 keeps working (CO-12)', async () => {
+  assert.throws(() => createApp({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-test-')), publicDir: ROOT, crmLocalNetwork: 'anyone' }), /CRM_LOCAL_NETWORK must be "owner" or "everyone"/);
+  const t = await crmSetup({ crmLocalNetwork: 'everyone' });
+  try {
+    await t.connect();
+    const member = client(t.s.base);
+    await member('POST', '/api/register', { email: 'member@example.com', password: 'longenough1' });
+    assert.equal((await member('PUT', '/api/crm', { url: t.crm.url, token: CRM_TOKEN })).status, 200);
+    assert.equal((await member('POST', '/api/crm/sync')).body.documentCount, 2);
+    await t.s.close();
+    // Back to the default: the member's connection was saved under the rule, so it now stops.
+    t.s = await startOn(t.s.dataDir);
+    const login = client(t.s.base);
+    await login('POST', '/api/login', { email: 'member@example.com', password: 'longenough1' });
+    assert.match((await login('POST', '/api/crm/sync')).body.lastError, /Only the owner of this Envelo/);
+    await t.s.close();
+    // The same connection as 0.4.1 saved it (no mark): it keeps its address and keeps working,
+    // also with a new token; another local address is refused.
+    const store = require('../server/secure-store.js');
+    const key = Buffer.from(fs.readFileSync(path.join(t.s.dataDir, 'secret.key'), 'utf8').trim(), 'base64');
+    const dbFile = path.join(t.s.dataDir, 'db.json');
+    const db = JSON.parse(store.decrypt(key, fs.readFileSync(dbFile), { context: 'envelo:db' }));
+    assert.equal(db.finance['member@example.com'].crm.checked, true);
+    delete db.finance['member@example.com'].crm.checked;
+    fs.writeFileSync(dbFile, store.encrypt(key, Buffer.from(JSON.stringify(db)), 'envelo:db'));
+    t.s = await startOn(t.s.dataDir);
+    const old = client(t.s.base);
+    await old('POST', '/api/login', { email: 'member@example.com', password: 'longenough1' });
+    const synced = await old('POST', '/api/crm/sync');
+    assert.equal(synced.body.lastError, null);
+    assert.equal(synced.body.documentCount, 2);
+    assert.equal((await old('PUT', '/api/crm', { url: `${t.crm.url}/`, token: CRM_TOKEN })).status, 200);
+    assert.equal((await old('POST', '/api/crm/sync')).body.lastError, null);
+    assert.equal((await old('PUT', '/api/crm', { url: 'http://192.168.1.65:8080', token: CRM_TOKEN })).status, 403);
+  } finally {
+    await t.close();
   }
 });

@@ -6,6 +6,7 @@
 // you ever need more.
 
 const crypto = require('node:crypto');
+const dns = require('node:dns');
 const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
@@ -126,6 +127,37 @@ function crmUrl(value) {
     throw new HttpError(400, 'The CRM address must look like http://192.168.1.65:8080 (no path, no user name or password).');
   }
   return u.href;
+}
+
+// Addresses on this machine or its local network: loopback, private, link-local (cloud metadata
+// included), shared (CGNAT), unique-local, multicast and the like. Only the owner of this Envelo
+// may point the CRM at them (CO-12): from anyone else, Sync's answers ("refused", "not HTTP",
+// "error 404") would map the services on the server's network.
+const CRM_LOCAL_REFUSED = 'Only the owner of this Envelo can connect a CRM on its own network. Use the CRM\'s public address, or ask the owner.';
+const LOCAL_NETS = (() => {
+  const list = new net.BlockList();
+  for (const [a, p] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
+    ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 3]]) list.addSubnet(a, p, 'ipv4');
+  for (const [a, p] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8]]) list.addSubnet(a, p, 'ipv6');
+  return list;
+})();
+function isLocalAddress(addr) {
+  const ip = canonicalIp(addr); // ::ffff:10.0.0.1 is 10.0.0.1
+  if (!ip) return false;
+  if (net.isIPv4(ip)) return LOCAL_NETS.check(ip, 'ipv4');
+  // NAT64 (64:ff9b::/96) reaches the IPv4 address in its last 32 bits.
+  const nat64 = /^0064:ff9b:0000:0000:0000:0000:([0-9a-f]{4}):([0-9a-f]{4})$/.exec(ip);
+  if (nat64) {
+    const n = parseInt(nat64[1] + nat64[2], 16);
+    return LOCAL_NETS.check([n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.'), 'ipv4');
+  }
+  return LOCAL_NETS.check(ip, 'ipv6');
+}
+// The CRM address's host when it is an IP address or "localhost" (no lookup needed): local or not.
+// A name is looked up when connecting (crmGet).
+function crmHostIsLocal(url) {
+  const host = new URL(url).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  return host === 'localhost' || host.endsWith('.localhost') || isLocalAddress(host);
 }
 
 // A date ("YYYY-MM-DD") as it is, or a date and time with "T" or a space
@@ -287,8 +319,10 @@ function cleanHealth(v) {
 // GET a JSON answer from the CRM. The token goes only in the header; error
 // messages are short and never include it. Redirects are not followed (the
 // token would go wherever they point). An abort through `signal` rejects
-// with an error marked `aborted`.
-function crmGet(base, pathAndQuery, token, { timeoutMs, maxBytes, signal }) {
+// with an error marked `aborted`. Without `localOk`, an address on the local
+// network is refused before anything is sent to it, also when a name leads
+// there (looked up with `lookup`, dns.lookup by default).
+function crmGet(base, pathAndQuery, token, { timeoutMs, maxBytes, signal, localOk = true, lookup = dns.lookup }) {
   return new Promise((resolve, reject) => {
     const u = new URL(pathAndQuery, base);
     let done = false;
@@ -314,8 +348,23 @@ function crmGet(base, pathAndQuery, token, { timeoutMs, maxBytes, signal }) {
     timer = setTimeout(() => finish(new Error(`The CRM did not answer within ${timeoutMs / 1000} seconds.`)), timeoutMs);
     const limit = maxBytes >= 1048576 ? `${maxBytes / 1048576} MB` : `${maxBytes / 1024} KB`;
     const tooLarge = () => new Error(`The CRM answer is too large (over ${limit}).`);
+    if (!localOk && crmHostIsLocal(u.href)) { finish(new Error(CRM_LOCAL_REFUSED)); return; }
+    // Every address a name leads to is checked before connecting to any of them.
+    const checkedLookup = (hostname, options, callback) => lookup(hostname, options, (err, address, family) => {
+      if (err) { callback(err, address, family); return; }
+      const all = Array.isArray(address) ? address : [{ address, family }];
+      if (all.some((a) => isLocalAddress(a && a.address))) {
+        const local = new Error(CRM_LOCAL_REFUSED);
+        local.code = 'ELOCAL';
+        callback(local);
+        return;
+      }
+      callback(null, address, family);
+    });
     try {
-      req = (u.protocol === 'https:' ? https : http).request(u, { method: 'GET', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } }, (res) => {
+      // Checked, a connection of its own (no kept-alive socket from another user's sync skips the lookup).
+      const options = { method: 'GET', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, ...(localOk ? { lookup } : { lookup: checkedLookup, agent: false }) };
+      req = (u.protocol === 'https:' ? https : http).request(u, options, (res) => {
         if (res.statusCode !== 200) {
           res.resume();
           const code = res.statusCode;
@@ -341,7 +390,7 @@ function crmGet(base, pathAndQuery, token, { timeoutMs, maxBytes, signal }) {
         });
         res.on('error', () => finish(new Error('The connection to the CRM broke off.')));
       });
-      req.on('error', (err) => finish(new Error(`Could not reach the CRM (${err.code || 'network error'}).`)));
+      req.on('error', (err) => finish(new Error(err.code === 'ELOCAL' ? CRM_LOCAL_REFUSED : `Could not reach the CRM (${err.code || 'network error'}).`)));
       req.end();
     } catch {
       finish(new Error('Could not send the request to the CRM.'));
@@ -585,13 +634,18 @@ function parseCookies(header) {
 //   registration: 'open' | 'invite' | 'closed' (the first account can always register)
 //   crm*, financeMax*: CRM sync timings and per-user document limits (the
 //     defaults above; tests use smaller ones)
+//   crmLocalNetwork: who may connect a CRM on this server's own network:
+//     'owner' (the first account, the default) or 'everyone' (CO-12)
+//   crmLookup: how CRM host names are looked up (dns.lookup; tests fake it)
 //   firstRequestMs: how long a new connection may stay silent (FIRST_REQUEST_MS)
 function createApp({
   dataDir, publicDir, secureCookies = false, keyFile, trustProxy = false, publicOrigin = null, allowedHosts = null, registration = 'invite', receiptQuotaMb = 200, maxTracked = 20000,
   crmTimeoutMs = CRM_TIMEOUT_MS, crmFirstSyncMs = CRM_FIRST_SYNC_MS, crmSyncEveryMs = CRM_SYNC_EVERY_MS, crmSyncWaitMs = CRM_SYNC_WAIT_MS,
   financeMaxDocs = FINANCE_MAX_DOCS, financeMaxBytes = FINANCE_MAX_BYTES, firstRequestMs = FIRST_REQUEST_MS,
+  crmLocalNetwork = 'owner', crmLookup = dns.lookup,
 }) {
   // Checked first: a bad setting is reported before anything is touched.
+  if (!['owner', 'everyone'].includes(crmLocalNetwork)) throw new Error(`CRM_LOCAL_NETWORK must be "owner" or "everyone" (got "${crmLocalNetwork}").`);
   const trustedProxies = Array.isArray(trustProxy) ? new Set(trustedList(trustProxy)) : null;
   const ownOrigin = originOf(publicOrigin);
   if (publicOrigin && !ownOrigin) throw new Error(`PUBLIC_ORIGIN must look like https://envelo.example.com (got "${publicOrigin}").`);
@@ -1474,6 +1528,11 @@ function createApp({
     f.lastWarning = `Skipped ${what} the CRM sent in a form Envelo can't read${which}`.slice(0, 300);
   }
   const clearSkipNotes = (f) => setSkipNotes(f);
+  // Whether this user's CRM may be on the server's own network (CO-12): the owner of this Envelo
+  // (its first account) may; so may a connection saved before the rule (no `checked`), until its
+  // address changes; anyone else only with crmLocalNetwork 'everyone'.
+  const isInstanceOwner = (email) => Object.keys(db.users)[0] === email;
+  const crmLocalOk = (email, conn) => crmLocalNetwork === 'everyone' || isInstanceOwner(email) || !!(conn && !conn.checked);
   function crmStatus(email) {
     const f = db.finance[email];
     return {
@@ -1562,7 +1621,7 @@ function createApp({
       work = copyState(work);
       unsaved = 0;
     };
-    const opts = { timeoutMs: crmTimeoutMs, maxBytes: CRM_MAX_RESPONSE_BYTES, signal };
+    const opts = { timeoutMs: crmTimeoutMs, maxBytes: CRM_MAX_RESPONSE_BYTES, signal, localOk: crmLocalOk(email, conn), lookup: crmLookup };
     let error = null;
     let health;
     let healthError = null;
@@ -1937,11 +1996,16 @@ function createApp({
         if (!token || token.length > CRM_MAX_TOKEN || !/^[\x21-\x7e]+$/.test(token)) {
           throw new HttpError(400, `The CRM token must be 1 to ${CRM_MAX_TOKEN} characters, without spaces.`);
         }
+        // The server's own network is the owner's (CO-12). A connection saved before that rule keeps
+        // its address (a new token for it is fine); any other address is checked, here when it is
+        // an IP address and again on every sync (a name is looked up then).
+        const old = db.finance[user.email];
+        const kept = !!(old && old.crm && old.crm.url === url && !old.crm.checked);
+        if (!kept && !crmLocalOk(user.email, null) && crmHostIsLocal(url)) throw new HttpError(403, CRM_LOCAL_REFUSED);
         // A sync for the old connection stops here.
         stopCrm(user.email);
         // The CRM the documents came from: the one connected, else (after a
         // Disconnect that kept them) the one the documents file names.
-        const old = db.finance[user.email];
         const previous = (old && old.crm && old.crm.url) || loadFinance(user.email).url;
         if (previous !== url) {
           // Another CRM: the documents, health, last sync and notes of the
@@ -1964,7 +2028,7 @@ function createApp({
         }
         // A new token for the same CRM keeps all that: the documents are
         // the same, and so are the ones still missing.
-        f.crm = { url, token: store.sealText(key, token, crmContext(user.email)) };
+        f.crm = { url, token: store.sealText(key, token, crmContext(user.email)), ...(kept ? {} : { checked: true }) };
         f.lastError = null;
         persist();
         return sendJson(res, 200, crmStatus(user.email));
@@ -2744,6 +2808,7 @@ if (require.main === module) {
       allowedHosts: String(process.env.ALLOWED_HOSTS || '').split(',').map((x) => x.trim()).filter(Boolean),
       receiptQuotaMb: Number(process.env.RECEIPT_QUOTA_MB) > 0 ? Number(process.env.RECEIPT_QUOTA_MB) : 200,
       registration: ['open', 'invite', 'closed'].includes(process.env.REGISTRATION) ? process.env.REGISTRATION : 'invite',
+      crmLocalNetwork: process.env.CRM_LOCAL_NETWORK === 'everyone' ? 'everyone' : 'owner',
     });
     const cannotListen = (err) => stop(err.code === 'EADDRINUSE' ? `port ${port} is already in use (PORT=${port}): is Envelo, or another program, already running on it?`
       : err.code === 'EACCES' ? `no permission to listen on port ${port} (PORT=${port}): ports below 1024 need root or the CAP_NET_BIND_SERVICE capability.`
