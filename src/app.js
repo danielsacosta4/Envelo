@@ -1614,22 +1614,30 @@
     }
   });
 
-  // A small dialog that asks for the password before something sensitive.
+  // A small dialog of its own that asks for the password before something
+  // sensitive: resolves to the password, or null when it is closed. (It used
+  // to borrow the two-step dialog, which was just being closed, so the answer
+  // was always "cancelled".) It closes itself once the password is given.
   function askPassword(title, text, action, danger = false) {
     return new Promise((resolve) => {
-      const d = $('#twofa-dialog');
-      $('#twofa-body').innerHTML = `<h2>${esc(title)}</h2><p>${esc(text)}</p>
+      const d = $('#pass-dialog');
+      $('#pass-body').innerHTML = `<h2>${esc(title)}</h2><p>${esc(text)}</p>
         <form class="stack" id="ask-pass-form"><label>Your password <input type="password" name="password" required autocomplete="current-password"></label>
         <div class="row"><button type="submit" class="btn ${danger ? 'danger' : 'primary'}">${esc(action)}</button>
         <button type="button" class="btn" data-action="close-dialog">Cancel</button></div></form>`;
-      let done = false;
+      // A close still on its way from an earlier use finds the dialog open again: not an answer.
+      const onClose = () => { if (!d.open) finish(null); };
+      function finish(value) {
+        d.removeEventListener('close', onClose);
+        resolve(value);
+      }
       $('#ask-pass-form').addEventListener('submit', (ev) => {
         ev.preventDefault();
-        done = true;
-        resolve(ev.target.password.value);
+        finish(ev.target.password.value);
+        d.close();
       });
-      d.addEventListener('close', () => { if (!done) resolve(null); }, { once: true });
-      d.showModal();
+      d.addEventListener('close', onClose);
+      if (!d.open) d.showModal();
       setTimeout(() => d.querySelector('input').focus(), 30);
     });
   }
@@ -1639,13 +1647,15 @@
     if (!pass) return;
     try {
       await api('POST', '/api/account/delete', { password: pass });
-      $('#twofa-dialog').close();
-      dropPending();
-      showAuth('Your account was deleted.');
     } catch (err) {
-      $('#twofa-dialog').close();
       showError(err.message);
+      return;
     }
+    // Nothing of the deleted account stays on this device: not the copy kept
+    // for offline use, nor changes waiting to be sent.
+    dropPending();
+    await forgetCachedData();
+    showAuth('Your account was deleted.');
   }
 
   function downloadText(name, text) {
@@ -1684,8 +1694,9 @@
           const res = await api('POST', '/api/2fa/recovery', { password: pass });
           account = res.user;
           showRecoveryCodes(res.recoveryCodes);
+          if (!d.open) d.showModal();
           renderSettings();
-        } catch (err) { d.close(); showError(err.message); }
+        } catch (err) { showError(err.message); }
       });
       $('#tf-off').addEventListener('click', async () => {
         d.close();
@@ -1694,10 +1705,9 @@
         try {
           const res = await api('POST', '/api/2fa/disable', { password: pass });
           account = res.user;
-          d.close();
           renderSettings();
           toast('Two-step sign-in is off');
-        } catch (err) { d.close(); showError(err.message); }
+        } catch (err) { showError(err.message); }
       });
       return;
     }
@@ -1707,7 +1717,6 @@
     try {
       setup = await api('POST', '/api/2fa/setup', { password: pass });
     } catch (err) {
-      $('#twofa-dialog').close();
       showError(err.message);
       return;
     }
@@ -1727,8 +1736,14 @@
         <p class="auth-message" id="tf-err" hidden></p>
         <div class="row"><button type="submit" class="btn primary">Turn on</button><button type="button" class="btn" data-action="close-dialog">Cancel</button></div></form>`;
     if (!d.open) d.showModal();
+    // One request at a time: a double click must not send the code twice.
+    let busy = false;
     $('#tf-form').addEventListener('submit', async (ev) => {
       ev.preventDefault();
+      if (busy) return;
+      busy = true;
+      const btn = ev.target.querySelector('button[type=submit]');
+      btn.disabled = true;
       try {
         const res = await api('POST', '/api/2fa/enable', { code: ev.target.code.value });
         account = res.user;
@@ -1736,8 +1751,14 @@
         Sounds.play('stamp');
         showRecoveryCodes(res.recoveryCodes);
       } catch (err) {
-        $('#tf-err').textContent = err.message;
-        $('#tf-err').hidden = false;
+        const e = $('#tf-err');
+        if (e) {
+          e.textContent = err.message;
+          e.hidden = false;
+        }
+      } finally {
+        busy = false;
+        btn.disabled = false;
       }
     });
   }
@@ -3047,6 +3068,7 @@
 
   let shares = { outgoing: [], incoming: [] };
   const sharedData = {}; // share id -> { share, budget, revision }
+  const sharedBusy = new Set(); // share ids with an add on its way to the server
 
   async function loadShares() {
     if (!account) return;
@@ -3179,7 +3201,7 @@
             <label class="payee-field">Payee <input type="text" name="payee" maxlength="80" placeholder="Where it went"></label>
             <label>Note <input type="text" name="note" maxlength="140" placeholder="Optional"></label>
           </div>
-          <button type="submit" class="btn primary">Add spending</button>
+          <button type="submit" class="btn primary"${sharedBusy.has(sh.id) ? ' disabled' : ''}>Add spending</button>
           <p class="auth-message" hidden></p>
         </form>` : ''}
         <h3 class="sub-h">This month</h3>
@@ -3213,6 +3235,9 @@
     const f = ev.target;
     if (!f.matches('.shared-form')) return;
     ev.preventDefault();
+    // One add at a time per share: a double click must not add it twice.
+    const id = f.dataset.share;
+    if (sharedBusy.has(id)) return;
     const err = f.querySelector('.auth-message');
     const cents = B.parseMoney(f.amount.value);
     if (Number.isNaN(cents) || cents <= 0) {
@@ -3221,6 +3246,8 @@
       return;
     }
     const adding = f.mode.value === 'money';
+    sharedBusy.add(id);
+    f.querySelector('button[type=submit]').disabled = true;
     try {
       const res = await api('POST', `/api/shared/${f.dataset.share}/${adding ? 'money' : 'transactions'}`, {
         date: f.date.value, payee: adding ? undefined : f.payee.value, amount: cents, envelopeId: f.envelopeId.value,
@@ -3234,6 +3261,10 @@
     } catch (e) {
       err.textContent = e.message;
       err.hidden = false;
+    } finally {
+      sharedBusy.delete(id);
+      // The form may have been drawn again meanwhile: whichever is on the page now.
+      document.querySelectorAll('.shared-form').forEach((x) => { if (x.dataset.share === id) x.querySelector('button[type=submit]').disabled = false; });
     }
   });
 

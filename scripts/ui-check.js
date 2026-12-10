@@ -3256,6 +3256,164 @@ check('classic-focus-ring', async (page, ctx) => {
   if (bad.length) throw new Error(`${bad.length} focus rings under 3:1: ${bad.slice(0, 5).join('; ')}`);
 });
 
+// ---- 0.4.1 accounts: two-step sign-in, Shared, invite links ----
+// These use accounts of their own (fictional), each in a browser context of its own. Every
+// sign-up counts against the address's limit (30 per 15 minutes), so each account is
+// registered once per run and signed in again after that.
+const ACCT_PASS = 'fictional-password-1';
+const acctCall = async (base, cookie, method, url, body) => {
+  const res = await fetch(base + url, {
+    method,
+    headers: { ...(cookie ? { Cookie: cookie } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  const set = res.headers.get('set-cookie');
+  return { status: res.status, body: text ? JSON.parse(text) : null, cookie: set ? set.split(';')[0] : null };
+};
+const acctBudget = () => ({
+  version: 1, currency: 'EUR',
+  accounts: [{ id: 'a1', name: 'Joint', offBudget: false }],
+  envelopes: [{ id: 'e1', name: 'Groceries', group: 'Daily', target: null }],
+  transactions: [{ id: 't1', date: `${new Date().toISOString().slice(0, 7)}-01`, payee: 'Salary', note: '', amount: 300000, envelopeId: null, accountId: 'a1' }],
+  assignments: { [new Date().toISOString().slice(0, 7)]: { e1: 40000 } },
+});
+const acctMade = new Set();
+// The session cookie of `email`: registered (with a small budget) the first time.
+const acctSession = async (base, email) => {
+  if (!acctMade.has(email)) {
+    const r = await acctCall(base, null, 'POST', '/api/register', { email, password: ACCT_PASS });
+    if (r.status !== 201) throw new Error(`register ${email}: ${r.status} ${JSON.stringify(r.body)}`);
+    acctMade.add(email);
+    const put = await acctCall(base, r.cookie, 'PUT', '/api/budget', acctBudget());
+    if (put.status !== 200) throw new Error(`budget of ${email}: ${put.status}`);
+    return r.cookie;
+  }
+  const r = await acctCall(base, null, 'POST', '/api/login', { email, password: ACCT_PASS });
+  if (r.status !== 200) throw new Error(`sign in ${email}: ${r.status} ${JSON.stringify(r.body)}`);
+  return r.cookie;
+};
+// A page in a context of its own, signed in with `cookie` (or not), recording page errors.
+const acctPage = async (page, ctx, cookie, url = '/') => {
+  const base = new URL(page.url()).origin;
+  const context = await page.context().browser().newContext({ viewport: { width: ctx.width, height: 900 } });
+  await context.addInitScript(([s, t]) => { try { localStorage.setItem('envelo.style', s); localStorage.setItem('envelo.theme', t); } catch { /* ignore */ } }, [ctx.style, ctx.theme]);
+  if (cookie) await context.addCookies([{ name: cookie.slice(0, cookie.indexOf('=')), value: cookie.slice(cookie.indexOf('=') + 1), url: base }]);
+  const p = await context.newPage();
+  const errors = [];
+  p.on('pageerror', (e) => errors.push(e.message));
+  await p.goto(base + url);
+  return { p, context, errors, base };
+};
+const acctView = async (p, view) => {
+  await p.evaluate((v) => { const els = [...document.querySelectorAll(`[data-view="${v}"]`)]; (els.find((e) => e.offsetParent !== null) || els[0]).click(); }, view);
+  await p.waitForFunction((v) => !document.getElementById(`view-${v}`).hidden, view, { timeout: 3000 });
+};
+
+// Two-step sign-in: "New recovery codes" and "Turn off" both ask for the password and then
+// work; a double click on "Turn on" sends one request and throws no page error.
+check('2fa-turn-off-and-new-codes', async (page, ctx) => {
+  if (ctx.view !== 'settings') return;
+  const totp = require('../server/totp.js');
+  const base = new URL(page.url()).origin;
+  const email = 'twofa-ui@example.com';
+  const cookie = await acctSession(base, email);
+  const setup = await acctCall(base, cookie, 'POST', '/api/2fa/setup', { password: ACCT_PASS });
+  const on = await acctCall(base, cookie, 'POST', '/api/2fa/enable', { code: totp.codeAt(setup.body.secret, Math.floor(Date.now() / 30000)) });
+  if (on.status !== 200) throw new Error(`turning it on for the check: ${on.status}`);
+  const a = await acctPage(page, ctx, cookie);
+  try {
+    await a.p.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    await acctView(a.p, 'settings');
+    const askPassword = async (button) => {
+      await a.p.click('#twofa-btn');
+      await a.p.click(button);
+      await a.p.waitForSelector('#ask-pass-form input[name=password]', { state: 'visible', timeout: 3000 });
+      await a.p.fill('#ask-pass-form input[name=password]', ACCT_PASS);
+      await a.p.click('#ask-pass-form button[type=submit]');
+    };
+    // New recovery codes: shown, and different from the ones given when it was turned on.
+    await askPassword('#tf-new');
+    await a.p.waitForFunction(() => document.getElementById('twofa-dialog').open && document.querySelectorAll('#twofa-body .codes span').length === 10, null, { timeout: 4000 })
+      .catch(() => { throw new Error('"New recovery codes" showed no codes'); });
+    const codes = await a.p.$$eval('#twofa-body .codes span', (s) => s.map((x) => x.textContent));
+    if (codes.some((c) => on.body.recoveryCodes.includes(c))) throw new Error('the "new" recovery codes are the old ones');
+    await a.p.click('#twofa-body [data-action="close-dialog"]');
+    // Turn off.
+    await askPassword('#tf-off');
+    await a.p.waitForFunction(() => /^Off\./.test(document.getElementById('twofa-status').textContent), null, { timeout: 4000 })
+      .catch(() => { throw new Error('"Turn off" did not turn two-step sign-in off'); });
+    const me = await acctCall(base, cookie, 'GET', '/api/me');
+    if (me.body.user.twofa) throw new Error('the server still has two-step sign-in on');
+    if (await a.p.evaluate(() => [...document.querySelectorAll('dialog')].some((d) => d.open))) throw new Error('a dialog is still open after turning it off');
+    // Turn it on again in the page, with a double click on "Turn on".
+    let enables = 0;
+    a.p.on('request', (r) => { if (r.url().endsWith('/api/2fa/enable')) enables++; });
+    await a.p.click('#twofa-btn');
+    await a.p.waitForSelector('#ask-pass-form input[name=password]', { state: 'visible', timeout: 3000 });
+    await a.p.fill('#ask-pass-form input[name=password]', ACCT_PASS);
+    await a.p.click('#ask-pass-form button[type=submit]');
+    await a.p.waitForSelector('#tf-form input[name=code]', { state: 'visible', timeout: 4000 });
+    const secret = (await a.p.textContent('#twofa-body .secret')).replace(/\s/g, '');
+    await a.p.fill('#tf-form input[name=code]', totp.codeAt(secret, Math.floor(Date.now() / 30000)));
+    await a.p.dblclick('#tf-form button[type=submit]');
+    await a.p.waitForFunction(() => document.querySelectorAll('#twofa-body .codes span').length === 10, null, { timeout: 4000 })
+      .catch(() => { throw new Error('"Turn on" showed no recovery codes'); });
+    await a.p.waitForTimeout(400);
+    if (enables !== 1) throw new Error(`a double click on "Turn on" sent ${enables} requests`);
+    if (a.errors.length) throw new Error(`page errors: ${a.errors.join(' | ')}`);
+  } finally {
+    await a.context.close();
+    // Off again, so the next run signs in with the password alone.
+    await acctCall(base, cookie, 'POST', '/api/2fa/disable', { password: ACCT_PASS });
+  }
+});
+
+// Shared: a double click on "Add spending" or "Add money" adds one transaction, not two.
+const SHARE_OWNER = 'share-owner-ui@example.com';
+const SHARE_MEMBER = 'share-member-ui@example.com';
+let shareReady = null;
+const shareSetup = async (base) => {
+  if (!shareReady) {
+    shareReady = (async () => {
+      const owner = await acctSession(base, SHARE_OWNER);
+      await acctSession(base, SHARE_MEMBER);
+      const sh = await acctCall(base, owner, 'POST', '/api/shares', { member: SHARE_MEMBER, role: 'edit', envelopeIds: ['e1'] });
+      if (sh.status !== 200 || sh.body.share.pending) throw new Error(`share: ${sh.status} ${JSON.stringify(sh.body)}`);
+      return owner;
+    })();
+  }
+  return shareReady;
+};
+check('shared-double-submit', async (page, ctx) => {
+  if (ctx.view !== 'settings') return;
+  const base = new URL(page.url()).origin;
+  const owner = await shareSetup(base);
+  const tag = `${ctx.style}-${ctx.theme}-${ctx.width}`;
+  const a = await acctPage(page, ctx, await acctSession(base, SHARE_MEMBER));
+  try {
+    await a.p.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    await a.p.waitForFunction(() => [...document.querySelectorAll('.nav-shared')].some((e) => !e.hidden), null, { timeout: 5000 });
+    await acctView(a.p, 'shared');
+    await a.p.waitForSelector('.shared-form button[type=submit]', { timeout: 3000 });
+    const count = async (note) => (await acctCall(base, owner, 'GET', '/api/budget')).body.budget.transactions.filter((t) => t.note === note).length;
+    for (const mode of ['spend', 'money']) {
+      const note = `double ${mode} ${tag}`;
+      await a.p.click(`.shared-form input[name=mode][value=${mode}] + span`);
+      await a.p.fill('.shared-form input[name=amount]', '12.34');
+      if (mode === 'spend') await a.p.fill('.shared-form input[name=payee]', 'Double click');
+      await a.p.fill('.shared-form input[name=note]', note);
+      await a.p.dblclick('.shared-form button[type=submit]');
+      await a.p.waitForTimeout(1200);
+      const n = await count(note);
+      if (n !== 1) throw new Error(`a double click on "${mode === 'spend' ? 'Add spending' : 'Add money'}" made ${n} transactions`);
+    }
+    if (a.errors.length) throw new Error(`page errors: ${a.errors.join(' | ')}`);
+  } finally {
+    await a.context.close();
+  }
+});
+
 // ---- runner ----
 
 // 0.4.1 CSS-STUDIO: every text input shows a focus indicator (outline, ring or border change) that stands
