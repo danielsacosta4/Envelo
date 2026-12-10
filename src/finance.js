@@ -544,13 +544,20 @@
   // A month in `covered` ("<account id> YYYY-MM") already has a transfer to
   // the loan in the forecast (scheduled, or entered with a future date), so it
   // is not counted twice.
-  function loanRepayments(b, today, end, covered) {
+  // `extras` ("<account id> YYYY-MM" to cents) are one-off amounts on top of the
+  // payment, already in the forecast as transfers: they lower what is owed but
+  // do not stand in for the monthly payment. `ruleStarts` (account id to the
+  // first date of a repeating transfer into it) drops a payment that falls
+  // within a month before such a rule starts: the rule replaces it.
+  function loanRepayments(b, today, end, covered, extras = new Map(), ruleStarts = new Map()) {
     const out = [];
     for (const a of b.accounts || []) {
       const loan = a && a.loan;
       const payment = loan ? Number(loan.payment) : 0;
       if (!a || !a.offBudget || !Number.isInteger(payment) || payment <= 0) continue;
-      const txs = (b.transactions || []).filter((t) => t.accountId === a.id);
+      // What is owed and the last repayment are as of today; later-dated rows
+      // are in the forecast as transfers and their months are in `covered`.
+      const txs = (b.transactions || []).filter((t) => t.accountId === a.id && t.date <= today);
       let owed = -txs.reduce((s, t) => s + (Number(t.amount) || 0), 0);
       if (!(owed > 0)) continue;
       let last = null;
@@ -571,8 +578,10 @@
         if (date < today || (!last && date <= anchor)) continue;
         const interest = Math.round((owed * rate) / 1200);
         const pay = Math.min(owed + interest, payment);
-        owed += interest - pay;
-        if (!covered.has(`${a.id} ${month}`)) out.push({ date, amount: pay });
+        owed += interest - pay - (extras.get(`${a.id} ${month}`) || 0);
+        const start = ruleStarts.get(a.id);
+        const replaced = start && start > date && start < `${shiftMonth(month, 1)}-${pad(Math.min(day, Number(lastDayOf(shiftMonth(month, 1)).slice(8))))}`;
+        if (!covered.has(`${a.id} ${month}`) && !replaced) out.push({ date, amount: pay });
       }
     }
     return out;
@@ -599,14 +608,27 @@
     };
     // Months that already have a transfer into an account: "<account id> YYYY-MM".
     const covered = new Set();
+    const extras = new Map(); // one-off extra payments into a loan, on top of its monthly one
+    const ruleStarts = new Map();
+    const loanPayment = (id) => {
+      const a = (b.accounts || []).find((x) => x.id === id);
+      const p = a && a.loan ? Number(a.loan.payment) : 0;
+      return p > 0 ? p : 0;
+    };
+    const cover = (id, date, amount, oneOff) => {
+      const key = `${id} ${monthOf(date < today ? today : date)}`;
+      if (oneOff && loanPayment(id) && amount > loanPayment(id)) extras.set(key, (extras.get(key) || 0) + amount);
+      else covered.add(key);
+    };
     for (const t of b.transactions || []) {
       if (t.date <= today) continue;
-      if (t.transferId && t.amount > 0) covered.add(`${t.accountId} ${monthOf(t.date)}`);
+      if (t.transferId && t.amount > 0) cover(t.accountId, t.date, t.amount, true);
       if (budget().isOnBudget(b, t.accountId)) put(t.date, t.amount);
     }
     for (const u of budget().upcoming(b, '0000-01-01', end)) {
       if (u.kind === 'transfer') {
-        covered.add(`${u.toAccountId} ${monthOf(u.date < today ? today : u.date)}`);
+        cover(u.toAccountId, u.date, Math.abs(u.amount), u.once);
+        if (!u.once && u.first && (!ruleStarts.has(u.toAccountId) || u.date < ruleStarts.get(u.toAccountId))) ruleStarts.set(u.toAccountId, u.date);
         const from = budget().isOnBudget(b, u.accountId);
         const to = budget().isOnBudget(b, u.toAccountId);
         if (from && !to) put(u.date, u.amount);
@@ -615,7 +637,7 @@
         put(u.date, u.amount);
       }
     }
-    for (const r of loanRepayments(b, today, end, covered)) put(r.date, -r.amount);
+    for (const r of loanRepayments(b, today, end, covered, extras, ruleStarts)) put(r.date, -r.amount);
     for (const r of owedToYou(docs, today, { linkedDocIds }).rows) if (r.dueDate) put(r.overdue ? addDays(today, 7) : r.dueDate, r.outstanding);
     for (const r of billsToPay(docs, today, { linkedDocIds }).rows) if (r.dueDate) put(r.overdue ? today : r.dueDate, -r.outstanding);
     let balance = cashOnBudget(b, today);

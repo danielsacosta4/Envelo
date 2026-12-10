@@ -1525,3 +1525,35 @@ test('ivaPeriod: a return settled by a credit keeps its figure when what decided
     if (dec) assert.deepEqual([dec.carryIn, dec.payment, dec.carryOut], [-200000, 0, 0], today);
   }
 });
+
+// ---- 0.4.2: loan forecast gaps ----
+
+test('forecast: a one-off extra payment into a loan does not replace that month\'s regular payment', () => {
+  const { b, loan, chk, env } = loanBudget();
+  const today = '2026-12-10';
+  const last = () => F.forecast(b, [], { days: 90, today }).points.at(-1).balance;
+  assert.equal(last(), 214500);
+  b.recurring.push({ id: 'extra', kind: 'transfer', amount: 100000, payee: 'Extra', note: '', envelopeId: env.id, accountId: chk.id, toAccountId: loan.id, freq: 'once', next: '2026-12-15' });
+  assert.equal(last(), 214500 - 100000); // 285.00 still paid in December, plus the extra
+  // The same extra entered ahead as a dated transfer.
+  b.recurring.length = 0;
+  B.addTransaction(b, { kind: 'transfer', date: '2026-12-15', payee: 'Extra', amount: 100000, envelopeId: env.id, accountId: chk.id, toAccountId: loan.id });
+  assert.equal(last(), 214500 - 100000);
+});
+
+test('forecast: a payment entered ahead for next month does not hide this month\'s payment', () => {
+  const { b, loan, chk, env } = loanBudget();
+  B.addTransaction(b, { kind: 'transfer', date: '2027-01-26', payee: 'Prestação', amount: 28500, envelopeId: env.id, accountId: chk.id, toAccountId: loan.id });
+  const f = F.forecast(b, [], { days: 90, today: '2026-12-10' });
+  assert.equal(f.points.find((p) => p.date === '2026-12-26').balance, 300000 - 28500);
+  assert.equal(f.points.at(-1).balance, 214500); // 26 Dec, 26 Jan (entered), 26 Feb
+});
+
+test('forecast: a repeating transfer that starts just after the loan\'s own day takes over from it (M-3)', () => {
+  const { b, chk, loan, env } = loanBudget();
+  // Moved to the 1st from January: 1 Jan, 1 Feb, 1 Mar. The 26 Dec payment is that same payment, early.
+  monthlyTransfer(b, chk.id, loan.id, 28500, '2027-01-01', env.id);
+  const f = F.forecast(b, [], { days: 90, today: '2026-12-10' });
+  assert.equal(f.points.at(-1).balance, 300000 - 3 * 28500);
+  assert.equal(f.points.find((p) => p.date === '2026-12-31').balance, 300000);
+});
