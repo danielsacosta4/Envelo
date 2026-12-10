@@ -7627,6 +7627,86 @@ check('csv-preview-lazy-envelope-lists', async (page, ctx) => {
   });
 });
 
+// A save the server took whose answer never came back, then another edit before the 5 s retry:
+// the server's newer copy is this tab's own save, not another device's. Nothing is asked, and both
+// edits reach the server. (0.4.1 handled the lost answer alone; APP-CORE minor.)
+check('lost-answer-then-edit-no-conflict', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const B = require('../src/budget.js');
+  const api = new URL(page.url()).origin;
+  const u = await ownAccount(api, 'lostedit', null, 'tabs');
+  const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addCookies(u.cookieFor(api));
+  const p = await context.newPage();
+  const set = async (name, v) => { const i = p.locator(`#envelope-rows input[data-env="${u.ids[name]}"]`); await i.fill(v); await i.press('Tab'); };
+  try {
+    await p.goto(`${api}/`);
+    await p.waitForSelector('#app:not([hidden])', { timeout: 8000 });
+    await p.waitForTimeout(500);
+    let lost = 0;
+    await p.route('**/api/budget', async (route) => {
+      if (route.request().method() !== 'PUT' || lost) return route.continue();
+      lost++;
+      await route.fetch().catch(() => {}); // it reaches the server...
+      await route.abort('internetdisconnected'); // ...but the page never hears back
+    });
+    await set('Groceries', '413');
+    await p.waitForFunction(() => /Retrying/.test(document.getElementById('save-status').textContent), null, { timeout: 4000 })
+      .catch(() => { throw new Error('fixture: the lost answer did not leave the save to be retried'); });
+    await set('Rent', '777');
+    await p.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent) || document.getElementById('conflict-dialog').open, null, { timeout: 9000 })
+      .catch(async () => { throw new Error(`not saved: ${await p.evaluate(() => document.getElementById('sync').textContent)}`); });
+    if (await p.evaluate(() => document.getElementById('conflict-dialog').open)) throw new Error('an edit made after a lost answer asks "Changed on another device"');
+    const s = B.fromJSON((await u.server()).budget);
+    const got = [B.assignedIn(s, u.month, u.ids.Groceries), B.assignedIn(s, u.month, u.ids.Rent)];
+    if (got[0] !== 41300 || got[1] !== 77700) throw new Error(`the server has Groceries ${got[0]} and Rent ${got[1]}, not 41300 and 77700`);
+  } finally {
+    await context.close();
+  }
+});
+
+// The same, with a reload in place of the retry: the copy kept on this device is based on the
+// revision before the lost answer, and the server's newer copy is that very save.
+check('lost-answer-then-reload-no-conflict', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const B = require('../src/budget.js');
+  const api = new URL(page.url()).origin;
+  const u = await ownAccount(api, 'lostreload', null, 'lostedit');
+  const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addCookies(u.cookieFor(api));
+  const p = await context.newPage();
+  const set = async (name, v) => { const i = p.locator(`#envelope-rows input[data-env="${u.ids[name]}"]`); await i.fill(v); await i.press('Tab'); };
+  try {
+    await p.goto(`${api}/`);
+    await p.waitForSelector('#app:not([hidden])', { timeout: 8000 });
+    await p.waitForTimeout(500);
+    let lost = 0;
+    await p.route('**/api/budget', async (route) => {
+      if (route.request().method() !== 'PUT') return route.continue();
+      if (lost++) return route.abort('connectionreset'); // later saves fail on the way out
+      await route.fetch().catch(() => {}); // the first reaches the server...
+      await route.abort('internetdisconnected'); // ...but the page never hears back
+    });
+    await set('Groceries', '414');
+    await p.waitForFunction(() => /Retrying/.test(document.getElementById('save-status').textContent), null, { timeout: 4000 })
+      .catch(() => { throw new Error('fixture: the lost answer did not leave the save to be retried'); });
+    await set('Rent', '778');
+    await p.waitForTimeout(1500); // its save fails too; the copy is kept on this device
+    if (lost < 2) throw new Error('fixture: the second edit was not sent');
+    await p.unroute('**/api/budget');
+    await p.reload();
+    await p.waitForSelector('#app:not([hidden])', { timeout: 8000 });
+    await p.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent) || document.getElementById('conflict-dialog').open, null, { timeout: 9000 })
+      .catch(async () => { throw new Error(`not saved after the reload: ${await p.evaluate(() => document.getElementById('sync').textContent)}`); });
+    if (await p.evaluate(() => document.getElementById('conflict-dialog').open)) throw new Error('a reload after a lost answer and another edit asks "Changed on another device"');
+    const s = B.fromJSON((await u.server()).budget);
+    const got = [B.assignedIn(s, u.month, u.ids.Groceries), B.assignedIn(s, u.month, u.ids.Rent)];
+    if (got[0] !== 41400 || got[1] !== 77800) throw new Error(`the server has Groceries ${got[0]} and Rent ${got[1]}, not 41400 and 77800`);
+  } finally {
+    await context.close();
+  }
+});
+
 // Review of I7 (minor): a new tab shows the server's version; when another open tab has changes not
 // saved yet, it says so (editing here too would later ask that tab which version to keep).
 check('new-tab-notes-open-tabs-changes', async (page, ctx, mode = {}) => {

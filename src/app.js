@@ -191,6 +191,9 @@
   let sessionEpoch = 0;
   // Set while the conflict dialog waits for a choice: nothing is sent until then.
   let conflictPending = false;
+  // Fingerprints (textHash) of the copies this tab sent whose answer never came back: the server
+  // may hold one of them. Its "newer" copy is then this tab's own save, not another device's.
+  let lostSends = [];
   // Set while the only unsaved changes are the ones opening the budget made (recurring
   // transactions that came due, group colours). The next open makes them again, so no copy of
   // them alone is kept on the device: it would come back later as a stale version.
@@ -305,6 +308,7 @@
     };
     const saved = (rev, savedAt) => {
       revision = rev;
+      lostSends = [];
       dropOwnPending();
       setSaveIssue(null);
       refreshCachedBudget(body, rev, savedAt);
@@ -321,6 +325,15 @@
         // lost on the way back (the connection dropped). Nothing to choose: it is saved.
         saved(err.data.revision || 0, err.data.savedAt);
         if (dirty && !saveTimer) scheduleSave(); // changes made meanwhile, as after any save
+        return;
+      }
+      if (err.status === 409 && ownLostSave(err.data)) {
+        // The server holds an earlier copy from this tab whose answer was lost, and the changes
+        // made since go on top of it: sent again right away, based on that revision.
+        revision = err.data.revision || 0;
+        lostSends = [];
+        dirty = true;
+        if (!saveTimer) scheduleSave();
         return;
       }
       if (err.status === 401) {
@@ -366,6 +379,11 @@
         return;
       }
       dirty = true;
+      // No answer, or a failure on the way back (the server may have saved it all the same).
+      if (!err.status || err.status >= 500) {
+        const sent = textHash(body);
+        if (lostSends[lostSends.length - 1] !== sent) lostSends = lostSends.concat(sent).slice(-4);
+      }
       keepPending({ again: true });
       setSaveIssue(navigator.onLine === false ? 'offline' : 'retry', err.message);
       saveTimer = setTimeout(flush, 5000);
@@ -415,6 +433,28 @@
       return false;
     }
   }
+  // Whether that copy is one this tab sent earlier and never heard back about.
+  function ownLostSave(latest) {
+    if (!lostSends.length || !latest || !latest.budget) return false;
+    try {
+      return lostSends.includes(textHash(JSON.stringify(B.fromJSON(latest.budget, { trusted: true }))));
+    } catch {
+      return false;
+    }
+  }
+  // A budget's JSON in short: its length and a 53-bit hash (cyrb53).
+  function textHash(text) {
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return `${text.length}.${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}`;
+  }
   // While a version choice waits, or after a refused save, nothing is sent by itself: every 5 s
   // the tab checks that the device still holds its copy, and stores it again if not (a tab that
   // opened meanwhile may have taken it over and removed it).
@@ -444,6 +484,7 @@
     const latest = conflictLatest || {};
     conflictLatest = null;
     conflictPending = false;
+    lostSends = [];
     setSaveIssue(null);
     $('#conflict-dialog').close();
     if (keepMine) {
@@ -2351,6 +2392,7 @@
     renderInspector();
     conflictPending = false;
     conflictLatest = null;
+    lostSends = [];
     // Nothing from the session that ended stays over the sign-in screen or acts after it: every
     // dialog, drawer and sheet closes (the version choice too: it is asked again after signing in),
     // the toast and its Undo go, Undo forgets the old changes, and the old error and status clear.
@@ -2612,7 +2654,7 @@
   const pendingPrefix = () => `envelo.pending.${account ? account.email : ''}`;
   const ownPendingKey = () => `${pendingPrefix()}#${tabId}`;
   let pendingInTab = null; // { key, text }
-  let pendingLast = null; // { key, json, revision, text }: the copy this tab last stored (a retry skips rewriting it)
+  let pendingLast = null; // { key, json, revision, sent, text }: the copy this tab last stored (a retry skips rewriting it)
   // Copies of other tabs this tab opened ({ key, text }): removed (if unchanged) once this tab's
   // own copy is stored, or once they are dealt with (saved, or a version picked).
   let pendingTaken = [];
@@ -2712,11 +2754,14 @@
     const key = ownPendingKey();
     const json = budgetJSON();
     const rev = Number(revision) || 0;
-    const text = `{"revision":${rev},"at":${Date.now()},"budget":${json}}`;
+    // With the saves whose answer was lost: opened again, the copy tells its own save on the
+    // server from another device's.
+    const sent = lostSends.length ? `"sent":${JSON.stringify(lostSends)},` : '';
+    const text = `{"revision":${rev},"at":${Date.now()},${sent}"budget":${json}}`;
     pendingInTab = { key, text };
     const seq = ++pendingSeq;
     const taken = pendingTaken;
-    const last = again && pendingLast && pendingLast.key === key && pendingLast.json === json && pendingLast.revision === rev ? pendingLast : null;
+    const last = again && pendingLast && pendingLast.key === key && pendingLast.json === json && pendingLast.revision === rev && pendingLast.sent === sent ? pendingLast : null;
     pendingChain = pendingChain.then(async () => {
       if (last && await holdsStored(key, last.text)) return last.text;
       return (await storePending(key, text)) ? text : null;
@@ -2727,7 +2772,7 @@
         await releaseCopies(taken);
       }
       if (seq === pendingSeq) {
-        pendingLast = ok ? { key, json, revision: rev, text: stored } : null;
+        pendingLast = ok ? { key, json, revision: rev, sent, text: stored } : null;
         if (ok !== pendingKept) {
           pendingKept = ok;
           if (saveIssue) setSaveIssue(saveIssue, saveIssueDetail);
@@ -2773,7 +2818,7 @@
   // A copy's budget as JSON, as budgetJSON writes it (null if the copy is damaged).
   function pendingJSON(text) {
     try {
-      const head = /^\{"revision":-?\d+,"at":\d+,"budget":/.exec(text);
+      const head = /^\{"revision":-?\d+,"at":\d+,(?:"sent":\[[^\]]*\],)?"budget":/.exec(text);
       return head ? text.slice(head[0].length, -1) : JSON.stringify(B.fromJSON(JSON.parse(text).budget, { trusted: true }));
     } catch {
       return null;
@@ -2850,6 +2895,7 @@
     conflictLatest = null;
     settledOnly = false;
     pendingTaken = [];
+    lostSends = [];
     const loaded = budget;
     const kept = await readPending(() => JSON.stringify(loaded));
     try {
@@ -2861,8 +2907,13 @@
         // the service worker's copy can be older than this device's last save. Either way it is
         // sent as it is; if another device has saved meanwhile, the server refuses it and the
         // choice is asked then, with the server's copy.
-        if ((Number(pending.revision) || 0) >= revision) {
-          revision = Number(pending.revision) || 0;
+        // The server's newer copy may be this device's own save whose answer was lost: then
+        // the changes are sent on top of it, nothing to choose.
+        const sent = Array.isArray(pending.sent) ? pending.sent.filter((h) => typeof h === 'string') : [];
+        const ownSave = (Number(pending.revision) || 0) < revision && sent.length && sent.includes(textHash(JSON.stringify(loaded)));
+        lostSends = ownSave ? [] : sent;
+        if (ownSave || (Number(pending.revision) || 0) >= revision) {
+          if (!ownSave) revision = Number(pending.revision) || 0;
           scheduleSave();
           setSync('Sending changes made offline…');
         } else {
