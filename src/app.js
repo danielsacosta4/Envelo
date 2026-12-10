@@ -194,6 +194,7 @@
   // Fingerprints (textHash) of the copies this tab sent whose answer never came back: the server
   // may hold one of them. Its "newer" copy is then this tab's own save, not another device's.
   let lostSends = [];
+  const LOST_SENDS = 64; // at most, the oldest kept (about 1 KB in the copy kept on the device)
   // Set while the only unsaved changes are the ones opening the budget made (recurring
   // transactions that came due, group colours). The next open makes them again, so no copy of
   // them alone is kept on the device: it would come back later as a stale version.
@@ -297,6 +298,7 @@
     inFlight = true;
     dirty = false;
     const body = budgetJSON();
+    const online = navigator.onLine !== false; // sent while offline, it never leaves the device
     // An answer that comes after the session ended (signed out; maybe someone else has signed in
     // on this tab since) belongs to nobody here: it changes nothing, not the revision, not the
     // copies kept on this device and not the service worker's offline copy.
@@ -379,10 +381,15 @@
         return;
       }
       dirty = true;
-      // No answer, or a failure on the way back (the server may have saved it all the same).
-      if (!err.status || err.status >= 500) {
+      // No answer, or a failure on the way back: the server may have saved it all the same. Not a
+      // send made offline (it never left the device). The oldest stays whatever follows: every
+      // later copy is built on it, and the server may hold it.
+      if ((!err.status || err.status >= 500) && online && navigator.onLine !== false) {
         const sent = textHash(body);
-        if (lostSends[lostSends.length - 1] !== sent) lostSends = lostSends.concat(sent).slice(-4);
+        if (!lostSends.includes(sent)) {
+          lostSends = lostSends.concat(sent);
+          if (lostSends.length > LOST_SENDS) lostSends.splice(1, 1);
+        }
       }
       keepPending({ again: true });
       setSaveIssue(navigator.onLine === false ? 'offline' : 'retry', err.message);
@@ -2928,7 +2935,7 @@
         // choice is asked then, with the server's copy.
         // The server's newer copy may be this device's own save whose answer was lost: then
         // the changes are sent on top of it, nothing to choose.
-        const sent = Array.isArray(pending.sent) ? pending.sent.filter((h) => typeof h === 'string') : [];
+        const sent = Array.isArray(pending.sent) ? pending.sent.filter((h) => typeof h === 'string').slice(0, LOST_SENDS) : [];
         const ownSave = (Number(pending.revision) || 0) < revision && sent.length && sent.includes(textHash(JSON.stringify(loaded)));
         lostSends = ownSave ? [] : sent;
         if (ownSave || (Number(pending.revision) || 0) >= revision) {

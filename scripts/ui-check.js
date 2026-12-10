@@ -7629,7 +7629,8 @@ check('csv-preview-lazy-envelope-lists', async (page, ctx) => {
 
 // A save the server took whose answer never came back, then another edit before the 5 s retry:
 // the server's newer copy is this tab's own save, not another device's. Nothing is asked, and both
-// edits reach the server. (0.4.1 handled the lost answer alone; APP-CORE minor.)
+// edits reach the server. (0.4.1 handled the lost answer alone; APP-CORE minor.) Review I2: also
+// after six edits made offline in between (each one tried and failed on the device).
 check('lost-answer-then-edit-no-conflict', async (page, ctx) => {
   if (!MATCH_ONCE(ctx)) return;
   const B = require('../src/budget.js');
@@ -7653,10 +7654,16 @@ check('lost-answer-then-edit-no-conflict', async (page, ctx) => {
     await set('Groceries', '413');
     await p.waitForFunction(() => /Retrying/.test(document.getElementById('save-status').textContent), null, { timeout: 4000 })
       .catch(() => { throw new Error('fixture: the lost answer did not leave the save to be retried'); });
+    await context.setOffline(true);
+    for (const v of ['771', '772', '773', '774', '775', '776']) {
+      await set('Rent', v);
+      await p.waitForTimeout(450); // sent 300 ms after the edit, and failed
+    }
+    await context.setOffline(false);
     await set('Rent', '777');
     await p.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent) || document.getElementById('conflict-dialog').open, null, { timeout: 9000 })
       .catch(async () => { throw new Error(`not saved: ${await p.evaluate(() => document.getElementById('sync').textContent)}`); });
-    if (await p.evaluate(() => document.getElementById('conflict-dialog').open)) throw new Error('an edit made after a lost answer asks "Changed on another device"');
+    if (await p.evaluate(() => document.getElementById('conflict-dialog').open)) throw new Error('an edit made after a lost answer and six offline edits asks "Changed on another device"');
     const s = B.fromJSON((await u.server()).budget);
     const got = [B.assignedIn(s, u.month, u.ids.Groceries), B.assignedIn(s, u.month, u.ids.Rent)];
     if (got[0] !== 41300 || got[1] !== 77700) throw new Error(`the server has Groceries ${got[0]} and Rent ${got[1]}, not 41300 and 77700`);
