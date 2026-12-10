@@ -3791,24 +3791,27 @@ check('edit-starting-balance-no-envelope', async (page, ctx) => {
 
 // I11: a transfer can repeat (a loan repayment every month). The "Coming up" card counts one
 // that leaves the budget (to an off-budget account) as money out, not one between budget accounts.
-const upcomingOut = (page) => page.evaluate(() => {
-  const s = [...document.querySelectorAll('#side-upcoming .upcoming-sum span')].find((e) => /out/.test(e.textContent));
+// Final review A-m2: one that comes into the budget (from an off-budget account) counts as money in.
+const upcomingSum = (page, which) => page.evaluate((w) => {
+  const s = [...document.querySelectorAll('#side-upcoming .upcoming-sum span')].find((e) => new RegExp(`\\b${w}$`).test(e.textContent.trim()));
   return s ? Number(s.textContent.replace(/[^\d]/g, '')) : 0;
-});
+}, which);
+const upcomingOut = (page) => upcomingSum(page, 'out');
 check('schedule-repeating-transfer', async (page, ctx) => {
   if (!MATCH_ONCE(ctx)) return;
   const mock = await mockCompany(page);
   try {
     const outBefore = await upcomingOut(page);
+    const inBefore = await upcomingSum(page, 'in');
     await page.evaluate(() => document.querySelector('[data-action="new-tx"]').click());
     await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
-    const schedule = async (payee, to) => {
+    const schedule = async (payee, to, from = 'Checking') => {
       await page.check('#tx-form input[name="kind"][value="transfer"]', { force: true });
       if (!await page.isVisible('#tx-form select[name="repeat"]')) throw new Error('no Repeat field for a transfer');
       await page.fill('#tx-form input[name="amount"]', '285.00');
       await page.fill('#tx-form input[name="payee"]', payee);
       await page.fill('#tx-form input[name="date"]', isoDay(3));
-      await page.selectOption('#tx-account', { label: 'Checking' });
+      await page.selectOption('#tx-account', { label: from });
       await page.selectOption('#tx-to', { label: to });
       if (await page.isVisible('#tx-envelope')) await page.selectOption('#tx-envelope', { index: 0 });
       await page.selectOption('#tx-form select[name="repeat"]', 'monthly');
@@ -3821,8 +3824,13 @@ check('schedule-repeating-transfer', async (page, ctx) => {
     };
     await schedule('Monthly saving', 'Savings');
     if (await upcomingOut(page) !== outBefore) throw new Error(`a transfer between budget accounts counts as out: ${outBefore} -> ${await upcomingOut(page)}`);
+    if (await upcomingSum(page, 'in') !== inBefore) throw new Error(`a transfer between budget accounts counts as in: ${inBefore} -> ${await upcomingSum(page, 'in')}`);
     await schedule('Van loan repayment', 'Car loan');
     if (await upcomingOut(page) !== outBefore + 28500) throw new Error(`a repayment to an off-budget account is not counted as out: ${outBefore} -> ${await upcomingOut(page)}`);
+    if (await upcomingSum(page, 'in') !== inBefore) throw new Error(`a repayment to an off-budget account counts as in: ${inBefore} -> ${await upcomingSum(page, 'in')}`);
+    await schedule('Loan top-up', 'Checking', 'Car loan');
+    if (await upcomingSum(page, 'in') !== inBefore + 28500) throw new Error(`a transfer from an off-budget account is not counted as in: ${inBefore} -> ${await upcomingSum(page, 'in')}`);
+    if (await upcomingOut(page) !== outBefore + 28500) throw new Error(`a transfer from an off-budget account changed out: ${outBefore + 28500} -> ${await upcomingOut(page)}`);
   } finally {
     await mock.done();
   }

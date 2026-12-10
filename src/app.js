@@ -1561,7 +1561,10 @@
     d.setUTCDate(d.getUTCDate() + 30);
     const items = B.upcoming(budget, from, d.toISOString().slice(0, 10));
     if (!items.length) { $('#side-upcoming').innerHTML = ''; return; }
-    const inSum = items.filter((u) => u.kind === 'income').reduce((t, u) => t + u.amount, 0);
+    // In: income, and transfers that come into the budget (from an off-budget account: the reverse
+    // of a loan repayment). B.upcoming gives a transfer a negative amount.
+    const inSum = items.filter((u) => u.kind === 'income' || (u.kind === 'transfer' && !B.isOnBudget(budget, u.accountId) && B.isOnBudget(budget, u.toAccountId)))
+      .reduce((t, u) => t + (u.kind === 'transfer' ? -u.amount : u.amount), 0);
     // Out: spending, and transfers that leave the budget (a loan repayment to an off-budget account).
     const outSum = items.filter((u) => u.kind === 'spend' || (u.kind === 'transfer' && B.transferNeedsEnvelope(budget, u.accountId, u.toAccountId))).reduce((t, u) => t - u.amount, 0);
     const rules = new Map((budget.recurring || []).map((r) => [r.id, r]));
