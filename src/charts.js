@@ -78,7 +78,16 @@
     return new Set(out);
   }
 
+  // A chart redrawn while it has focus (a new month, an undo, a resize) keeps focus and its
+  // point: the container holds the point until the new chart listens for keys (keySteps).
+  const held = new WeakMap();
+  function holdFocus(container) {
+    const svg = container.querySelector('svg.chart-svg');
+    if (svg && svg === document.activeElement) held.set(container, svg.chartAt);
+  }
+
   function frame(container, { label, height = H }) {
+    holdFocus(container);
     container.innerHTML = '';
     const width = Math.max(280, container.clientWidth || 600);
     const svg = el('svg', { viewBox: `0 0 ${width} ${height}`, width: '100%', height, role: 'img', 'aria-label': label, class: 'chart-svg', tabindex: 0 });
@@ -93,6 +102,7 @@
     let at = count - 1;
     const go = (i) => {
       at = Math.max(0, Math.min(count - 1, i));
+      svg.chartAt = at;
       const r = show(at);
       showTip(r.html, r.x, r.y);
     };
@@ -108,6 +118,13 @@
       else return;
       e.preventDefault(); // the page's own arrow keys (the month) stay put
     });
+    const box = svg.parentNode;
+    if (box && held.has(box)) {
+      const was = held.get(box);
+      held.delete(box);
+      if (Number.isInteger(was)) at = Math.min(was, count - 1);
+      svg.focus({ preventScroll: true });
+    }
   }
 
   // The values as text for screen readers (the picture has only its title): a hidden table
@@ -267,6 +284,7 @@
 
   // Horizontal bars for a single series, value at the tip. items: [{ label, value }]
   function hbars(container, { items, color, fmt, label }) {
+    holdFocus(container);
     container.innerHTML = '';
     const rowH = 30;
     const labelW = Math.min(170, Math.max(100, (container.clientWidth || 600) * 0.3));

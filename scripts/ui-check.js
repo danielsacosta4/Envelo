@@ -7943,6 +7943,62 @@ check('a11y-fund-full-focus', async (page, ctx) => {
   if (r.best < 3) throw new Error(`focused funded Assigned field: best indicator ${r.best.toFixed(2)}:1 (${r.cs} on ${r.surf})`);
 });
 
+// ---- 0.4.2 A11Y, review round 1 ----
+const a11yFocus = (page) => page.evaluate(() => { const a = document.activeElement; return !a || a === document.body ? 'BODY' : `${a.tagName}#${a.id}${a.closest('.chart') ? ` in #${a.closest('.chart').id}` : ''}`; });
+
+// I1: the details column opened from the keyboard keeps focus on its heading when it is redrawn
+// (a month change with the arrow keys or T).
+check('a11y-details-focus-kept', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const bad = [];
+  try {
+    await page.keyboard.press('Shift');
+    await page.focus('#envelope-rows button.env-link[data-action="select-envelope"]');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(150);
+    if (await a11yFocus(page) !== 'H2#insp-name') bad.push(`opened from the keyboard: focus on ${await a11yFocus(page)}`);
+    for (const k of ['ArrowRight', 't']) {
+      await page.keyboard.press(k);
+      await page.waitForTimeout(150);
+      const at = await a11yFocus(page);
+      if (at !== 'H2#insp-name') bad.push(`after ${k}: focus on ${at}`);
+    }
+  } finally {
+    await page.evaluate(() => { const b = document.querySelector('#inspector-detail [data-action="close-inspector"]'); if (b) b.click(); });
+    await page.keyboard.press('t');
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  }
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
+// I2: a focused chart that is redrawn (T, a resize) keeps focus and goes on showing the values.
+check('a11y-chart-focus-kept', async (page, ctx) => {
+  if (ctx.view !== 'reports' || !A11Y_TWO(ctx)) return;
+  const bad = [];
+  const tip = () => page.evaluate(() => { const t = document.getElementById('chart-tip'); return t && !t.hidden ? t.textContent.trim() : ''; });
+  try {
+    await page.keyboard.press('Shift');
+    await page.focus('#chart-income svg');
+    await page.keyboard.press('ArrowLeft');
+    await page.waitForTimeout(100);
+    const before = await tip();
+    await page.keyboard.press('t');
+    await page.waitForTimeout(200);
+    let at = await a11yFocus(page);
+    if (!/^svg#? in #chart-income$/i.test(at)) bad.push(`after T: focus on ${at}`);
+    else if (await tip() !== before) bad.push(`after T: the chart shows "${await tip()}", was "${before}"`);
+    await setSize(page, ctx.width - 40);
+    await page.waitForTimeout(400);
+    at = await a11yFocus(page);
+    if (!/^svg#? in #chart-income$/i.test(at)) bad.push(`after a resize: focus on ${at}`);
+  } finally {
+    await setSize(page, ctx.width);
+    await page.waitForTimeout(300);
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  }
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
   const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });

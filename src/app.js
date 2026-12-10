@@ -1131,7 +1131,7 @@
     } else if (selectedEnv && keyboard) {
       // The column (1200px and up) comes last in the page: from the keyboard, go to it (Escape comes back).
       const name = $('#insp-name');
-      if (name) { name.tabIndex = -1; name.focus(); }
+      if (name) name.focus();
     } else if (!selectedEnv && prev) {
       const b = envNameButton(prev);
       if (b) b.focus();
@@ -1172,7 +1172,7 @@
       : '<p class="insp-empty">No transactions yet.</p>';
     const availCls = e.available < 0 ? 'neg' : e.available === 0 ? 'zero' : 'pos';
     return `<div class="insp-head">
-        <div class="insp-title"><h2 class="insp-name" id="insp-name">${esc(text)}</h2><div class="insp-group">${esc(e.group)}</div></div>
+        <div class="insp-title"><h2 class="insp-name" id="insp-name" tabindex="-1">${esc(text)}</h2><div class="insp-group">${esc(e.group)}</div></div>
         <button type="button" class="insp-close" data-action="close-inspector" aria-label="Close details" title="Close">✕</button>
       </div>
       <div class="insp-label">Available</div>
@@ -1232,9 +1232,11 @@
     if (html === inspectorHtmlCache) return;
     const act = document.activeElement;
     const keep = act && detail.contains(act) ? focusKey(act) : null;
+    const onName = act && act.id === 'insp-name'; // opened from the keyboard: its heading has focus
     detail.innerHTML = html;
     inspectorHtmlCache = html;
-    if (keep) refocusInspector(keep);
+    if (onName) $('#insp-name').focus({ preventScroll: true });
+    else if (keep) refocusInspector(keep);
   }
 
   // Inspector buttons are found again by data-action + data-id after a rebuild.
