@@ -2715,7 +2715,7 @@
     $('#split-box').hidden = !splitOn;
     $('#tx-to-field').hidden = kind !== 'transfer';
     $('#tx-account-label').textContent = kind === 'transfer' ? 'From account' : 'Account';
-    $('#tx-repeat-field').hidden = kind === 'transfer' || !!editingTx || splitOn;
+    $('#tx-repeat-field').hidden = !!editingTx || splitOn;
   }
 
   // Payee memory: a known payee fills in the envelope and account used last time.
@@ -2971,7 +2971,6 @@
     // A new transaction with a later date waits under "Coming up" until then.
     const asRule = !!editingRule || (!editingTx && (repeat || future));
     if (asRule && lines) return fail('A split transaction cannot be scheduled. Use today or an earlier date.');
-    if (asRule && repeat && kind === 'transfer') return fail('Transfers cannot repeat yet. Pick "Does not repeat".');
     let att = receiptKeep ? { ...receiptKeep } : null;
     if (receiptDraft) {
       try {

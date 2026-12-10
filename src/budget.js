@@ -940,12 +940,12 @@
   //     every, next: 'YYYY-MM-DD', day, receiptId?, receiptType?, receiptName? }
   // 'once' is a future transaction: it is added on its date and then removed,
   // and until then it counts nowhere (not in balances, envelopes or Ready to
-  // Assign). Only 'once' rules can be transfers.
+  // Assign). A transfer rule (a loan repayment, money put aside each month)
+  // makes both halves of the transfer each time.
 
   function normalizeRecurring(b, r) {
     const freq = r.freq;
     if (!['once', 'weekly', 'monthly', 'yearly'].includes(freq)) throw new Error('Pick how often it repeats.');
-    if (r.kind === 'transfer' && freq !== 'once') throw new Error('Transfers cannot repeat yet.');
     const every = Number(r.every || 1);
     if (!Number.isInteger(every) || every < 1 || every > 52) throw new Error('Repeat every 1 to 52 periods.');
     if (!DATE_RE.test(r.next || '')) throw new Error('Pick the next date.');

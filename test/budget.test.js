@@ -658,7 +658,8 @@ test('future transactions wait for their date and count nowhere until then', () 
   // October went 4,000 overspent, which comes out of November.
   assert.equal(B.readyToAssign(b, "2026-11"), 246000);
   assert.equal(b.recurring.length, 1);
-  assert.throws(() => B.addRecurring(b, { kind: 'transfer', freq: 'monthly', amount: 1, next: '2026-12-01' }), /cannot repeat/);
+  // Transfers can repeat (0.4.1), but still need an account to go to.
+  assert.throws(() => B.addRecurring(b, { kind: 'transfer', freq: 'monthly', amount: 1, next: '2026-12-01' }), /different account/);
 });
 
 test('transfers imported from two bank files are found and linked', () => {
@@ -1392,4 +1393,33 @@ test('an unchanged edit of an Actual off-budget → budget transfer keeps its en
   B.updateTransaction(b, 'act-out', { kind: 'transfer', date: '2026-10-10', amount: 400000, accountId: sav.id, toAccountId: chk.id });
   assert.equal(b.transactions.find((t) => t.accountId === chk.id && t.date === '2026-10-10').envelopeId, null);
   assert.deepEqual(B.validateBudget(b), []);
+});
+
+test('a monthly transfer rule makes both halves of each transfer', () => {
+  const b = B.create();
+  const chk = B.addAccount(b, { name: 'Checking', balance: 300000, date: '2026-05-01' });
+  const van = B.addAccount(b, { name: 'Van loan', balance: -1000000, date: '2026-05-01', offBudget: true });
+  const bills = B.addEnvelope(b, { name: 'Van', group: 'Bills' });
+  const rule = B.addRecurring(b, { kind: 'transfer', freq: 'monthly', every: 1, amount: 28500, payee: 'Van loan payment', envelopeId: bills.id, accountId: chk.id, toAccountId: van.id, next: '2026-06-26' });
+  assert.equal(rule.toAccountId, van.id);
+  assert.equal(rule.freq, 'monthly');
+  const coming = B.upcoming(b, '2026-06-01', '2026-08-31');
+  assert.deepEqual(coming.map((u) => [u.date, u.kind, u.amount, u.accountId, u.toAccountId]), [
+    ['2026-06-26', 'transfer', -28500, chk.id, van.id],
+    ['2026-07-26', 'transfer', -28500, chk.id, van.id],
+    ['2026-08-26', 'transfer', -28500, chk.id, van.id],
+  ]);
+  assert.equal(B.applyRecurring(b, '2026-08-30'), 3);
+  const legs = b.transactions.filter((t) => t.transferId);
+  assert.equal(legs.length, 6);
+  assert.deepEqual(legs.filter((t) => t.accountId === chk.id).map((t) => [t.date, t.amount, t.envelopeId]),
+    [['2026-06-26', -28500, bills.id], ['2026-07-26', -28500, bills.id], ['2026-08-26', -28500, bills.id]]);
+  assert.equal(B.accountBalance(b, van.id), -1000000 + 3 * 28500);
+  assert.equal(b.recurring[0].next, '2026-09-26');
+  assert.throws(() => B.deleteAccount(b, van.id));
+  assert.deepEqual(B.validateBudget(b), []);
+  // Editing it keeps it a repeating transfer.
+  B.updateRecurring(b, rule.id, { ...b.recurring[0], amount: 30000 });
+  assert.equal(b.recurring[0].toAccountId, van.id);
+  assert.equal(b.recurring[0].amount, 30000);
 });

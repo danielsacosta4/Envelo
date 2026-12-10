@@ -3553,6 +3553,32 @@ check('edit-split-from-second-line', async (page, ctx) => {
   }
 });
 
+// I11: a transfer can repeat (a loan repayment every month).
+check('schedule-repeating-transfer', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  try {
+    await page.evaluate(() => document.querySelector('[data-action="new-tx"]').click());
+    await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+    await page.check('#tx-form input[name="kind"][value="transfer"]', { force: true });
+    if (!await page.isVisible('#tx-form select[name="repeat"]')) throw new Error('no Repeat field for a transfer');
+    await page.fill('#tx-form input[name="amount"]', '285.00');
+    await page.fill('#tx-form input[name="payee"]', 'Van loan payment');
+    await page.fill('#tx-form input[name="date"]', isoDay(3));
+    await page.selectOption('#tx-account', { label: 'Checking' });
+    await page.selectOption('#tx-to', { label: 'Savings' });
+    await page.selectOption('#tx-form select[name="repeat"]', 'monthly');
+    await page.click('#tx-submit');
+    const saved = await waitSaved(mock, (b) => (b.recurring || []).some((r) => r.payee === 'Van loan payment'));
+    const r = saved.recurring.find((x) => x.payee === 'Van loan payment');
+    const sav = saved.accounts.find((a) => a.name === 'Savings');
+    if (r.kind !== 'transfer' || r.freq !== 'monthly' || r.toAccountId !== sav.id || r.amount !== 28500) throw new Error(`rule: ${JSON.stringify(r)}`);
+    if (await page.isVisible('#tx-error')) throw new Error(`refused: ${await page.textContent('#tx-error')}`);
+  } finally {
+    await mock.done();
+  }
+});
+
 // ---- runner ----
 
 // 0.4.1 CSS-STUDIO: every text input shows a focus indicator (outline, ring or border change) that stands
