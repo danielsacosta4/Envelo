@@ -1786,6 +1786,69 @@ test('streaks on a disciplined year equal 0.4.0 and run the whole history', () =
   }
 });
 
+test('streaks on 5 years of a disciplined budget (9,000 transactions) take well under 200 ms (C4)', () => {
+  const b = disciplinedBudget({ years: 5, envelopes: 40, transactions: 9000, seed: 5 });
+  const { ms, out } = fastest(() => B.streaks(b, '2026-11'));
+  assert.deepEqual(out, { noOverspending: 60, allAssigned: 60, saving: 60 });
+  assert.ok(ms < 200, `streaks took ${ms.toFixed(1)} ms`);
+});
+
+test('Fund all reads an envelope again after funding it, as 0.4.0 did (two envelopes sharing an id)', () => {
+  const b = Old.create();
+  const x = Old.addEnvelope(b, { name: 'Phone', group: 'Bills', target: { type: 'monthly', amount: 5000 } });
+  b.envelopes.push({ ...x, name: 'Phone copy' });
+  Old.addTransaction(b, { kind: 'income', date: '2026-01-02', amount: 100000 });
+  Old.addTransaction(b, { kind: 'income', date: '2026-03-02', amount: 100000 });
+  same('fundAllTargets', (X) => {
+    const c = JSON.parse(JSON.stringify(b));
+    return { total: X.fundAllTargets(c, '2026-03'), assignments: c.assignments };
+  });
+});
+
+test('streaks add up Ready to Assign in 0.4.0 order past Number.MAX_SAFE_INTEGER and with fractions of a cent', () => {
+  // Amounts whose float sum depends on the order they are added in: added
+  // month by month, February's Ready to Assign would come out exactly 0.
+  const cases = {
+    huge: [['2026-02', 2], ...Array.from({ length: 1000 }, () => ['2026-01', 9999999999999])],
+    fraction: [['2026-01', 0.1], ['2026-02', 0.1], ['2026-01', 0.4]],
+  };
+  for (const [kind, rows] of Object.entries(cases)) {
+    const b = Old.create();
+    const e = Old.addEnvelope(b, { name: 'Savings', group: 'Goals' });
+    Old.addTransaction(b, { kind: 'income', date: '2026-01-04', amount: 1 });
+    b.transactions[0].amount = rows[0][1];
+    b.transactions[0].date = `${rows[0][0]}-04`;
+    for (const [m, amount] of rows.slice(1)) b.transactions.push({ ...b.transactions[0], id: `t${b.transactions.length}`, date: `${m}-04`, amount });
+    let jan = 0;
+    let feb = 0;
+    for (const [m, amount] of rows) if (m === '2026-01') jan += amount; else feb += amount;
+    b.assignments['2026-01'] = { [e.id]: jan + feb };
+    assert.notEqual(Old.readyToAssign(b, '2026-02'), 0);
+    for (const m of ['2026-01', '2026-02', '2026-03']) {
+      same(`${kind} streaks ${m}`, (X) => X.streaks(b, m));
+      same(`${kind} readyToAssign ${m}`, (X) => X.readyToAssign(b, m));
+    }
+  }
+});
+
+test('the month walk starts at an odd first month (assignments under "2025-13") exactly as 0.4.0 does', () => {
+  // validateBudget accepts any \d{4}-\d{2} month key; shiftMonth("2025-13", 1)
+  // is "2027-02", so 0.4.0 walks straight past 2026. Kept as it was.
+  const b = Old.create();
+  const e = Old.addEnvelope(b, { name: 'Food', group: 'Daily', target: { type: 'refill', amount: 9000 } });
+  Old.addTransaction(b, { kind: 'income', date: '2026-01-05', amount: 50000 });
+  Old.addTransaction(b, { kind: 'spend', date: '2026-02-07', amount: 7000, envelopeId: e.id });
+  b.assignments['2025-13'] = { [e.id]: 500 };
+  Old.setAssigned(b, '2026-01', e.id, 10000);
+  Old.addGoal(b, { name: 'Food fund', amount: 20000, source: 'envelopes', ids: [e.id] });
+  for (let m = '2025-11'; m <= '2027-04'; m = Old.shiftMonth(m, 1)) {
+    same(`monthView ${m}`, (X) => X.monthView(b, m));
+    same(`streaks ${m}`, (X) => X.streaks(b, m));
+    same(`recap ${m}`, (X) => X.recap(b, m));
+    same(`goalStatus ${m}`, (X) => X.goalStatus(b, b.goals[0], m));
+  }
+});
+
 test('monthView on 15,000 transactions equals 0.4.0 and takes well under 80 ms (I13)', () => {
   const b = disciplinedBudget({ years: 5, envelopes: 60, transactions: 15000, seed: 11 });
   same('monthView 15k', (X) => X.monthView(b, '2026-11'));

@@ -2021,25 +2021,99 @@
   }
 
   // Streaks, counted back from `month` (inclusive) while the condition holds.
+  // One ledger index serves every month (each envelope is walked forward
+  // once), and income, spending and assignments are added up once for all
+  // months, instead of the whole history again for every month counted.
   function streaks(b, month) {
     const first = firstMonth(b);
     if (!first) return { noOverspending: 0, allAssigned: 0, saving: 0 };
+    // The months a streak can count, newest first.
+    const back = [];
+    for (let m = month; m >= first && back.length < 240; m = shiftMonth(m, -1)) back.push(m);
     const count = (test) => {
       let n = 0;
-      for (let m = month; m >= first && n < 240; m = shiftMonth(m, -1)) {
-        if (!test(m)) break;
-        n++;
-      }
+      while (n < back.length && test(back[n])) n++;
       return n;
     };
-    const hasActivity = (m) => b.transactions.some((t) => monthOf(t.date) === m) || !!b.assignments[m];
+    const ix = ledgerIndex(b);
+    const active = new Set();
+    for (const t of b.transactions) active.add(monthOf(t.date));
+    const hasActivity = (m) => active.has(m) || !!b.assignments[m];
+    const ready = readyByMonth(ix);
+    // report(b, m, 1) for each month, read from one report over all of them.
+    let all = null;
+    let at = null;
+    const monthReport = (m) => {
+      if (!all) {
+        all = report(b, month, back.length);
+        at = new Map(all.months.map((x, i) => [x, i]));
+      }
+      const i = at.get(shiftMonth(m, 0));
+      if (i !== undefined) return { income: all.income[i], spending: all.spending[i] };
+      const one = report(b, m, 1);
+      return { income: one.income[0], spending: one.spending[0] };
+    };
     return {
-      noOverspending: count((m) => hasActivity(m) && b.envelopes.every((e) => envelopeStatus(b, e.id, m).available >= 0)),
-      allAssigned: count((m) => hasActivity(m) && readyToAssign(b, m) === 0),
+      noOverspending: count((m) => hasActivity(m) && b.envelopes.every((e) => ix.ledger(ix.find(e.id), m).available >= 0)),
+      allAssigned: count((m) => hasActivity(m) && ready(m) === 0),
       saving: count((m) => {
-        const r = report(b, m, 1);
-        return hasActivity(m) && r.income[0] > 0 && r.income[0] > r.spending[0];
+        const r = monthReport(m);
+        return hasActivity(m) && r.income > 0 && r.income > r.spending;
       }),
+    };
+  }
+
+  // Ready to Assign for many months of one budget. Whole cents whose total
+  // stays within Number.MAX_SAFE_INTEGER add up exactly in any order, so then
+  // income and assignments are summed once, month by month, and each month
+  // reads the running totals: the same number readyToAssign gives. Anything
+  // else (fractions of a cent, odd values) goes through readyIn, which adds
+  // up in readyToAssign's own order.
+  function readyByMonth(ix) {
+    const b = ix.b;
+    let exact = true;
+    let size = 0;
+    const income = new Map();
+    for (const t of b.transactions) {
+      if (!countsAsIncome(b, t)) continue;
+      if (!Number.isSafeInteger(t.amount)) { exact = false; break; }
+      size += Math.abs(t.amount);
+      const m = monthOf(t.date);
+      income.set(m, (income.get(m) || 0) + t.amount);
+    }
+    const assigned = new Map();
+    for (const m of Object.keys(b.assignments)) {
+      const row = b.assignments[m];
+      if (!exact || !row || typeof row !== 'object') { exact = false; break; }
+      for (const v of Object.values(row)) {
+        if (!Number.isSafeInteger(v)) { exact = false; break; }
+        size += Math.abs(v);
+        assigned.set(m, (assigned.get(m) || 0) + v);
+      }
+    }
+    if (!exact || size > Number.MAX_SAFE_INTEGER) return (m) => readyIn(ix, m);
+    // Total of the months up to and including `m`.
+    const upTo = (byMonth) => {
+      const keys = [...byMonth.keys()].sort();
+      const sums = [];
+      let sum = 0;
+      for (const k of keys) sums.push((sum += byMonth.get(k)));
+      return (m) => {
+        let lo = 0;
+        let hi = keys.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (keys[mid] <= m) lo = mid + 1; else hi = mid;
+        }
+        return lo ? sums[lo - 1] : 0;
+      };
+    };
+    const incomeTo = upTo(income);
+    const assignedTo = upTo(assigned);
+    return (m) => {
+      let overspent = 0;
+      for (const env of b.envelopes) overspent += ix.ledger(env, m).absorbed;
+      return incomeTo(m) - assignedTo(m) - overspent;
     };
   }
 
