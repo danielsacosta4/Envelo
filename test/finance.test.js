@@ -1927,3 +1927,39 @@ test('ivaPeriod: the credit marks are kept with the budget, and a budget without
   const none = F.ivaPeriod(docs, { today });
   assert.deepEqual(F.ivaPeriod(docs, { today, creditMarks: { [Q1_2026]: 'maybe', __proto__: { [Q1_2026]: 'carrying' } } }), none);
 });
+
+test('credit notes: a linked bill still takes its supplier\'s open credit notes, so Bills to pay and the forecast err high (I1)', () => {
+  const sup = { name: 'Fornecedor Alfa Lda', nif: '509111222', country: 'PT' };
+  const bill1 = doc('purchase_invoice', '2026-11-02', [{ rate: 0, base: 100000 }], { id: 'm:B1', number: 'FC 26/1', party: sup, due_date: '2026-12-02' });
+  const note = doc('purchase_credit_note', '2026-11-10', [{ rate: 0, base: 20000 }], { id: 'm:NC', number: 'NCF 26/1', party: sup, due_date: null });
+  const bill2 = doc('purchase_invoice', '2026-11-20', [{ rate: 0, base: 50000 }], { id: 'm:B2', number: 'FC 26/2', party: sup, due_date: '2026-12-20' });
+  const docs = [bill1, note, bill2];
+  const today = '2026-12-05';
+  // A -800.00 payment is FC 26/1 less the credit note.
+  const pay = { id: 't1', date: '2026-12-03', amount: -80000, payee: 'TRF FORNECEDOR ALFA', memo: '' };
+  assert.deepEqual(F.matchInvoice(pay, docs, { today }).map((m) => m.number), ['FC 26/1']);
+  // Linked to it: the credit note went into that payment, so FC 26/2 is still owed in full.
+  const linkedDocIds = new Set(['m:B1']);
+  const bills = F.billsToPay(docs, today, { linkedDocIds });
+  assert.deepEqual([bills.total, bills.rows.map((r) => [r.number, r.outstanding]), bills.credited, bills.leftover], [50000, [['FC 26/2', 50000]], 0, []]);
+  // The forecast pays 500.00 on FC 26/2's due date, beside what the budget itself has then.
+  const f = F.forecast(forecastBudget(), docs, { days: 30, today, linkedDocIds });
+  const base = F.forecast(forecastBudget(), [], { days: 30, today });
+  const drop = (fc, d) => fc.points.find((p) => p.date === d).balance - fc.points.find((p) => p.date === '2026-12-19').balance;
+  assert.equal(drop(base, '2026-12-20') - drop(f, '2026-12-20'), 50000);
+  assert.equal(f.points[f.points.length - 1].balance, base.points[base.points.length - 1].balance - 50000);
+  // The bank matcher agrees: 500.00 is FC 26/2 in full, and 300.00 is not "less credit note".
+  const matcher = F.invoiceMatcher(docs, { today });
+  assert.deepEqual(matcher({ date: '2026-12-19', amount: -50000, payee: 'TRF FORNECEDOR ALFA' }, { linkedDocIds }).map((m) => [m.number, m.reason.split(',')[0]]), [['FC 26/2', 'exact amount']]);
+  assert.ok(!matcher({ date: '2026-12-19', amount: -30000, payee: 'TRF' }, { linkedDocIds }).some((m) => /less credit note/.test(m.reason)));
+  // Not linked: as before, the credit note comes off FC 26/1 (earliest due).
+  assert.deepEqual(F.billsToPay(docs, today).rows.map((r) => [r.number, r.outstanding]), [['FC 26/1', 80000], ['FC 26/2', 50000]]);
+  // The sale side is unchanged: a linked invoice leaves its client's credit note to the next one.
+  const C = { name: 'Cliente Beta Lda', nif: '509333444', country: 'PT' };
+  const sales = [
+    doc('sale_invoice', '2026-11-02', [{ rate: 0, base: 100000 }], { id: 'm:S1', number: 'FT 26/1', party: C, due_date: '2026-12-02' }),
+    doc('sale_credit_note', '2026-11-10', [{ rate: 0, base: 20000 }], { id: 'm:SN', number: 'NC 26/1', party: C, due_date: null }),
+    doc('sale_invoice', '2026-11-20', [{ rate: 0, base: 50000 }], { id: 'm:S2', number: 'FT 26/2', party: C, due_date: '2026-12-20' }),
+  ];
+  assert.equal(F.owedToYou(sales, today, { linkedDocIds: new Set(['m:S1']) }).total, 30000);
+});

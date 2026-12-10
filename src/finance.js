@@ -126,13 +126,21 @@
   // taken off them: overdue first, then by due date and number) and the open
   // credit notes on that side (`credits`, by date); the bank matcher nets with
   // the same order.
+  //
+  // A linked bill is paid, but it still takes its supplier's open credit notes
+  // (in that order) before it is left out (I1): the payment may have been the
+  // bill less the note, so the note is not moved on to the next bill, and Bills
+  // to pay errs high. Such rows are marked `_linked`. A linked sales invoice is
+  // simply left out (its client's notes go to the next one: Owed to you errs low).
+  const linkedTakesCredit = (kind) => kind === 'purchase_invoice';
   function openDocs(docs, kind, today, linked) {
     const creditKind = kind === 'sale_invoice' ? 'sale_credit_note' : 'purchase_credit_note';
     const rows = [];
     const credits = [];
     for (const d of live(docs)) {
       if ((d.kind !== kind && d.kind !== creditKind) || (d.status !== 'open' && d.status !== 'partial')) continue;
-      if (linked && linked.has(d.id)) continue;
+      const isLinked = !!linked && linked.has(d.id);
+      if (isLinked && (d.kind === creditKind || !linkedTakesCredit(kind))) continue;
       const outstanding = (d.total || 0) - (d.paid_amount || 0);
       if (outstanding <= 0) continue;
       if (d.kind === creditKind) {
@@ -144,7 +152,7 @@
       rows.push({
         id: d.id, number: d.number, party: d.party, date: d.date, due_date: d.due_date || null, dueDate, dueAssumed,
         outstanding, vat: vatTotal(d), overdue, daysOverdue: overdue ? diffDays(today, dueDate) : 0,
-        _total: d.total || 0, _d: d,
+        _total: d.total || 0, _d: d, _linked: isLinked,
       });
     }
     const key = (r) => r.dueDate || '';
@@ -166,7 +174,7 @@
         r.credited = (r.credited || 0) + used;
         (r.creditNotes || (r.creditNotes = [])).push(c.d.number || 'a credit note');
         c.left -= used;
-        credited += used;
+        if (!r._linked) credited += used;
       }
     }
     const leftover = credits.filter((c) => c.left > 0)
@@ -175,8 +183,8 @@
     const kept = [];
     let total = 0;
     let overdueTotal = 0;
-    for (const { _total, _d, ...r } of rows) {
-      if (r.outstanding <= 0) continue;
+    for (const { _total, _d, _linked, ...r } of rows) {
+      if (_linked || r.outstanding <= 0) continue;
       if (_total > 0 && r.outstanding < _total) r.vat = Math.round((r.vat * r.outstanding) / _total);
       kept.push(r);
       total += r.outstanding;
@@ -853,12 +861,14 @@
       const sig = linked ? n.members.filter((id) => linked.has(id)).join('\n') : '';
       if (n.cache.has(sig)) return n.cache.get(sig);
       const out = new Map();
+      // A linked bill still takes its supplier's credit (see openDocs); it is not a candidate.
+      const absorbs = linkedTakesCredit(kind);
       for (const c of n.plan) {
         if (linked && linked.has(c.d.id)) continue;
         let rest = c.open;
         for (const r of c.rows) {
           if (rest <= 0) break;
-          if (linked && linked.has(r.d.id)) continue;
+          if (linked && linked.has(r.d.id) && !absorbs) continue;
           const was = out.get(r) || { left: r.outstanding, notes: [] };
           if (was.left <= 0) continue;
           const used = Math.min(rest, was.left);
@@ -866,6 +876,7 @@
           rest -= used;
         }
       }
+      if (linked) for (const r of [...out.keys()]) if (linked.has(r.d.id)) out.delete(r);
       if (n.cache.size >= 1000) n.cache.clear();
       n.cache.set(sig, out);
       return out;
