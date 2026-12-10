@@ -79,7 +79,8 @@ The screenshots use a made-up household budget.
   amortization table.
 - Live sync: changes appear on your other open devices within a second.
 - Share chosen envelopes with another user, who can see them or also add
-  spending to them. Only the owner assigns money.
+  spending to them. Only the owner assigns money. Sharing with someone who has
+  no account yet gives you a one-time invite link to send them.
 - Bank CSV import for any bank: the separator, date format, decimal comma and
   columns are worked out (Revolut and N26 recognised), remembered per account,
   duplicates skipped and envelopes filled from what each payee was used for.
@@ -164,7 +165,7 @@ backup` only exists from 0.4.0 on, so it cannot make this copy.
 | Command | What it does |
 | --- | --- |
 | `envelo users` | list accounts |
-| `envelo invite <email>` | let someone create an account |
+| `envelo invite <email>` | print a one-time link that lets someone create an account |
 | `envelo registration [open\|invite\|closed]` | show or set who may sign up |
 | `envelo reset-password <email>` | give someone a temporary password |
 | `envelo reset-2fa <email>` | turn off two-step sign-in for someone who lost their phone |
@@ -238,6 +239,12 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
 - Shared envelopes: a member only receives the shared envelopes, their
   assignments and transactions, and the names of the owner's on-budget
   accounts. Members can delete only spending they added.
+- Invites are one-time links (`/?invite=<token>`): 32 random bytes, of which
+  the server keeps only a hash. A link is bound to the email it was made for,
+  works once and for 14 days, and ends when its share is stopped or its sender's
+  account is deleted. A share made for an email without an account waits until
+  that person registers, or signs in, through the link: registering the email
+  without it never gives access to the share.
 
 ## CRM connection (business documents)
 
@@ -307,8 +314,12 @@ data, and it never appears in answers or logs.
   `client_max_body_size 50m;`, which Nginx Proxy Manager takes under the
   host's Advanced tab).
 - **Sign-up is invite-only** after the first account. Invite people in
-  Settings, by sharing envelopes with them, or with `envelo invite <email>`;
-  `envelo registration open|invite|closed` changes the mode.
+  Settings, by sharing envelopes with them, or with `envelo invite <email>`:
+  each gives a one-time link for that email, shown once, which you send them
+  yourself (Envelo sends no email). `envelo invite` puts `PUBLIC_ORIGIN` in
+  front of the link when it is set. `envelo registration open|invite|closed`
+  changes the mode. Invites made before 0.4.1 were just an email on a list; they
+  now show as expired, with "New link" to replace them.
 - **Sign-in limits** apply to sign-in, two-step codes and password checks
   inside the app: 30 failures per client address and 6 per account from one
   address in 15 minutes. After 10 failures at an account from anywhere, each

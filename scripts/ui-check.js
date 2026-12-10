@@ -3414,6 +3414,61 @@ check('shared-double-submit', async (page, ctx) => {
   }
 });
 
+// Invites: sharing with an email that has no account shows a one-time link (with Copy);
+// opening it shows the sign-up for that email, and registering through it gets the share.
+let inviteRuns = 0;
+check('invite-link-register', async (page, ctx) => {
+  if (ctx.view !== 'settings') return;
+  // Each run registers a new account: a few runs are enough (see ACCT_PASS above).
+  const pick = `${ctx.style}/${ctx.theme}/${ctx.width}`;
+  if (!['studio/light/1440', 'classic/dark/390', 'studio/dark/1000'].includes(pick)) return;
+  const base = new URL(page.url()).origin;
+  const owner = await shareSetup(base);
+  const invitee = `invitee-${++inviteRuns}-${ctx.width}@example.com`;
+  const o = await acctPage(page, ctx, owner);
+  let link;
+  try {
+    await o.p.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    await acctView(o.p, 'settings');
+    await o.p.click('[data-action="new-share"]');
+    await o.p.fill('#share-form input[name=member]', invitee);
+    await o.p.check('#share-picks input[name=pick][value="e1"]');
+    await o.p.click('#share-form button[type=submit]');
+    await o.p.waitForSelector('#link-dialog[open]', { timeout: 4000 }).catch(() => { throw new Error('no link was shown after sharing with a new email'); });
+    link = await o.p.inputValue('#link-url');
+    if (!link.startsWith(`${base}/?invite=`)) throw new Error(`the link shown is "${link}"`);
+    if (!(await o.p.isVisible('#link-copy'))) throw new Error('no Copy button for the link');
+    const text = await o.p.textContent('#link-dialog');
+    if (!text.includes(invitee) || !/send/i.test(text)) throw new Error(`the link dialog does not say to send it to ${invitee}: ${text.replace(/\s+/g, ' ').trim()}`);
+    await o.p.click('#link-dialog [data-action="close-dialog"]');
+    await o.p.waitForFunction((m) => document.getElementById('share-list').textContent.includes(m), invitee, { timeout: 3000 });
+    if (!/link/i.test(await o.p.textContent('#share-list'))) throw new Error('the waiting share does not say it waits for the link');
+    if (o.errors.length) throw new Error(`owner page errors: ${o.errors.join(' | ')}`);
+  } finally {
+    await o.context.close();
+  }
+  const n = await acctPage(page, ctx, null, link.slice(base.length));
+  try {
+    await n.p.waitForSelector('#auth:not([hidden])', { timeout: 5000 });
+    await n.p.waitForFunction((m) => document.querySelector('#auth-form input[name=email]').value === m, invitee, { timeout: 3000 })
+      .catch(() => { throw new Error('the sign-up form is not filled in with the invited email'); });
+    if (!(await n.p.evaluate(() => document.querySelector('[data-auth-mode="register"]').classList.contains('active')))) throw new Error('the link does not open "Create account"');
+    if (!(await n.p.textContent('#auth-hint')).includes(SHARE_OWNER)) throw new Error('the sign-up page does not say who sent the invite');
+    if (new URL(n.p.url()).search.includes('invite')) throw new Error('the token stays in the address bar');
+    await n.p.fill('#auth-password', ACCT_PASS);
+    await n.p.click('#auth-submit');
+    await n.p.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    await n.p.evaluate(() => { const w = document.getElementById('welcome-dialog'); if (w.open) w.close(); });
+    await n.p.waitForFunction(() => [...document.querySelectorAll('.nav-shared')].some((e) => !e.hidden), null, { timeout: 5000 })
+      .catch(() => { throw new Error('after registering through the link, Shared is not there'); });
+    await acctView(n.p, 'shared');
+    if (!(await n.p.textContent('#shared-list')).includes(`From ${SHARE_OWNER}`)) throw new Error('the shared envelopes are not shown');
+    if (n.errors.length) throw new Error(`page errors: ${n.errors.join(' | ')}`);
+  } finally {
+    await n.context.close();
+  }
+});
+
 // ---- runner ----
 
 // 0.4.1 CSS-STUDIO: every text input shows a focus indicator (outline, ring or border change) that stands

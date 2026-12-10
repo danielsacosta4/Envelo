@@ -1546,27 +1546,154 @@
   }
 
   // Settings page
-  // Invites: while sign-up is invite-only, only these emails can create an account.
+  // Invites are one-time links (/?invite=<token>) for one email, made here or
+  // by sharing with an email that has no account. The server keeps only a
+  // hash, so a link is shown once, when it is made; a lost or expired one is
+  // replaced with "New link".
+  const inviteUntil = (iso) => {
+    const d = iso ? new Date(iso) : null;
+    return d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+  };
   async function renderInvites() {
     try {
       const res = await api('GET', '/api/invites');
-      $('#invite-mode').textContent = res.mode === 'open' ? 'Anyone can create an account on this Envelo right now.'
+      $('#invite-mode').textContent = res.mode === 'open' ? 'Anyone can create an account on this Envelo right now. An invite gives you a link to send them.'
         : res.mode === 'closed' ? 'New accounts are switched off on this Envelo (change it with the envelo command on the server).'
-        : 'Only invited emails can create an account here. Sharing envelopes with someone invites them too.';
-      $('#invite-list').innerHTML = res.invites.map((e) => `<li><div class="tx-main">${esc(e)}<div class="tx-meta">Invited, no account yet</div></div>
-        <button type="button" class="icon tx-del" data-action="remove-invite" data-email="${esc(e)}" aria-label="Cancel the invite for ${esc(e)}">&times;</button></li>`).join('');
+        : 'Only people with an invite link can create an account here. Invite someone to get a link to send them; sharing envelopes with someone gives you one too.';
+      const items = res.items || res.invites.map((email) => ({ email, status: 'waiting' }));
+      $('#invite-list').innerHTML = items.map((i) => `<li><div class="tx-main">${esc(i.email)}
+          <div class="tx-meta">${i.status === 'waiting' ? `Link not used yet${i.expiresAt ? ` · works until ${esc(inviteUntil(i.expiresAt))}` : ''}` : 'Link expired: send a new one'}${i.sharing ? ' · with shared envelopes' : ''}</div>
+          <button type="button" class="icon-text" data-action="new-invite-link" data-email="${esc(i.email)}">New link</button></div>
+        <button type="button" class="icon tx-del" data-action="remove-invite" data-email="${esc(i.email)}" aria-label="Cancel the invite for ${esc(i.email)}">&times;</button></li>`).join('');
     } catch { /* offline */ }
+  }
+  // A new link, shown once with a Copy button. `sharing`: it also brings shared envelopes.
+  function showInviteLink(email, inv, sharing) {
+    const url = inv.url || new URL(inv.path, location.origin).href;
+    const until = inviteUntil(inv.expiresAt);
+    $('#link-body').innerHTML = `<h2>Send this link to ${esc(email)}</h2>
+      <p>${sharing ? `Opening it lets them create their account (or sign in) with ${esc(email)} and see the envelopes you shared.` : `Opening it lets them create an account on this Envelo with ${esc(email)}.`}
+        Envelo sends no emails: copy the link into a message to them.</p>
+      <div class="row grow-row"><label>Invite link <input type="text" id="link-url" readonly value="${esc(url)}"></label>
+        <button type="button" class="btn primary" id="link-copy">Copy</button></div>
+      <p class="hint">It works once, only for ${esc(email)}${until ? `, until ${esc(until)}` : ''}. It is only shown now: if it gets lost, make a new link.</p>
+      <div class="row"><button type="button" class="btn" data-action="close-dialog">Done</button></div>`;
+    $('#link-copy').addEventListener('click', async () => {
+      const input = $('#link-url');
+      try {
+        await navigator.clipboard.writeText(input.value);
+        toast('Link copied');
+      } catch {
+        // No clipboard access (plain http): select it for copying by hand.
+        input.focus();
+        input.select();
+        let copied = false;
+        try { copied = document.execCommand('copy'); } catch { /* not allowed */ }
+        toast(copied ? 'Link copied' : 'The link is selected: copy it with Ctrl+C or the menu');
+      }
+    });
+    $('#link-dialog').showModal();
+    setTimeout(() => $('#link-copy').focus(), 30);
+  }
+  const sharingWith = (email) => shares.outgoing.some((sh) => sh.pending && sh.member === email);
+  let inviteBusy = false;
+  async function makeInvite(email, btn) {
+    if (inviteBusy) return null;
+    inviteBusy = true;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api('POST', '/api/invites', { email });
+      showInviteLink(res.email, res, sharingWith(res.email));
+      renderInvites();
+      if (sharingWith(res.email)) loadShares();
+      return res;
+    } catch (err) {
+      showError(err.message);
+      return null;
+    } finally {
+      inviteBusy = false;
+      if (btn) btn.disabled = false;
+    }
   }
   $('#invite-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const f = ev.target;
-    try {
-      await api('POST', '/api/invites', { email: f.email.value });
-      toast(`Invited ${f.email.value.trim()}. They can now create an account with that email.`);
-      f.reset();
-      renderInvites();
-    } catch (err) { showError(err.message); }
+    if (await makeInvite(f.email.value, f.querySelector('button[type=submit]'))) f.reset();
   });
+  document.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-action="new-invite-link"]');
+    if (btn && !btn.disabled) makeInvite(btn.dataset.email, btn);
+  });
+
+  // Opening an invite link: /?invite=<token>. The token leaves the address bar
+  // at once (it is kept for this tab only). Signed in, it is used straight
+  // away; otherwise the sign-up form is set up for the invited email, and
+  // registering or signing in through it takes up what was shared.
+  const INVITE_KEY = 'envelo.invite';
+  let pendingInvite = null;
+  let inviteInfo = null; // what /api/invites/check said: { email, from, sharing }
+  let inviteChecking = false;
+  try {
+    const params = new URLSearchParams(location.search);
+    const given = params.get('invite');
+    if (given !== null) {
+      params.delete('invite');
+      const rest = params.toString();
+      history.replaceState(null, '', location.pathname + (rest ? `?${rest}` : '') + location.hash);
+      if (/^[A-Za-z0-9_-]{43}$/.test(given)) sessionStorage.setItem(INVITE_KEY, given);
+    }
+    pendingInvite = sessionStorage.getItem(INVITE_KEY);
+  } catch { /* storage blocked: no invite */ }
+  function forgetInvite() {
+    pendingInvite = null;
+    inviteInfo = null;
+    try { sessionStorage.removeItem(INVITE_KEY); } catch { /* ignore */ }
+  }
+  // The sign-up form, for the invited email (called whenever the sign-in screen shows).
+  function inviteOnAuth() {
+    if (!pendingInvite) return;
+    if (inviteInfo) {
+      authMode = 'register';
+      document.querySelectorAll('[data-auth-mode]').forEach((b) => b.classList.toggle('active', b.dataset.authMode === 'register'));
+      authStep('password');
+      $('#auth-password').autocomplete = 'new-password';
+      const email = $('#auth-form').email;
+      if (!email.value) email.value = inviteInfo.email;
+      $('#auth-hint').textContent = `${inviteInfo.from ? `${inviteInfo.from} invited you` : 'You are invited'}${inviteInfo.sharing ? ' and shared envelopes with you' : ''}. `
+        + `Create your account with ${inviteInfo.email} (a password of at least 8 characters), or sign in if you already have one.`;
+      return;
+    }
+    if (inviteChecking) return;
+    inviteChecking = true;
+    const token = pendingInvite;
+    api('POST', '/api/invites/check', { invite: token }).then((info) => {
+      if (pendingInvite !== token) return;
+      inviteInfo = info;
+      if (!account && !$('#auth').hidden) inviteOnAuth();
+    }, (err) => {
+      if (err.status !== 403 || pendingInvite !== token) return;
+      forgetInvite();
+      if (!account && !$('#auth').hidden) {
+        $('#auth-message').textContent = err.message;
+        $('#auth-message').hidden = false;
+      }
+    }).finally(() => { inviteChecking = false; });
+  }
+  // Signed in through the link: the server attaches what was shared.
+  async function useInvite() {
+    const token = pendingInvite;
+    if (!token) return;
+    forgetInvite();
+    try {
+      const res = await api('POST', '/api/invites/accept', { invite: token });
+      if (res.shares && res.shares.length) {
+        toast(`${res.from || 'Someone'} shared envelopes with you. They are under Shared.`);
+        loadShares();
+      }
+    } catch (err) {
+      showError(err.message);
+    }
+  }
 
   // The invite list is asked for when Settings is opened, not on every
   // redraw of every page.
@@ -1793,6 +1920,7 @@
     document.querySelectorAll('[data-auth-mode]').forEach((b) => b.classList.toggle('active', b.dataset.authMode === 'login'));
     $('#auth-hint').textContent = '';
     authStep('password');
+    inviteOnAuth(); // opened from an invite link: sign up for the invited email
   }
 
   function showApp() {
@@ -1801,6 +1929,7 @@
     render();
     startLive();
     loadShares();
+    useInvite(); // signed in through an invite link: take up what was shared
     // Back on the Company page (a reload, or signed in again): load its documents.
     loadCrm().then(() => { if (currentView === 'company' && crm.configured) refreshCompany(); });
     celebrateZeroArmed = true;
@@ -1838,8 +1967,9 @@
       if (authMode === 'register') {
         fetch('/api/registration').then((r) => r.json()).then((r) => {
           if (authMode !== 'register') return;
-          if (r.mode === 'invite') $('#auth-hint').textContent = 'This Envelo is invite-only: use the email you were invited with. Passwords must be at least 8 characters.';
+          if (r.mode === 'invite') $('#auth-hint').textContent = 'This Envelo is invite-only: open the invite link you were sent, and use the email it was sent to. Passwords must be at least 8 characters.';
           if (r.mode === 'closed') $('#auth-hint').textContent = 'New accounts are switched off on this Envelo.';
+          if (inviteInfo) inviteOnAuth();
         }).catch(() => {});
       }
       $('#auth-password').autocomplete = authMode === 'login' ? 'current-password' : 'new-password';
@@ -1870,7 +2000,9 @@
       const body = { email: f.email.value, password: f.password.value };
       if (!$('#auth-code-field').hidden) body.code = f.code.value;
       if (!$('#auth-newpass-field').hidden) body.newPassword = f.newPassword.value;
+      if (authMode === 'register' && pendingInvite) body.invite = pendingInvite;
       const { user } = await api('POST', path, body);
+      if (body.invite) forgetInvite(); // used up by registering
       account = user;
       f.code.value = '';
       f.newPassword.value = '';
@@ -3097,10 +3229,16 @@
     const names = Object.fromEntries(budget.envelopes.map((e) => [e.id, e.name]));
     $('#share-list').innerHTML = shares.outgoing.map((sh) => {
       const envs = sh.envelopeIds.map((id) => names[id]).filter(Boolean);
+      // Waiting for its member to register or sign in through the invite link.
+      const waiting = sh.pending ? `<div class="tx-meta">${sh.invite && sh.invite.status === 'waiting'
+        ? `Waiting for them to open the invite link${sh.invite.expiresAt ? ` (works until ${esc(inviteUntil(sh.invite.expiresAt))})` : ''}`
+        : 'The invite link expired: send them a new one'}
+        <button type="button" class="icon-text" data-action="new-invite-link" data-email="${esc(sh.member)}">New link</button></div>` : '';
       return `<li>
         <div class="tx-meta">${sh.role === 'edit' ? 'Can add spending and money' : 'Can see'} · ${envs.length} envelope${envs.length === 1 ? '' : 's'}</div>
         <div><button type="button" class="env-link" data-action="edit-share" data-id="${esc(sh.id)}">${esc(sh.member)}</button></div>
         <div class="tx-meta share-envs">${esc(envs.join(', '))}</div>
+        ${waiting}
       </li>`;
     }).join('');
   }
@@ -3145,19 +3283,31 @@
     }
   });
 
+  let shareBusy = false;
   $('#share-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
+    if (shareBusy) return; // a double click would make a second link, and the first would stop working
+    shareBusy = true;
     const f = ev.target;
+    const btn = f.querySelector('button[type=submit]');
+    btn.disabled = true;
     const envelopeIds = [...f.querySelectorAll('input[name=pick]:checked')].map((i) => i.value);
-    await flush(); // the server checks the envelopes against the saved budget
     try {
+      await flush(); // the server checks the envelopes against the saved budget
       const res = await api('POST', '/api/shares', { member: f.member.value, role: f.role.value, envelopeIds });
       $('#share-dialog').close();
-      toast(`Shared ${envelopeIds.length} envelope${envelopeIds.length === 1 ? '' : 's'} with ${res.share.member}. If they have no account yet, they can create one with that email.`);
+      const what = `${envelopeIds.length} envelope${envelopeIds.length === 1 ? '' : 's'}`;
+      // No account yet for that email: the share waits for them to use the link.
+      if (res.invite) showInviteLink(res.share.member, res.invite, true);
+      else toast(`Shared ${what} with ${res.share.member}.${res.share.pending ? ' They see them once they open your invite link.' : ''}`);
       await loadShares();
+      renderInvites();
     } catch (err) {
       $('#share-error').textContent = err.message;
       $('#share-error').hidden = false;
+    } finally {
+      shareBusy = false;
+      btn.disabled = false;
     }
   });
 
