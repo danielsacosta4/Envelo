@@ -9289,4 +9289,29 @@ check('loan-rate-decimal-point', async (page, ctx) => {
   if (!/^4\.2% a year/.test(text)) throw new Error(`loan rate reads "${text}", expected "4.2% a year ..."`);
 });
 
+// ---- 0.4.2 final review fixes ----
+
+// FINAL UI I1: on a wide screen the Settings title spans the page and the two columns of cards sit side by side under
+// it, in both styles (Classic put the title in the first column's cell: the columns moved right and down).
+check('settings-title-spans-grid', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  try {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const r = await page.evaluate(() => {
+      const box = (el) => { const b = el.getBoundingClientRect(); return { l: Math.round(b.left), r: Math.round(b.right), t: Math.round(b.top), b: Math.round(b.bottom) }; };
+      const view = document.getElementById('view-settings');
+      return { title: box(view.querySelector(':scope > .settings-title')), cols: [...view.querySelectorAll(':scope > .settings-col')].map(box) };
+    });
+    if (r.cols.length !== 2) throw new Error(`fixture: ${r.cols.length} settings columns`);
+    const [a, b] = r.cols;
+    if (Math.abs(r.title.l - a.l) > 1 || Math.abs(r.title.r - b.r) > 1 || r.title.b > a.t) {
+      throw new Error(`${ctx.style} 1280px: the title ${JSON.stringify(r.title)} does not span the columns ${JSON.stringify(r.cols)}`);
+    }
+    if (Math.abs(a.t - b.t) > 1 || a.r > b.l) throw new Error(`${ctx.style} 1280px: the columns are not side by side on one row: ${JSON.stringify(r.cols)}`);
+  } finally {
+    await page.setViewportSize({ width: ctx.width, height: 900 });
+  }
+});
+
 main().catch((err) => { console.error(err); process.exit(1); });
