@@ -2467,6 +2467,67 @@ test('plain invites from before 0.4.1 are expired: they no longer let anyone reg
   }
 });
 
+test('a share from before 0.4.1 stays waiting when the first save after the upgrade fails (open sign-up)', async () => {
+  const s = await start();
+  try {
+    const owner = client(s.base);
+    await owner('POST', '/api/register', { email: 'owner@example.com', password: 'longenough1' });
+    await owner('PUT', '/api/budget', sampleBudget());
+    await s.close();
+    // As 0.4.0 left it: a share to an email with no account, with no pending mark.
+    const store = require('../server/secure-store.js');
+    const key = Buffer.from(fs.readFileSync(path.join(s.dataDir, 'secret.key'), 'utf8').trim(), 'base64');
+    const dbFile = path.join(s.dataDir, 'db.json');
+    const db = JSON.parse(store.decrypt(key, fs.readFileSync(dbFile), { context: 'envelo:db' }));
+    db.invites = [{ email: 'partner@example.com', by: 'owner@example.com', at: '2026-11-01T10:00:00.000Z' }];
+    db.shares = [{ id: 'sh-old', owner: 'owner@example.com', member: 'partner@example.com', role: 'edit', envelopeIds: ['e1'], createdAt: '2026-11-01T10:00:00.000Z' }];
+    delete db.registration;
+    fs.writeFileSync(dbFile, store.encrypt(key, Buffer.from(JSON.stringify(db)), 'envelo:db'));
+
+    const s2 = await startOn(s.dataDir, { registration: 'open' });
+    try {
+      // The first save fails (a folder where the temporary file goes stands
+      // in for a full disk), so the data is read back from the 0.4.0 file.
+      const tmp = path.join(s.dataDir, 'db.json.tmp');
+      fs.mkdirSync(tmp);
+      const o = client(s2.base);
+      assert.equal((await o('POST', '/api/login', { email: 'owner@example.com', password: 'longenough1' })).status, 503);
+      fs.rmdirSync(tmp);
+      assert.equal((await o('POST', '/api/login', { email: 'owner@example.com', password: 'longenough1' })).status, 200);
+      assert.equal((await o('PUT', '/api/budget', sampleBudget())).status, 200);
+      const sh = (await o('GET', '/api/shares')).body.outgoing[0];
+      assert.equal(sh.pending, true);
+      assert.equal(sh.invite.status, 'expired');
+      // A stranger who signs up with that email (no link) gets nothing.
+      const stranger = client(s2.base);
+      assert.equal((await stranger('POST', '/api/register', { email: 'partner@example.com', password: 'stranger-pass' })).status, 201);
+      assert.equal((await stranger('GET', '/api/shares')).body.incoming.length, 0);
+      assert.notEqual((await stranger('GET', '/api/shared/sh-old')).status, 200);
+    } finally {
+      await s2.close();
+    }
+  } finally {
+    await s.close().catch(() => {});
+  }
+});
+
+test('on a new install, a failed first save does not break the next sign-up', async () => {
+  const s = await start();
+  try {
+    const tmp = path.join(s.dataDir, 'db.json.tmp');
+    fs.mkdirSync(tmp);
+    assert.equal((await client(s.base)('POST', '/api/register', { email: 'first@example.com', password: 'longenough1' })).status, 503);
+    fs.rmdirSync(tmp);
+    const a = client(s.base);
+    assert.equal((await a('POST', '/api/register', { email: 'first@example.com', password: 'longenough1' })).status, 201);
+    assert.equal((await a('GET', '/api/shares')).status, 200);
+    assert.equal((await a('GET', '/api/invites')).status, 200);
+    assert.equal((await client(s.base)('GET', '/api/registration')).body.mode, 'open');
+  } finally {
+    await s.close();
+  }
+});
+
 test('envelo invite: the admin gets a link, with PUBLIC_ORIGIN in front when it is set; not for an existing account', async () => {
   const s = await start({ registration: 'invite', publicOrigin: 'https://budget.example.com' });
   try {

@@ -618,7 +618,22 @@ function createApp({
   // `envelo restore` takes a daily copy (only db.json is replaced; the key
   // and receipts stay) as well as a .tar.gz made by `envelo backup`.
   const restoreHint = `To put back the newest daily copy that works, run as root: envelo restore ${path.join(backupsDir, 'db-YYYY-MM-DD.json')} (changes made after that copy are lost), or envelo restore <file> with a .tar.gz made by envelo backup.`;
+  // Every load comes through here: at startup, and when a failed save reads
+  // the last good copy back. So the 0.4.0 data is brought up to date each
+  // time, not only once (a reload must not bring back what 0.4.0 left).
   function readDb() {
+    const loaded = readDbFile();
+    if (!Array.isArray(loaded.shares)) loaded.shares = [];
+    if (!Array.isArray(loaded.invites)) loaded.invites = [];
+    // Before 0.4.1 an invite was just an email, and whoever registered it
+    // first got the account and whatever was shared with it. Such invites (no
+    // token hash) count as expired: the sender makes a new link. A share that
+    // still waits for its member's account is only attached through a link.
+    for (const sh of loaded.shares) if (!loaded.users[sh.member]) sh.pending = true;
+    if (!['open', 'invite', 'closed'].includes(loaded.registration)) loaded.registration = registration;
+    return loaded;
+  }
+  function readDbFile() {
     let buf;
     try {
       buf = fs.readFileSync(dbFile);
@@ -694,14 +709,6 @@ function createApp({
   } catch (err) {
     console.error('Could not write the admin token:', err.message);
   }
-  if (!Array.isArray(db.shares)) db.shares = [];
-  if (!Array.isArray(db.invites)) db.invites = [];
-  // Before 0.4.1 an invite was just an email, and whoever registered it first
-  // got the account and whatever was shared with it. Such invites (no token
-  // hash) count as expired: the sender makes a new link. A share that still
-  // waits for its member's account is only attached through a link.
-  for (const sh of db.shares) if (!db.users[sh.member]) sh.pending = true;
-  if (!['open', 'invite', 'closed'].includes(db.registration)) db.registration = registration;
 
   // Failed sign-ins and password checks. Three counts:
   //   ip:<addr>             any failure from an address (30 per 15 minutes)
