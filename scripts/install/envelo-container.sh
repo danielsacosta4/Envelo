@@ -385,7 +385,11 @@ if systemctl cat envelo >/dev/null 2>&1; then
     echo "The failed version is in $OPT/envelo.failed. See: journalctl -u envelo -n 50" >&2
     exit 1
   fi
-  echo "Envelo was updated but did not start. See: journalctl -u envelo -n 50" >&2
+  if [[ "$SAME" == "1" ]]; then
+    echo "Nothing was updated (the code is unchanged) and your data is untouched, but Envelo is not answering. See: journalctl -u envelo -n 50" >&2
+  else
+    echo "Envelo was updated but did not start. See: journalctl -u envelo -n 50" >&2
+  fi
   exit 1
 fi
 echo "Envelo updated${VERSION:+ to $VERSION}."
@@ -494,7 +498,13 @@ check_hardening() {
   install_hardening
   systemctl daemon-reload
   systemctl restart envelo || true
-  echo "Envelo did not answer without the extra sandboxing either, so the sandboxing is kept. See: journalctl -u envelo -n 50"
+  echo "Envelo does not start with or without the extra sandboxing, so the sandboxing is not the cause and was put back. If this happens during an update, the update now goes back to the previous version. See: journalctl -u envelo -n 50"
+}
+
+# Start the service at boot. Safe to repeat: a half-finished first install
+# that `update` completes would otherwise never start after a reboot.
+enable_service() {
+  systemctl enable envelo >/dev/null 2>&1 || true
 }
 
 install_console() {
@@ -661,6 +671,7 @@ if [[ "$MODE" == "--refresh" ]]; then
   install_key
   install_service
   install_hardening
+  enable_service
   chmod 700 "$DATA" 2>/dev/null || true
   check_hardening
   if [[ "$AUTOLOGIN" == "1" ]]; then install_console; else remove_autologin; fi
@@ -708,7 +719,7 @@ msg_info "Starting the Envelo service"
 install_service
 install_hardening
 systemctl daemon-reload
-systemctl enable envelo
+enable_service
 check_hardening
 for _ in $(seq 1 15); do
   curl -fsS -o /dev/null "http://127.0.0.1:$PORT/" 2>/dev/null && break

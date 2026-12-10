@@ -678,3 +678,12 @@ test('restore answers a folder or a symlinked receipts folder in plain words (OP
   assert.match(r.stderr, /not a plain file|not a folder/);
   assert.doesNotMatch(r.stderr, /ENOTDIR|scandir/);
 });
+
+test('backup with a damaged database says what to do next and leaves no archive (OPS-10)', async () => {
+  const s = makeInstall();
+  fs.writeFileSync(path.join(s.dataDir, 'db.json'), 'damaged');
+  const r = await run(['backup', s.out], s.env);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /envelo restore/);
+  assert.deepEqual(fs.readdirSync(s.out), []);
+});

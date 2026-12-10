@@ -508,7 +508,7 @@ test('check_hardening puts the sandboxing back when Envelo fails without it too'
     assert.match(h.dropin, /ProtectHome=true/, 'the drop-in is back');
     assert.equal(h.running, 'on', 'and the service runs with it again (the original failure stands)');
     assert.deepEqual(h.restarts, ['on', 'off', 'on']);
-    assert.match(h.stdout, /sandboxing is kept/);
+    assert.match(h.stdout, /sandboxing is not the cause/);
   }
 });
 
@@ -566,4 +566,25 @@ test('running the container script again on an installed Envelo changes nothing 
   assert.match(r.stderr + r.stdout, /already installed/);
   assert.match(r.stderr + r.stdout, /update/);
   assert.equal(fs.readFileSync(path.join(tmp, 'envelo.env'), 'utf8'), env);
+});
+
+// ---- 0.4.2 fix round 1 ----
+
+test('--refresh enables the service at boot, so a half-finished install ends up enabled (OPS-11)', () => {
+  const text = fs.readFileSync(SCRIPT, 'utf8');
+  const refresh = text.slice(text.indexOf('if [[ "$MODE" == "--refresh" ]]; then\n  # Older installs'), text.indexOf('\n# Full install\n'));
+  assert.match(refresh, /\n  enable_service\n/);
+  const log = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-install-')), 'log');
+  const r = bash(`source "$SCRIPT"
+    systemctl() { echo "systemctl $*" >> "$LOG"; }
+    enable_service; enable_service`, { SCRIPT, LOG: log });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(fs.readFileSync(log, 'utf8'), 'systemctl enable envelo\nsystemctl enable envelo\n');
+});
+
+test('an unchanged, unhealthy update says nothing was updated (OPS-5)', () => {
+  const u = fakeUpdate({ newHealthy: false, same: true });
+  assert.equal(u.status, 1);
+  assert.match(u.stderr, /Nothing was updated/);
+  assert.doesNotMatch(u.stderr, /was updated but did not start/);
 });

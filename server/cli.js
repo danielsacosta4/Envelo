@@ -256,7 +256,7 @@ function backup(dir) {
   } catch (err) {
     if (err.code === 'EACCES' || err.code === 'EPERM') throw new Error(explain(err, db));
     if (/is not a 32-byte base64 key/.test(err.message)) throw new Error(`The encryption key is damaged: ${err.message} A backup with it could not be restored.`);
-    throw new Error(`The encryption key ${keyFile} does not open the database ${db} (wrong key, or the file is damaged). Nothing was backed up.`);
+    throw new Error(`The encryption key ${keyFile} does not open the database ${db} (wrong key, or the file is damaged). Nothing was backed up. If the database is damaged, restore an older backup with "envelo restore <file>" (a daily copy in ${path.join(dataDir, 'backups')} or an earlier "envelo backup"), then make a new backup.`);
   }
   const base = path.join(path.resolve(dir), `envelo-backup-${stamp()}`);
   // Two backups in the same second get -2, -3, ... instead of failing.

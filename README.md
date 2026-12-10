@@ -147,8 +147,8 @@ Both install Node.js, SQLite and the Envelo service, and add two commands:
 `update` gets the latest version of the branch in `REF`. It copies the
 database to `/var/lib/envelo/backups/` first and keeps the running version in
 `/opt/envelo.prev`; if the new version does not answer `/api/health`, it puts
-the previous version back and says the update was rolled back. That takes up
-to about two minutes, because the service is restarted and waited for
+the previous version back and says the update was rolled back. That takes
+two to three minutes, because the service is restarted and waited for
 (30 seconds each) several times along the way. Running `update` again when
 nothing has changed leaves `/opt/envelo.prev` and the saved data copies alone. Settings in `/etc/envelo/envelo.env` are kept: `update` only changes the
 keys it manages and leaves every other line alone. The data folder is always
