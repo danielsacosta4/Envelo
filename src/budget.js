@@ -556,7 +556,8 @@
   // Transactions
 
   // kind: 'spend' draws from an envelope; 'income' adds to Ready to Assign;
-  // 'transfer' moves money between two accounts and does not touch the budget.
+  // 'refund' is money in that goes back into an envelope; 'transfer' moves
+  // money between two accounts and does not touch the budget.
   // amount: positive integer cents.
   //   noEnvelope: an outflow in a budget account that has no envelope (a
   //     negative starting balance or reconciliation adjustment) stays that way
@@ -581,6 +582,11 @@
       if (noEnvelope && !envelopeId) return [{ ...base, amount: -cents, envelopeId: null }];
       if (!b.envelopes.some((e) => e.id === envelopeId)) throw new Error('Pick an envelope.');
       return [{ ...base, amount: -cents, envelopeId }];
+    }
+    if (kind === 'refund') {
+      if (!onBudget) return [{ ...base, amount: cents, envelopeId: null }];
+      if (!b.envelopes.some((e) => e.id === envelopeId)) throw new Error('Pick an envelope.');
+      return [{ ...base, amount: cents, envelopeId }];
     }
     if (kind === 'transfer') {
       if (!toAccountId || toAccountId === acctId || !b.accounts.some((a) => a.id === toAccountId)) {
@@ -614,9 +620,11 @@
   // What kind of transaction this is, for the edit form. Money out without an
   // envelope (off-budget spending, loan interest, a negative starting balance
   // or adjustment) is spending: calling it income would flip its sign on save.
+  // Money in with an envelope (a refund from a bank file or the Actual import,
+  // a shared member's "add money") is a refund, for the same reason.
   function transactionKind(t) {
     if (t.transferId) return 'transfer';
-    if (t.envelopeId) return 'spend';
+    if (t.envelopeId) return t.amount > 0 ? 'refund' : 'spend';
     return t.amount < 0 ? 'spend' : 'income';
   }
 
@@ -635,9 +643,12 @@
     if (from.reconciled && from.amount === to.amount && from.date === to.date) to.reconciled = true;
   }
 
+  // Edit a transaction: `fields` as for addTransaction, plus `lines` (as for
+  // addSplit) to make it, or keep it, a split. Returns its (first) row.
   function updateTransaction(b, id, fields) {
     const old = b.transactions.find((t) => t.id === id);
     if (!old) throw new Error('Unknown transaction.');
+    if (fields.lines || old.splitId) return updateSplit(b, old, fields);
     const oldLegs = old.transferId ? b.transactions.filter((t) => t.transferId === old.transferId) : [old];
     const legs = buildTransaction(b, fields);
     removeTransaction(b, id);
@@ -647,8 +658,53 @@
       const twin = oldLegs.find((t) => t.id !== old.id && t.accountId === legs[i].accountId);
       legs[i].id = twin ? twin.id : newId();
       keepHistory(twin, legs[i]);
+      // An unchanged payee leaves the other half its own ("Transfer from …").
+      if (twin && legs[i].payee === old.payee && twin.toAccountId === legs[i].toAccountId) legs[i].payee = twin.payee;
+      // Money in from an off-budget account that has an envelope (the Actual
+      // import keeps the category Actual gives such a transfer on the budget
+      // side) keeps it: the form does not show it, so saving must not move
+      // that money to Ready to Assign.
+      if (twin && twin.amount > 0 && twin.envelopeId && !legs[i].envelopeId
+        && isOnBudget(b, legs[i].accountId) && !isOnBudget(b, legs[i].toAccountId)
+        && b.envelopes.some((e) => e.id === twin.envelopeId)) legs[i].envelopeId = twin.envelopeId;
     }
     keepHistory(old, legs[0]);
+    b.transactions.push(...legs);
+    return legs[0];
+  }
+
+  // A split edited, or a transaction made into one or out of one. Every old
+  // line's history is kept, not just the edited one's: each new line takes the
+  // id and history of the old line it replaces (the same envelope and amount
+  // first, then the rest in order), and history on a line that is gone moves
+  // to a line that has none, above all the bank's import key, so the next
+  // import of the same bank file still recognises the purchase.
+  function updateSplit(b, old, fields) {
+    const oldLegs = old.splitId ? b.transactions.filter((t) => t.splitId === old.splitId) : [old];
+    const legs = fields.lines ? buildSplit(b, fields) : buildTransaction(b, fields);
+    if (fields.lines) {
+      const sid = old.splitId || newId();
+      for (const leg of legs) leg.splitId = sid;
+    }
+    removeTransaction(b, old.id);
+    // The other half of a transfer is new: only rows in the edited account replace old lines.
+    const mine = fields.lines ? legs : [legs[0]];
+    const from = new Map();
+    const free = new Set(oldLegs);
+    const take = (leg, o) => { from.set(leg, o); free.delete(o); };
+    for (const leg of mine) {
+      const same = oldLegs.find((o) => free.has(o) && o.envelopeId === leg.envelopeId && o.amount === leg.amount);
+      if (same) take(leg, same);
+    }
+    for (const leg of mine) {
+      const next = from.has(leg) ? null : oldLegs.find((o) => free.has(o));
+      if (next) take(leg, next);
+    }
+    for (const leg of legs) {
+      leg.id = from.has(leg) ? from.get(leg).id : newId();
+      keepHistory(from.get(leg), leg);
+    }
+    for (const gone of oldLegs.filter((o) => free.has(o))) keepHistory(gone, mine.find((l) => !l.importKey) || mine[0]);
     b.transactions.push(...legs);
     return legs[0];
   }
@@ -687,14 +743,17 @@
   // is stored as its own spending transaction sharing a splitId, so every
   // total and report works without knowing about splits.
   //   lines: [{ envelopeId, amount }] with positive cents
-  function addSplit(b, { date, payee, note, accountId, lines, splitId, keepId, receiptId }) {
+  function buildSplit(b, { date, payee, note, accountId, lines }) {
     if (!Array.isArray(lines) || lines.length < 2) throw new Error('A split needs at least two lines.');
     const acctId = accountId || defaultAccountId(b);
     if (!isOnBudget(b, acctId)) throw new Error('Splits are for on-budget accounts.');
-    const legs = lines.map((l, i) => {
+    return lines.map((l, i) => {
       if (!Number.isInteger(l.amount) || l.amount <= 0) throw new Error(`Line ${i + 1} needs an amount.`);
       return buildTransaction(b, { kind: 'spend', date, payee, note, amount: l.amount, envelopeId: l.envelopeId, accountId: acctId })[0];
     });
+  }
+  function addSplit(b, { date, payee, note, accountId, lines, splitId, keepId, receiptId }) {
+    const legs = buildSplit(b, { date, payee, note, accountId, lines });
     const sid = splitId || newId();
     legs.forEach((leg, i) => {
       leg.id = i === 0 && keepId ? keepId : newId();

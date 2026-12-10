@@ -3469,6 +3469,90 @@ check('invite-link-register', async (page, ctx) => {
   }
 });
 
+// ---- 0.4.1: transactions ----
+// Serve the demo budget with extra transactions (saves are captured by mockCompany).
+async function withExtraTransactions(page, add) {
+  await page.route('**/api/budget', async (r) => {
+    if (r.request().method() !== 'GET') return r.fallback();
+    const res = await r.fetch();
+    const body = await res.json();
+    add(body.budget);
+    return r.fulfill({ response: res, body: JSON.stringify(body) });
+  });
+  await page.reload();
+  await page.waitForSelector('[data-view="budget"]', { state: 'attached' });
+  await page.waitForTimeout(400);
+}
+const txFormState = (page) => page.evaluate(() => {
+  const f = document.getElementById('tx-form');
+  const shown = (el) => !!el && !el.closest('[hidden]') && el.getClientRects().length > 0;
+  return { kind: f.querySelector('input[name="kind"]:checked').value, amount: f.amount.value, envelopeShown: shown(document.getElementById('tx-envelope')), envelopeId: f.envelopeId.value };
+});
+
+// C1: a refund (money in with an envelope, as a bank file, the Actual import or a shared
+// member's "add money" stores it) opens as Income with its envelope and stays money in.
+check('edit-refund-keeps-sign', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  let envId = null;
+  try {
+    await withExtraTransactions(page, (b) => {
+      const chk = b.accounts.find((a) => a.name === 'Checking');
+      envId = b.envelopes.find((e) => !e.hidden && !e.inbox).id;
+      b.transactions.push({ id: 'refund-test', date: isoDay(0), payee: 'Shop refund', note: '', amount: 2500, accountId: chk.id, envelopeId: envId, importKey: 'bank:refund-test', reconciled: true });
+    });
+    await editTxById(page, 'refund-test');
+    await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+    const form = await txFormState(page);
+    if (form.kind !== 'income') throw new Error(`a refund opens as "${form.kind}", expected income`);
+    if (!form.envelopeShown || form.envelopeId !== envId) throw new Error(`the refund's envelope is not shown: ${JSON.stringify(form)}`);
+    if (form.amount !== '25.00') throw new Error(`amount ${form.amount}`);
+    await page.fill('#tx-form input[name="note"]', 'just a note');
+    await page.click('#tx-submit');
+    const saved = await waitSaved(mock, (b) => b.transactions.some((t) => t.id === 'refund-test' && t.note === 'just a note'));
+    const t = saved.transactions.find((x) => x.id === 'refund-test');
+    if (t.amount !== 2500 || t.envelopeId !== envId) throw new Error(`saved as ${t.amount} in ${t.envelopeId}`);
+    if (t.importKey !== 'bank:refund-test' || t.reconciled !== true) throw new Error(`history lost: ${JSON.stringify(t)}`);
+    // Spending stays a choice: picked on purpose, it becomes money out.
+    await editTxById(page, 'refund-test');
+    await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+    await page.check('#tx-form input[name="kind"][value="spend"]', { force: true });
+    await page.click('#tx-submit');
+    const spent = await waitSaved(mock, (b) => b.transactions.some((x) => x.id === 'refund-test' && x.amount === -2500));
+    if (spent.transactions.find((x) => x.id === 'refund-test').envelopeId !== envId) throw new Error('the envelope was lost');
+  } finally {
+    await mock.done();
+  }
+});
+
+// I1: a split opened from its second line and saved keeps every line's import key and ticks.
+check('edit-split-from-second-line', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  try {
+    let ids = [];
+    await withExtraTransactions(page, (b) => {
+      const chk = b.accounts.find((a) => a.name === 'Checking');
+      const envs = b.envelopes.filter((e) => !e.hidden && !e.inbox);
+      ids = ['split-a', 'split-b'];
+      b.transactions.push(
+        { id: 'split-a', date: isoDay(0), payee: 'Pingo Doce', note: '', amount: -5000, accountId: chk.id, envelopeId: envs[0].id, splitId: 'split-test', importKey: 'bank:split-test', reconciled: true },
+        { id: 'split-b', date: isoDay(0), payee: 'Pingo Doce', note: '', amount: -3000, accountId: chk.id, envelopeId: envs[1].id, splitId: 'split-test', reconciled: true },
+      );
+    });
+    await editTxById(page, 'split-b');
+    await page.waitForSelector('#tx-dialog[open] #split-box:not([hidden])', { timeout: 3000 });
+    await page.click('#tx-submit');
+    const saved = await waitSaved(mock, (b) => b.transactions.some((t) => t.splitId === 'split-test'));
+    const legs = saved.transactions.filter((t) => t.splitId === 'split-test');
+    if (legs.map((t) => t.id).sort().join() !== ids.join()) throw new Error(`lines are now ${legs.map((t) => t.id).join()}`);
+    if (legs.filter((t) => t.importKey === 'bank:split-test').length !== 1) throw new Error('the import key was lost');
+    if (!legs.every((t) => t.reconciled)) throw new Error('reconciled ticks were lost');
+  } finally {
+    await mock.done();
+  }
+});
+
 // ---- runner ----
 
 // 0.4.1 CSS-STUDIO: every text input shows a focus indicator (outline, ring or border change) that stands

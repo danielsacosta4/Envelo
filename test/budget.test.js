@@ -1173,3 +1173,177 @@ test('split lines and transfer legs never inherit an invoice link', () => {
   v.docId = 'moloni:FT 26/103';
   assert.equal(B.updateTransaction(b, v.id, { kind: 'income', date: '2026-03-04', amount: 7000, accountId: chk.id }).docId, 'moloni:FT 26/103');
 });
+
+// ---- 0.4.1 fixes: transactions (TX) ----
+
+// What the edit drawer sends back when a transaction is opened and saved with
+// nothing changed (app.js editTransaction + the #tx-form submit handler): a
+// transfer is edited from its sending side, a refund opens as money in with
+// its envelope, a split comes back as its lines.
+function saveUnchanged(b, id) {
+  const t = b.transactions.find((x) => x.id === id);
+  const main = t.transferId && t.amount > 0 ? b.transactions.find((x) => x.transferId === t.transferId && x.amount < 0) || t : t;
+  const legs = main.splitId ? B.splitLegs(b, main.id) : [main];
+  const kind = B.transactionKind(main);
+  const from = main.accountId;
+  const to = main.toAccountId || null;
+  const needsEnvelope = kind === 'spend' || kind === 'refund'
+    ? B.isOnBudget(b, from)
+    : kind === 'transfer' && !!to && B.transferNeedsEnvelope(b, from, to);
+  const lines = legs.length > 1 ? legs.map((l) => ({ envelopeId: l.envelopeId, amount: B.parseMoney(B.toInput(-l.amount)) })) : null;
+  const fields = {
+    kind, date: main.date, payee: main.payee, note: main.note,
+    amount: B.parseMoney(B.toInput(Math.abs(legs.reduce((s, l) => s + l.amount, 0)))),
+    envelopeId: needsEnvelope && !lines ? main.envelopeId || '' : null,
+    noEnvelope: !main.transferId && !main.envelopeId && main.amount < 0,
+    accountId: main.accountId, toAccountId: kind === 'transfer' ? main.toAccountId : null,
+  };
+  return B.updateTransaction(b, main.id, lines ? { ...fields, lines } : fields);
+}
+// Everything an unchanged save must leave alone: balances, Ready to Assign,
+// every envelope, and each row's money and history.
+function moneyPicture(b) {
+  const out = {};
+  for (const a of b.accounts) out[`acct ${a.name}`] = B.accountBalance(b, a.id);
+  const months = [...new Set(b.transactions.map((t) => t.date.slice(0, 7)))].sort();
+  months.push(B.shiftMonth(months[months.length - 1], 1));
+  for (const m of months) {
+    out[`RTA ${m}`] = B.readyToAssign(b, m);
+    for (const e of b.envelopes) out[`${e.name} ${m}`] = B.envelopeStatus(b, e.id, m).available;
+  }
+  for (const t of b.transactions) {
+    out[`tx ${t.id}`] = [t.date, t.payee, t.note, t.amount, t.envelopeId, t.accountId, t.toAccountId || '', t.splitId || '',
+      t.importKey || '', t.reconciled || '', t.createdBy || '', t.contribution || '', t.receiptId || '', t.docId || ''].join('|');
+  }
+  return out;
+}
+
+function everyKind() {
+  const b = B.create();
+  const chk = B.addAccount(b, { name: 'Checking', balance: 300000, date: '2026-10-01' });
+  const sav = B.addAccount(b, { name: 'Savings', balance: 100000, date: '2026-10-01' });
+  const loan = B.addAccount(b, { name: 'Car loan', balance: -1500000, date: '2026-10-01', offBudget: true });
+  const shop = B.addEnvelope(b, { name: 'Shopping', group: 'Everyday' });
+  const food = B.addEnvelope(b, { name: 'Food', group: 'Everyday' });
+  const car = B.addEnvelope(b, { name: 'Car', group: 'Bills' });
+  B.setAssigned(b, '2026-10', shop.id, 10000);
+  B.setAssigned(b, '2026-10', food.id, 20000);
+  const add = (f) => B.addTransaction(b, { accountId: chk.id, date: '2026-10-05', payee: 'Shop', ...f });
+  add({ kind: 'spend', amount: 6000, envelopeId: shop.id });
+  add({ kind: 'income', amount: 250000, payee: 'Employer' });
+  // A refund, as the bank import, the Actual import and a shared member's "add money" store it.
+  b.transactions.push({ id: 'refund-1', date: '2026-10-06', payee: 'Shop refund', note: '', amount: 2500, envelopeId: shop.id, accountId: chk.id, importKey: 'bank:2026-10-06|2500|shop refund', reconciled: true });
+  b.transactions.push({ id: 'gift-1', date: '2026-10-07', payee: 'From partner', note: '', amount: 4000, envelopeId: food.id, accountId: chk.id, createdBy: 'partner@example.com', contribution: true });
+  add({ kind: 'transfer', amount: 30000, toAccountId: sav.id });
+  add({ kind: 'transfer', amount: 28500, toAccountId: loan.id, envelopeId: car.id, payee: 'Car loan payment' });
+  B.addTransaction(b, { kind: 'transfer', date: '2026-10-08', amount: 50000, accountId: loan.id, toAccountId: chk.id });
+  B.addTransaction(b, { kind: 'spend', date: '2026-10-09', amount: 4100, payee: 'Interest', accountId: loan.id });
+  B.addTransaction(b, { kind: 'income', date: '2026-10-09', amount: 1000, payee: 'Cashback', accountId: loan.id });
+  // An off-budget → budget transfer that Actual categorised on the budget side.
+  b.transactions.push(
+    { id: 'act-out', date: '2026-10-10', payee: 'Drawdown', note: '', amount: -500000, envelopeId: null, accountId: loan.id, transferId: 'actual:a:b', toAccountId: chk.id, importKey: 'actual:a' },
+    { id: 'act-in', date: '2026-10-10', payee: 'Drawdown', note: '', amount: 500000, envelopeId: car.id, accountId: chk.id, transferId: 'actual:a:b', toAccountId: loan.id, importKey: 'actual:b' },
+  );
+  B.reconcileAccount(b, sav.id, 99000, '2026-10-11'); // a negative adjustment with no envelope
+  const split = B.addSplit(b, { date: '2026-10-12', payee: 'PINGO DOCE', accountId: chk.id, lines: [{ envelopeId: food.id, amount: 5000 }, { envelopeId: shop.id, amount: 3000 }, { envelopeId: food.id, amount: 1000 }] });
+  split.importKey = 'bank:2026-10-12|-9000|pingo doce';
+  for (const l of B.splitLegs(b, split.id)) l.reconciled = true;
+  return { b, chk, sav, loan, shop, food, car };
+}
+
+test('an unchanged edit of a refund keeps it money in with its envelope', () => {
+  const { b, chk, shop } = everyKind();
+  const before = B.envelopeStatus(b, shop.id, '2026-10').available;
+  const balance = B.accountBalance(b, chk.id);
+  const r = b.transactions.find((t) => t.id === 'refund-1');
+  assert.equal(B.transactionKind(r), 'refund');
+  const e = saveUnchanged(b, 'refund-1');
+  assert.equal(e.id, 'refund-1');
+  assert.equal(e.amount, 2500);
+  assert.equal(e.envelopeId, shop.id);
+  assert.equal(e.importKey, 'bank:2026-10-06|2500|shop refund');
+  assert.equal(e.reconciled, true);
+  assert.equal(B.envelopeStatus(b, shop.id, '2026-10').available, before);
+  assert.equal(B.accountBalance(b, chk.id), balance);
+  // A refund can be changed like anything else, and needs its envelope.
+  assert.equal(B.updateTransaction(b, 'refund-1', { kind: 'refund', date: '2026-10-06', amount: 3000, envelopeId: shop.id, accountId: chk.id }).amount, 3000);
+  assert.throws(() => B.updateTransaction(b, 'refund-1', { kind: 'refund', date: '2026-10-06', amount: 3000, envelopeId: '', accountId: chk.id }), /envelope/);
+  assert.equal(B.updateTransaction(b, 'refund-1', { kind: 'spend', date: '2026-10-06', amount: 3000, envelopeId: shop.id, accountId: chk.id }).amount, -3000);
+  assert.deepEqual(B.validateBudget(b), []);
+});
+
+test('an unchanged edit of any kind of transaction, from any of its rows, changes nothing', () => {
+  const { b } = everyKind();
+  const json = JSON.stringify(b);
+  const before = moneyPicture(b);
+  for (const t of b.transactions) {
+    const copy = B.fromJSON(JSON.parse(json), { trusted: true });
+    saveUnchanged(copy, t.id);
+    assert.deepEqual(moneyPicture(copy), before, `${t.payee} ${t.amount}`);
+    assert.deepEqual(B.validateBudget(copy), []);
+  }
+});
+
+test('a split edited from any line keeps its bank import key: the same file imports nothing again', () => {
+  const C = require('../src/bank-csv.js');
+  const b = B.create();
+  const acct = B.addAccount(b, { name: 'Checking', balance: 0 });
+  const food = B.addEnvelope(b, { name: 'Groceries', group: 'Everyday' });
+  const home = B.addEnvelope(b, { name: 'Household', group: 'Everyday' });
+  const file = 'Date;Description;Amount\n03-10-2026;PINGO DOCE LISBOA;-80,00\n';
+  const importFile = () => {
+    const { transactions } = C.toTransactions(C.analyze(file));
+    const fresh = C.markDuplicates(transactions, b.transactions.filter((t) => t.accountId === acct.id)).filter((t) => !t.duplicate);
+    for (const t of fresh) B.addTransaction(b, { kind: 'spend', date: t.date, payee: t.payee, amount: -t.amount, envelopeId: food.id, accountId: acct.id }).importKey = `bank:${C.dupKey(t)}`;
+    return fresh.length;
+  };
+  assert.equal(importFile(), 1);
+  const row = b.transactions.find((t) => t.importKey);
+  row.reconciled = true;
+  row.createdBy = 'partner@example.com';
+  const edit = (id, lines) => B.updateTransaction(b, id, { kind: 'spend', date: '2026-10-03', payee: 'PINGO DOCE LISBOA', amount: 8000, accountId: acct.id, lines });
+  edit(row.id, [{ envelopeId: food.id, amount: 5000 }, { envelopeId: home.id, amount: 3000 }]);
+  assert.equal(importFile(), 0);
+  // Fixed later from its second line (as from the Household envelope's list).
+  const second = b.transactions.find((t) => t.envelopeId === home.id);
+  edit(second.id, [{ envelopeId: food.id, amount: 4500 }, { envelopeId: home.id, amount: 3500 }]);
+  const legs = B.splitLegs(b, second.id);
+  assert.equal(legs.length, 2);
+  assert.equal(legs.filter((l) => l.importKey).length, 1);
+  assert.ok(legs.some((l) => l.id === row.id), 'the first line keeps its id');
+  assert.ok(legs.some((l) => l.id === second.id), 'the second line keeps its id');
+  assert.ok(legs.some((l) => l.createdBy === 'partner@example.com'));
+  assert.equal(importFile(), 0);
+  assert.equal(B.accountBalance(b, acct.id), -8000);
+  // Removing the line that held the key, or making it one transaction again, keeps it too.
+  const keyed = legs.find((l) => l.importKey);
+  const rest = legs.filter((l) => l !== keyed).map((l) => ({ envelopeId: l.envelopeId, amount: -l.amount }));
+  const restSum = rest.reduce((s, l) => s + l.amount, 0);
+  edit(legs.find((l) => l !== keyed).id, [...rest, { envelopeId: food.id, amount: 8000 - restSum - 100 }, { envelopeId: home.id, amount: 100 }]);
+  assert.equal(importFile(), 0);
+  const now = B.splitLegs(b, legs.find((l) => l !== keyed).id);
+  assert.equal(now.length, 3);
+  const one = B.updateTransaction(b, now[1].id, { kind: 'spend', date: '2026-10-03', payee: 'PINGO DOCE LISBOA', amount: 8000, envelopeId: food.id, accountId: acct.id });
+  assert.equal(one.splitId, undefined);
+  assert.equal(b.transactions.length, 1);
+  assert.equal(importFile(), 0);
+  assert.deepEqual(B.validateBudget(b), []);
+});
+
+test('an unchanged edit of an Actual off-budget → budget transfer keeps its envelope', () => {
+  const { b, car, chk, sav, loan } = everyKind();
+  const carBefore = B.envelopeStatus(b, car.id, '2026-10').available;
+  const rta = B.readyToAssign(b, '2026-10');
+  saveUnchanged(b, 'act-in');
+  assert.equal(b.transactions.find((t) => t.id === 'act-in').envelopeId, car.id);
+  assert.equal(B.envelopeStatus(b, car.id, '2026-10').available, carBefore);
+  assert.equal(B.readyToAssign(b, '2026-10'), rta);
+  // A changed amount keeps it too: the form never showed it.
+  B.updateTransaction(b, 'act-out', { kind: 'transfer', date: '2026-10-10', amount: 400000, accountId: loan.id, toAccountId: chk.id });
+  assert.equal(b.transactions.find((t) => t.id === 'act-in').envelopeId, car.id);
+  assert.equal(B.envelopeStatus(b, car.id, '2026-10').available, carBefore - 100000);
+  // Turned into a transfer between two budget accounts, it has none.
+  B.updateTransaction(b, 'act-out', { kind: 'transfer', date: '2026-10-10', amount: 400000, accountId: sav.id, toAccountId: chk.id });
+  assert.equal(b.transactions.find((t) => t.accountId === chk.id && t.date === '2026-10-10').envelopeId, null);
+  assert.deepEqual(B.validateBudget(b), []);
+});
