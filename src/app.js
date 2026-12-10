@@ -4853,6 +4853,7 @@
     return `<div class="csv-steps">${['Choose the file', 'Check the columns', 'Import'].map((t, i) => `<span class="${i === n ? 'on' : ''}">${i + 1}. ${t}</span>`).join('')}</div>`;
   }
 
+  let csvFillGen = 0; // the preview drawn last: its lists are the ones filled while idle
   function renderCsv() {
     const body = $('#csv-body');
     if (!budget.accounts.length) {
@@ -4965,6 +4966,9 @@
         ${list}`;
     };
     const shown = marked.slice(0, 1000);
+    // The first row's list is complete from the start: it sets the column's width, so filling in
+    // another row's list later never moves the table.
+    const fullAt = shown.findIndex((t) => !t.duplicate);
     $('#csv-body').innerHTML = `<h2>Import into ${esc(acct ? acct.name : '')}</h2>${csvSteps(1)}
       <p>${how} ${fresh.length} new transaction${fresh.length === 1 ? '' : 's'}${marked.length - fresh.length ? `, ${marked.length - fresh.length} already in Envelo (skipped)` : ''}${errors.length ? `, ${errors.length} row${errors.length === 1 ? '' : 's'} could not be read` : ''}.</p>
       <div class="csv-map">
@@ -4977,7 +4981,7 @@
         <thead><tr><th>Date</th><th>Payee</th><th class="num">Amount</th>${onBudget ? '<th>Envelope</th>' : ''}</tr></thead>
         <tbody>${shown.map((t, i) => `<tr class="${t.duplicate ? 'dup' : ''}" title="${t.duplicate ? 'Already in Envelo' : ''}">
           <td>${esc(t.date)}</td><td>${esc(t.payee)}${t.duplicate ? '' : `<div class="inv-slot" data-inv="${i}"></div>`}</td><td class="num">${esc(money(t.amount))}</td>
-          ${onBudget ? `<td>${t.duplicate ? '' : `<select data-csv-env="${i}" data-lazy="1">${envOpts(t, true)}</select>`}</td>` : ''}</tr>`).join('')}</tbody>
+          ${onBudget ? `<td>${t.duplicate ? '' : `<select data-csv-env="${i}"${i === fullAt ? '' : ' data-lazy="1"'}>${envOpts(t, i !== fullAt)}</select>`}</td>` : ''}</tr>`).join('')}</tbody>
       </table></div>
       <div id="csv-summary" class="csv-summary"></div>
       <div class="row">
@@ -4994,6 +4998,7 @@
     }));
     $('#csv-datefmt').addEventListener('change', (ev) => { L.dateFormat = ev.target.value; renderCsv(); });
     $('#csv-decimal').addEventListener('change', (ev) => { L.decimal = ev.target.value; renderCsv(); });
+    const fills = [];
     document.querySelectorAll('[data-csv-env]').forEach((sel) => {
       // Filled in before its list opens: on focus (keyboard), or on the press that opens it.
       const fill = () => {
@@ -5002,7 +5007,18 @@
         sel.innerHTML = envOpts(csv.rows[Number(sel.dataset.csvEnv)]);
       };
       for (const type of ['focus', 'pointerdown', 'mousedown']) sel.addEventListener(type, fill);
+      fills.push(fill);
     });
+    // After the first paint, the other lists are filled a few at a time while the page is idle, so
+    // a list opened without focus (as some screen readers do) is complete too.
+    const gen = ++csvFillGen;
+    const later = window.requestIdleCallback ? (cb) => window.requestIdleCallback(cb, { timeout: 2000 }) : (cb) => setTimeout(cb, 50);
+    const fillSome = (deadline) => {
+      if (gen !== csvFillGen || !csv || !$('#csv-dialog').open) return; // drawn again, or closed
+      for (let n = 0; fills.length && n < 50 && (n === 0 || !deadline || deadline.didTimeout || deadline.timeRemaining() > 2); n++) fills.shift()();
+      if (fills.length) later(fillSome);
+    };
+    if (fills.length) later(fillSome);
     document.querySelectorAll('[data-csv-env]').forEach((sel) => sel.addEventListener('change', () => {
       const row = csv.rows[Number(sel.dataset.csvEnv)];
       const wasTransfer = row.envelopeId === '__transfer';
