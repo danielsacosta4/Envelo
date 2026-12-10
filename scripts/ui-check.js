@@ -8423,7 +8423,17 @@ const a11yTextScan = () => {
 };
 check('a11y-contrast', async (page, ctx) => {
   if (ctx.width === 1000 && ctx.theme === 'dark') return;
-  const scan = async (where) => (await page.evaluate(`(${a11yTextScan.toString()})()`)).map((s) => `${where}: ${s}`);
+  // Text is measured at rest: a toast caught in its .25 s fade read as 1.02:1 (white on #161616 at 1% opacity).
+  // Running transitions and finite animations finish first (at most 2 s), and the scan follows with none running.
+  const scan = async (where) => (await page.evaluate(`(async () => {
+    const until = performance.now() + 2000;
+    for (;;) {
+      const moving = document.getAnimations().filter((a) => a.playState === 'running' && Number.isFinite(a.effect ? a.effect.getComputedTiming().endTime : Infinity));
+      if (!moving.length || performance.now() >= until) break;
+      await Promise.race([Promise.all(moving.map((a) => a.finished.catch(() => {}))), new Promise((r) => setTimeout(r, until - performance.now()))]);
+    }
+    return (${a11yTextScan.toString()})();
+  })()`)).map((s) => `${where}: ${s}`);
   const bad = await scan(ctx.view);
   const nonText = await page.evaluate((fn) => {
     const ratio = new Function(`return (${fn})()`)();
