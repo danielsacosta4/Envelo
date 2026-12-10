@@ -272,17 +272,25 @@ first call) and `GET /api/finance/health`, read with a token of scope
 - `GET /api/crm`: `{ configured, url, lastSyncAt, lastError, skipped,
   lastWarning, documentCount, health, healthAt, healthError, running }`. The
   token is never sent back. `skipped` is how many documents syncs have left
-  out because they were not valid (0 when none), and `lastWarning` says so and
-  names the first one, e.g. "Skipped 2 documents the CRM sent in a form
-  Envelo can't read (first: moloni:FT 26/9: bad due date)" (null when none).
-  Both stay until a sync reads to the end of the feed without an error or a
-  bad document, or the connection is changed or removed.
+  out because they were not valid and are still missing (0 when none), and
+  `lastWarning` says so and names the first one, e.g. "Skipped 2 documents
+  the CRM sent in a form Envelo can't read (first: moloni:FT 26/9: bad due
+  date)" (null when none). A skipped document stays counted until the CRM
+  sends it again in a valid form (it is recognised by its id), or the CRM
+  address changes, or the CRM is disconnected; a sync that has nothing new
+  does not clear it. One without an id Envelo can show, or past the first
+  200, is only counted and stays until then. A sync from the beginning of
+  the feed (after the documents file was lost) counts again from scratch.
 - `PUT /api/crm` with `{ url, token }`: the URL is `http(s)://host[:port]`
   (no path, no user name or password, e.g. `http://192.168.1.65:8080`); the
-  token is 1 to 512 characters. A different URL starts reading from the
-  beginning. A sync still running for the old settings stops.
+  token is 1 to 512 characters. A different URL is another CRM: the old
+  one's documents, health, last sync time and warnings are dropped, and the
+  new one is read from the beginning (also after a Disconnect that kept the
+  documents). A new token for the same URL keeps them all. A sync still
+  running for the old settings stops.
 - `DELETE /api/crm`: disconnects (stopping a running sync) and keeps the
-  documents; `?purge=1` also deletes them.
+  documents (the skipped count and last error end); `?purge=1` also deletes
+  them.
 - `POST /api/crm/sync`: syncs now and returns the status above. A sync that
   takes longer than 45 seconds answers `202 { running: true, ... }` and goes
   on; poll `GET /api/crm` until `running` is false. If the settings change

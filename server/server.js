@@ -94,6 +94,7 @@ const CRM_SYNC_WAIT_MS = 45 * 1000; // "Sync now" answers 202 after this
 const CRM_MAX_TOKEN = 512;
 const FINANCE_MAX_DOCS = 50000; // per user
 const FINANCE_MAX_BYTES = 32 * 1024 * 1024; // per user, as saved
+const CRM_MAX_SKIPS = 200; // skipped documents listed by id; more are only counted
 const DOC_ID_RE = /^[A-Za-z0-9_.:/ -]{1,120}$/; // the budget's ID rule, plus "/" and spaces
 const DOC_SOURCES = ['moloni', 'shopify'];
 const DOC_KINDS = ['sale_invoice', 'sale_credit_note', 'purchase_invoice', 'purchase_credit_note', 'receipt', 'payout', 'fee', 'refund'];
@@ -204,9 +205,11 @@ function cleanDocument(d) {
   };
 }
 
-// One page of the feed: { documents, cursor, hasMore, skipped, firstSkip }.
-// A document that is not valid is left out and counted (firstSkip names the
-// first one and why), so one odd document never holds the sync up. If more
+// One page of the feed: { documents, cursor, hasMore, skipped, firstSkip,
+// bad }. A document that is not valid is left out and counted (firstSkip
+// names the first one and why; bad lists each as { id, text }, id null when
+// it has no id that can be shown), so one odd document never holds the sync
+// up. If more
 // than half of a page of CRM_REFUSE_MIN_PAGE or more documents is not valid,
 // the CRM itself is sending documents wrong: the whole page is refused,
 // naming the first bad one. A smaller page (an incremental sync whose only
@@ -238,8 +241,8 @@ function cleanFeedPage(body) {
     const [first] = bad;
     throw new Error(`${bad.length} of ${body.documents.length} documents on a page from the CRM are not valid (first: ${first.id ?? first.place}: ${first.why}); this page was not saved.`);
   }
-  const firstSkip = bad.length ? `${bad[0].id ?? bad[0].place}: ${bad[0].why}` : null;
-  return { documents, cursor, hasMore, skipped: bad.length, firstSkip };
+  const named = bad.map((b) => ({ id: b.id, text: `${b.id ?? b.place}: ${b.why}` }));
+  return { documents, cursor, hasMore, skipped: bad.length, firstSkip: named.length ? named[0].text : null, bad: named };
 }
 
 // The CRM's health check, kept to the known fields (shown in Settings):
@@ -620,7 +623,16 @@ function createApp({
     loaded.finance = table(loaded.finance);
     for (const [email, f] of Object.entries(loaded.finance)) {
       if (!f || typeof f !== 'object') delete loaded.finance[email];
-      else { delete f.documents; delete f.cursor; }
+      else {
+        delete f.documents;
+        delete f.cursor;
+        // Skipped documents noted before 0.4.1 were only counted: they stay
+        // a count (skipsMore) until the connection changes.
+        if (!Array.isArray(f.skips)) {
+          f.skips = [];
+          f.skipsMore = Number.isSafeInteger(f.skipped) && f.skipped > 0 ? f.skipped : 0;
+        }
+      }
     }
     return loaded;
   }
@@ -1187,7 +1199,15 @@ function createApp({
 
   // CRM connection, per user, in the database:
   //   db.finance[email] = { financeId, crm: { url, token }, lastSyncAt,
-  //                         lastError, lastHealth, healthAt, healthError }
+  //                         lastError, lastHealth, healthAt, healthError,
+  //                         skips, skipsMore, skipped, firstSkip, lastWarning }
+  // crm is missing while disconnected (the rest stays until another CRM is
+  // connected). skips lists the documents the CRM sent in a form Envelo
+  // can't read and has not received valid since: [{ id, text }], oldest
+  // first, at most CRM_MAX_SKIPS (id null when the document had no id that
+  // can be shown; text is "<id or place>: <what is wrong>"). skipsMore counts
+  // any beyond that, and those noted before 0.4.1 (a count only). skipped,
+  // firstSkip and lastWarning sum them up for the app (setSkipNotes).
   // The token is sealed with its own context, so it stays encrypted even in a
   // decrypted copy of the data, and is never sent to the browser.
   // The documents are a cache of the CRM, kept out of db.json and its
@@ -1301,16 +1321,20 @@ function createApp({
 
   const newFinanceId = () => crypto.randomBytes(16).toString('hex');
   function financeFor(email) {
-    if (!db.finance[email]) db.finance[email] = { financeId: newFinanceId(), lastSyncAt: null, lastError: null, skipped: 0, firstSkip: null, lastWarning: null, lastHealth: null, healthAt: null, healthError: null };
+    if (!db.finance[email]) db.finance[email] = { financeId: newFinanceId(), lastSyncAt: null, lastError: null, skips: [], skipsMore: 0, skipped: 0, firstSkip: null, lastWarning: null, lastHealth: null, healthAt: null, healthError: null };
     return db.finance[email];
   }
-  // A new or changed connection starts with no error and nothing skipped.
-  function clearSyncNotes(f) {
-    f.lastError = null;
-    f.skipped = 0;
-    f.firstSkip = null;
-    f.lastWarning = null;
+  // The skipped documents still missing (see db.finance above), and the
+  // count and warning the app shows for them.
+  function setSkipNotes(f, skips, more) {
+    f.skips = skips.slice();
+    f.skipsMore = more;
+    const total = skips.length + more;
+    f.skipped = total;
+    f.firstSkip = total ? (skips.length ? skips[0].text : f.firstSkip || 'not named') : null;
+    f.lastWarning = total ? `Skipped ${total} document${total === 1 ? '' : 's'} the CRM sent in a form Envelo can't read (${total === 1 ? '' : 'first: '}${f.firstSkip})`.slice(0, 300) : null;
   }
+  const clearSkipNotes = (f) => setSkipNotes(f, [], 0);
   function crmStatus(email) {
     const f = db.finance[email];
     return {
@@ -1318,8 +1342,8 @@ function createApp({
       url: f && f.crm ? f.crm.url : null,
       lastSyncAt: (f && f.lastSyncAt) || null,
       lastError: (f && f.lastError) || null,
-      // Documents left out because they were not valid, since the last run
-      // that read to the end of the feed without one (see runCrmSync).
+      // Documents left out because they were not valid, and not received
+      // valid since (see runCrmSync).
       skipped: (f && Number.isSafeInteger(f.skipped) && f.skipped) || 0,
       lastWarning: (f && f.lastWarning) || null,
       documentCount: loadFinance(email).sizes.size,
@@ -1365,10 +1389,13 @@ function createApp({
   // saved every CRM_SAVE_EVERY_PAGES pages and at the end. A bad page or a
   // failed request stops the run: the pages before it are kept, and
   // lastError says what went wrong. Documents left out of the pages that
-  // were kept are added to `skipped`, and lastWarning names the first. They
-  // stay, so the owner gets to see them, until a run reads to the end of the
-  // feed (has_more: false) without error and without a bad document, or the
-  // connection is changed or removed.
+  // were kept are added to the skipped list (db.finance above), and
+  // lastWarning names the first. Each stays, so the owner gets to see it,
+  // until the same document arrives valid (an id is crossed off when it
+  // does), or the CRM address changes or the CRM is disconnected. A run that
+  // finds nothing new leaves the list as it is: the documents are still
+  // missing. A run from the beginning of the feed (no cursor yet) reads every
+  // document again, so the list starts over with what that run finds.
   async function runCrmSync(email, gen, signal) {
     const current = () => genOf(email) === gen && !signal.aborted;
     const f = db.finance[email];
@@ -1376,15 +1403,18 @@ function createApp({
     if (!conn || !current()) return;
     if (!f.financeId) f.financeId = newFinanceId(); // a connection saved before stamps
     let work = copyState(loadFinance(email));
-    if (work.url !== conn.url) {
-      // Another CRM: start from its beginning.
-      work.url = conn.url;
-      work.cursor = null;
-    }
+    // Documents from another CRM: none of them belong here. Start empty, from
+    // its beginning (PUT /api/crm already drops them; this is the safety net).
+    if (work.url !== conn.url) work = newState(work.owner, conn.url);
+    const fromStart = work.cursor === null;
+    let skips = fromStart ? [] : [...(f.skips || [])];
+    let skipsMore = fromStart ? 0 : Number(f.skipsMore) || 0;
     let unsaved = 0;
+    // The skipped list is stored with the documents it is about.
     const save = () => {
       if (!unsaved || !current()) return;
       saveFinance(email, work);
+      setSkipNotes(f, skips, skipsMore);
       work = copyState(work);
       unsaved = 0;
     };
@@ -1394,7 +1424,6 @@ function createApp({
     let healthError = null;
     let skipped = 0;
     let firstSkip = null;
-    let reachedEnd = false;
     try {
       let token;
       try {
@@ -1409,14 +1438,22 @@ function createApp({
         const pageData = cleanFeedPage(body);
         if (pageData.hasMore && pageData.cursor === work.cursor) throw new Error('The CRM sent the same cursor twice.');
         addDocuments(work, pageData.documents);
+        // Skipped before and valid now: no longer missing.
+        if (skips.length && pageData.documents.length) {
+          const arrived = new Set(pageData.documents.map((d) => d.id));
+          skips = skips.filter((s) => s.id === null || !arrived.has(s.id));
+        }
+        for (const bad of pageData.bad) {
+          const known = bad.id === null ? -1 : skips.findIndex((s) => s.id === bad.id);
+          if (known >= 0) skips[known] = bad; // still not valid: counted once
+          else if (skips.length < CRM_MAX_SKIPS) skips.push(bad);
+          else skipsMore += 1;
+        }
         skipped += pageData.skipped;
         firstSkip = firstSkip || pageData.firstSkip;
         if (pageData.cursor !== null) work.cursor = pageData.cursor;
         unsaved += 1;
-        if (!pageData.hasMore) {
-          reachedEnd = true;
-          break;
-        }
+        if (!pageData.hasMore) break;
         if (unsaved >= CRM_SAVE_EVERY_PAGES) save();
       }
       try {
@@ -1438,17 +1475,7 @@ function createApp({
     }
     const now = new Date().toISOString();
     f.lastError = error;
-    if (skipped) {
-      const before = Number.isSafeInteger(f.skipped) && f.skipped > 0 ? f.skipped : 0;
-      f.skipped = before + skipped;
-      f.firstSkip = (before && f.firstSkip) || firstSkip;
-      f.lastWarning = `Skipped ${f.skipped} document${f.skipped === 1 ? '' : 's'} the CRM sent in a form Envelo can't read (${f.skipped === 1 ? '' : 'first: '}${f.firstSkip})`.slice(0, 300);
-      console.warn(`CRM sync for ${email}: skipped ${skipped} document${skipped === 1 ? '' : 's'} (${firstSkip}).`);
-    } else if (reachedEnd && !error) {
-      f.skipped = 0;
-      f.firstSkip = null;
-      f.lastWarning = null;
-    }
+    if (skipped) console.warn(`CRM sync for ${email}: skipped ${skipped} document${skipped === 1 ? '' : 's'} (${firstSkip}).`);
     if (!error) f.lastSyncAt = now;
     if (health) {
       f.lastHealth = health;
@@ -1735,12 +1762,35 @@ function createApp({
         if (!token || token.length > CRM_MAX_TOKEN || !/^[\x21-\x7e]+$/.test(token)) {
           throw new HttpError(400, `The CRM token must be 1 to ${CRM_MAX_TOKEN} characters, without spaces.`);
         }
-        // A sync for the old connection stops here. Another URL starts
-        // reading from the beginning (the documents file knows its URL).
+        // A sync for the old connection stops here.
         stopCrm(user.email);
+        // The CRM the documents came from: the one connected, else (after a
+        // Disconnect that kept them) the one the documents file names.
+        const old = db.finance[user.email];
+        const previous = (old && old.crm && old.crm.url) || loadFinance(user.email).url;
+        if (previous !== url) {
+          // Another CRM: the documents, health, last sync and notes of the
+          // old one are not this one's, and it is read from its beginning.
+          // The file first: if it stays, nothing else changes either.
+          try {
+            deleteFinance(user.email);
+          } catch (err) {
+            console.error(`Could not delete the business documents of ${user.email}:`, err.code || err.message);
+            throw new HttpError(503, 'Envelo could not delete the previous CRM\'s documents from its disk. Nothing was changed; try again shortly.');
+          }
+        }
         const f = financeFor(user.email);
+        if (previous !== url) {
+          f.lastSyncAt = null;
+          f.lastHealth = null;
+          f.healthAt = null;
+          f.healthError = null;
+          clearSkipNotes(f);
+        }
+        // A new token for the same CRM keeps all that: the documents are
+        // the same, and so are the ones still missing.
         f.crm = { url, token: store.sealText(key, token, crmContext(user.email)) };
-        clearSyncNotes(f);
+        f.lastError = null;
         persist();
         return sendJson(res, 200, crmStatus(user.email));
       }
@@ -1757,8 +1807,10 @@ function createApp({
           }
           delete db.finance[user.email];
         } else if (db.finance[user.email]) {
+          // The documents stay; the sync's notes end with the connection.
           delete db.finance[user.email].crm;
-          clearSyncNotes(db.finance[user.email]);
+          db.finance[user.email].lastError = null;
+          clearSkipNotes(db.finance[user.email]);
         }
         persist();
         return sendJson(res, 200, crmStatus(user.email));

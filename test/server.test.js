@@ -1525,11 +1525,17 @@ test('CRM sync skips a document it cannot read, says which, and goes on past it'
       assert.ok((await t.call('GET', '/api/finance')).body.documents.some((d) => d.id === good.id), what);
       k += 1;
       assert.equal(financeFileOf(t.s.dataDir, OWNER).data.cursor, `c${k}`, what);
-      // A run to the end of the feed that skips nothing clears the warning.
-      const clean = await t.call('POST', '/api/crm/sync');
-      assert.equal(clean.body.lastError, null, what);
+      // A run with nothing new keeps the warning (the document is still
+      // missing); disconnecting and connecting again clears it.
+      const quiet = await t.call('POST', '/api/crm/sync');
+      assert.equal(quiet.body.lastError, null, what);
+      assert.equal(quiet.body.skipped, 1, what);
+      assert.equal(quiet.body.lastWarning, sync.body.lastWarning, what);
+      await t.call('DELETE', '/api/crm');
+      const clean = await t.connect();
       assert.equal(clean.body.skipped, 0, what);
       assert.equal(clean.body.lastWarning, null, what);
+      assert.equal(clean.body.documentCount, count, what);
     }
     assert.match(warnings.at(-1), /\(number 2 on the page: not a record\)/);
     // An id with an accented letter is named as it is.
@@ -1553,15 +1559,16 @@ test('CRM sync counts skipped documents over the whole run and names the first',
     assert.equal(sync.body.lastWarning, "Skipped 2 documents the CRM sent in a form Envelo can't read (first: moloni:FT 26/9: bad due date)");
     assert.equal(sync.body.documentCount, 4);
     assert.equal(financeFileOf(t.s.dataDir, OWNER).data.cursor, 'c4');
-    // The status keeps them; a new connection, or disconnecting, starts clean.
+    // The status keeps them, and so does saving the same CRM again (the
+    // documents are still missing); disconnecting starts clean.
     const status = (await t.call('GET', '/api/crm')).body;
     assert.equal(status.skipped, 2);
     assert.equal(status.lastWarning, sync.body.lastWarning);
     const again = await t.connect();
-    assert.equal(again.body.skipped, 0);
-    assert.equal(again.body.lastWarning, null);
+    assert.equal(again.body.skipped, 2);
+    assert.equal(again.body.lastWarning, sync.body.lastWarning);
     t.crm.pages.c4 = { cursor: 'c5', has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/11', total: -1 })] };
-    assert.equal((await t.call('POST', '/api/crm/sync')).body.skipped, 1);
+    assert.equal((await t.call('POST', '/api/crm/sync')).body.skipped, 3);
     const off = await t.call('DELETE', '/api/crm');
     assert.equal(off.body.skipped, 0);
     assert.equal(off.body.lastWarning, null);
@@ -1618,18 +1625,19 @@ test('CRM sync skips bad documents on a page of fewer than 10, even all of them,
     assert.equal(financeFileOf(t.s.dataDir, OWNER).data.cursor, 'c3');
     await t.call('POST', '/api/crm/sync');
     assert.equal(feedRequests(t.crm).at(-1).since, 'c3', 'the next run asks after the bad document');
-    // Nine bad out of nine: still below the size where a page is refused.
+    // Nine bad out of nine: still below the size where a page is refused
+    // (counted with the one before, which is still missing).
     t.crm.pages.c3 = { cursor: 'c4', has_more: false, documents: mixedPage(9, 9) };
     const nine = await t.call('POST', '/api/crm/sync');
     assert.equal(nine.body.lastError, null);
-    assert.equal(nine.body.skipped, 9);
+    assert.equal(nine.body.skipped, 10);
     assert.equal(financeFileOf(t.s.dataDir, OWNER).data.cursor, 'c4');
   } finally {
     await t.close();
   }
 });
 
-test('the skipped warning stays until a run reaches the end of the feed without a bad document', async () => {
+test('the skipped warning stays through failed, partial and empty runs until the documents arrive valid', async () => {
   const t = await crmSetup();
   try {
     await t.connect();
@@ -1658,8 +1666,15 @@ test('the skipped warning stays until a run reaches the end of the feed without 
     assert.equal(partial.skipped, 2);
     assert.equal(partial.lastWarning, more.lastWarning);
     assert.equal((await t.call('GET', '/api/crm')).body.lastWarning, more.lastWarning);
-    // A clean run to the end of the feed (has_more: false) clears it.
+    // A clean run to the end of the feed with nothing new: still kept.
     t.crm.handler = null;
+    const quiet = (await t.call('POST', '/api/crm/sync')).body;
+    assert.equal(quiet.lastError, null);
+    assert.equal(quiet.skipped, 2);
+    assert.equal(quiet.lastWarning, more.lastWarning);
+    // Both arrive valid: cleared.
+    const cursor = financeFileOf(t.s.dataDir, OWNER).data.cursor;
+    t.crm.pages[cursor] = { cursor: `${cursor}-next`, has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/9' }), crmDoc({ id: 'moloni:FT 26/10' })] };
     const full = (await t.call('POST', '/api/crm/sync')).body;
     assert.equal(full.lastError, null);
     assert.equal(full.skipped, 0);
@@ -2673,5 +2688,124 @@ s.listen(0, '127.0.0.1', () => console.log('PORT ' + s.address().port));`;
     assert.equal((await upload(10 * 1024)).status, 201);
   } finally {
     child.kill('SIGKILL');
+  }
+});
+
+test('connecting a different CRM drops the old documents and status; a new token for the same CRM keeps them', async () => {
+  const t = await crmSetup();
+  try {
+    await t.connect();
+    const first = (await t.call('POST', '/api/crm/sync')).body;
+    assert.equal(first.documentCount, 2);
+    assert.ok(first.health && first.healthAt && first.lastSyncAt);
+    // A new token for the same CRM: everything stays.
+    t.crm.token = [CRM_TOKEN, 'rotated-token'];
+    const rotated = (await t.connect(t.crm.url, 'rotated-token')).body;
+    assert.equal(rotated.documentCount, 2);
+    assert.deepEqual(rotated.health, first.health);
+    assert.equal(rotated.healthAt, first.healthAt);
+    assert.equal(rotated.lastSyncAt, first.lastSyncAt);
+    // Another CRM: nothing of the first is left, before or after its sync.
+    const second = await fakeCrm();
+    t.extra.push(second);
+    second.token = 'second-token';
+    second.pages[''] = { cursor: 's1', has_more: false, documents: [crmDoc({ id: 'moloni:FT 27/1', number: 'FT 27/1' })] };
+    const other = (await t.connect(second.url, 'second-token')).body;
+    assert.equal(other.documentCount, 0);
+    assert.equal(other.health, null);
+    assert.equal(other.healthAt, null);
+    assert.equal(other.healthError, null);
+    assert.equal(other.lastSyncAt, null);
+    assert.equal(other.lastError, null);
+    assert.deepEqual((await t.call('GET', '/api/finance')).body.documents, []);
+    await t.call('POST', '/api/crm/sync');
+    assert.deepEqual((await t.call('GET', '/api/finance')).body.documents.map((d) => d.id), ['moloni:FT 27/1']);
+    assert.deepEqual(feedRequests(second).map((r) => r.since), [null]);
+    // Disconnecting keeps the documents; connecting another address then drops them.
+    assert.equal((await t.call('DELETE', '/api/crm')).body.documentCount, 1);
+    const back = (await t.connect(t.crm.url, CRM_TOKEN)).body;
+    assert.equal(back.documentCount, 0);
+    assert.equal(back.lastSyncAt, null);
+    const before = feedRequests(t.crm).length;
+    await t.call('POST', '/api/crm/sync');
+    assert.equal(feedRequests(t.crm)[before].since, null);
+    assert.deepEqual((await t.call('GET', '/api/finance')).body.documents.map((d) => d.id).sort(), ['moloni:FT 26/284', 'shopify:payout/7781']);
+  } finally {
+    await t.close();
+  }
+});
+
+test('the skipped warning stays through runs with nothing new, until each document arrives valid', async () => {
+  const t = await crmSetup();
+  try {
+    await t.connect();
+    await t.call('POST', '/api/crm/sync'); // the cursor is now c2
+    t.crm.pages.c2 = { cursor: 'c3', has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/9', due_date: '2026-13-01' }), crmDoc({ id: 'moloni:FT 26/10', total: -1 })] };
+    const two = "Skipped 2 documents the CRM sent in a form Envelo can't read (first: moloni:FT 26/9: bad due date)";
+    assert.equal((await t.call('POST', '/api/crm/sync')).body.lastWarning, two);
+    // Runs that read to the end with nothing new: the documents are still missing.
+    for (let i = 0; i < 2; i++) {
+      const quiet = (await t.call('POST', '/api/crm/sync')).body;
+      assert.equal(quiet.lastError, null);
+      assert.equal(quiet.skipped, 2);
+      assert.equal(quiet.lastWarning, two);
+    }
+    // Kept over a restart.
+    await t.s.close();
+    t.s = await startOn(t.s.dataDir);
+    t.call = client(t.s.base);
+    await t.call('POST', '/api/login', { email: OWNER, password: 'longenough1' });
+    assert.equal((await t.call('GET', '/api/crm')).body.lastWarning, two);
+    // FT 26/9 arrives valid: one left, and it is the one named.
+    t.crm.pages.c3 = { cursor: 'c4', has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/9' })] };
+    const one = (await t.call('POST', '/api/crm/sync')).body;
+    assert.equal(one.skipped, 1);
+    assert.equal(one.lastWarning, "Skipped 1 document the CRM sent in a form Envelo can't read (moloni:FT 26/10: bad total)");
+    // Sent bad again: still counted once.
+    t.crm.pages.c4 = { cursor: 'c5', has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/10', net: -1 })] };
+    const again = (await t.call('POST', '/api/crm/sync')).body;
+    assert.equal(again.skipped, 1);
+    assert.equal(again.lastWarning, "Skipped 1 document the CRM sent in a form Envelo can't read (moloni:FT 26/10: bad net)");
+    // FT 26/10 arrives valid: none left.
+    t.crm.pages.c5 = { cursor: 'c6', has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/10' })] };
+    const none = (await t.call('POST', '/api/crm/sync')).body;
+    assert.equal(none.skipped, 0);
+    assert.equal(none.lastWarning, null);
+    assert.equal(none.documentCount, 4);
+  } finally {
+    await t.close();
+  }
+});
+
+test('a skipped count saved by 0.4.0 (no ids) is kept until the connection changes', async () => {
+  const t = await crmSetup();
+  try {
+    await t.connect();
+    await t.call('POST', '/api/crm/sync');
+    await t.s.close();
+    // As 0.4.0 saved it: a count and the first one's name, no list.
+    const store = require('../server/secure-store.js');
+    const key = Buffer.from(fs.readFileSync(path.join(t.s.dataDir, 'secret.key'), 'utf8').trim(), 'base64');
+    const dbFile = path.join(t.s.dataDir, 'db.json');
+    const saved = JSON.parse(store.decrypt(key, fs.readFileSync(dbFile), { context: 'envelo:db', allowPlain: false }));
+    const warning = "Skipped 3 documents the CRM sent in a form Envelo can't read (first: moloni:FT 26/9: bad due date)";
+    Object.assign(saved.finance[OWNER], { skipped: 3, firstSkip: 'moloni:FT 26/9: bad due date', lastWarning: warning });
+    delete saved.finance[OWNER].skips;
+    delete saved.finance[OWNER].skipsMore;
+    fs.writeFileSync(dbFile, store.encrypt(key, Buffer.from(JSON.stringify(saved)), 'envelo:db'));
+    t.s = await startOn(t.s.dataDir);
+    t.call = client(t.s.base);
+    await t.call('POST', '/api/login', { email: OWNER, password: 'longenough1' });
+    assert.equal((await t.call('GET', '/api/crm')).body.lastWarning, warning);
+    // A run with nothing new, and one with a new bad document: still counted.
+    assert.equal((await t.call('POST', '/api/crm/sync')).body.lastWarning, warning);
+    t.crm.pages.c2 = { cursor: 'c3', has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/12', total: -1 })] };
+    const more = (await t.call('POST', '/api/crm/sync')).body;
+    assert.equal(more.skipped, 4);
+    assert.equal(more.lastWarning, "Skipped 4 documents the CRM sent in a form Envelo can't read (first: moloni:FT 26/12: bad total)");
+    // Disconnecting clears them.
+    assert.equal((await t.call('DELETE', '/api/crm')).body.skipped, 0);
+  } finally {
+    await t.close();
   }
 });
