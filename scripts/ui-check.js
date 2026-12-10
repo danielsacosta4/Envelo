@@ -5178,8 +5178,9 @@ check('save-error-visible', async (page, ctx) => {
         req.onsuccess = () => {
           const db = req.result;
           if (!db.objectStoreNames.contains('pending')) { db.close(); return resolve(null); }
-          const g = db.transaction('pending').objectStore('pending').get('envelo.pending.demo@example.com');
-          g.onsuccess = () => { db.close(); resolve(g.result ? String(g.result).length : null); };
+          // Each tab keeps its copy under envelo.pending.<email>#<tab>.
+          const g = db.transaction('pending').objectStore('pending').getAll(IDBKeyRange.bound('envelo.pending.demo@example.com#', 'envelo.pending.demo@example.com#\uffff'));
+          g.onsuccess = () => { db.close(); resolve(g.result.length ? String(g.result[0]).length : null); };
           g.onerror = () => { db.close(); resolve(null); };
         };
       }));
@@ -5446,6 +5447,92 @@ check('offline-reload-no-false-conflict', async (page, ctx) => {
     if (await p.evaluate(() => document.getElementById('conflict-dialog').open)) throw new Error('a save whose answer was lost asks which version to keep');
     const lost = B.assignedIn(B.fromJSON((await server()).budget), month, groceries);
     if (lost !== 41300) throw new Error(`after a lost answer the server has ${lost}, not 41300`);
+  } finally {
+    await context.close();
+  }
+});
+
+// A fictional account of its own, with the demo budget, for checks that change saved data.
+async function ownAccount(api, prefix, budget = null) {
+  const email = `${prefix}-${Date.now()}@example.com`;
+  const reg = await fetch(`${api}/api/register`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: api }, body: JSON.stringify({ email, password: 'fictional-password-1' }) });
+  if (reg.status !== 201) throw new Error(`register ${reg.status}`);
+  const cookie = reg.headers.get('set-cookie').split(';')[0];
+  const month = new Date().toISOString().slice(0, 7);
+  const put = await fetch(`${api}/api/budget`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: api }, body: JSON.stringify(budget || demoBudget({ month })) });
+  if (put.status !== 200) throw new Error(`PUT ${put.status}`);
+  const server = async () => (await fetch(`${api}/api/budget`, { headers: { Cookie: cookie } })).json();
+  const ids = Object.fromEntries((await server()).budget.envelopes.map((e) => [e.name, e.id]));
+  const cookieFor = (url) => [{ name: cookie.slice(0, cookie.indexOf('=')), value: cookie.slice(cookie.indexOf('=') + 1), url }];
+  return { email, cookie, cookieFor, month, server, ids };
+}
+
+// Review of I7: two tabs of one person. A save in one tab must not delete the other tab's unsent
+// copy, and one tab's copy must not replace another's: an edit survives a reload (or a closed tab)
+// of the tab that was told "changed on another device".
+check('two-tabs-keep-unsent-copy', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const api = new URL(page.url()).origin;
+  const u = await ownAccount(api, 'tabs');
+  const B = require('../src/budget.js');
+  const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addCookies(u.cookieFor(api));
+  const open = async () => {
+    const p = await context.newPage();
+    await p.goto(`${api}/`);
+    await p.waitForSelector('#app:not([hidden])', { timeout: 8000 });
+    await p.waitForTimeout(500);
+    return p;
+  };
+  const set = async (p, name, v) => { const i = p.locator(`#envelope-rows input[data-env="${u.ids[name]}"]`); await i.fill(v); await i.press('Tab'); };
+  const value = (p, name) => p.$eval(`#envelope-rows input[data-env="${u.ids[name]}"]`, (i) => i.value);
+  const choice = (p) => p.evaluate(() => document.getElementById('conflict-dialog').open);
+  const saved = (p) => p.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent), null, { timeout: 6000 });
+  try {
+    // 1. B's save fails and its copy is kept; A saves; B's retry is refused as stale.
+    const A = await open();
+    const Bt = await open();
+    await Bt.route('**/api/budget', (r) => (r.request().method() === 'PUT' ? r.abort('connectionreset') : r.continue()));
+    await set(Bt, 'Groceries', '222');
+    await Bt.waitForTimeout(1200);
+    await set(A, 'Rent', '333');
+    await saved(A).catch(() => { throw new Error('tab A did not save'); });
+    await A.waitForTimeout(400);
+    await Bt.unroute('**/api/budget');
+    await Bt.waitForFunction(() => document.getElementById('conflict-dialog').open, null, { timeout: 9000 })
+      .catch(() => { throw new Error("tab B's retry did not ask which version to keep"); });
+    await Bt.waitForTimeout(600);
+    // B is closed and opened again (or reloaded): its 222.00 is still offered.
+    await Bt.reload();
+    await Bt.waitForSelector('#app:not([hidden])', { timeout: 8000 });
+    await Bt.waitForTimeout(800);
+    if (!await choice(Bt)) throw new Error(`after reloading the tab that was asked, its edit is gone: no version choice, Groceries ${await value(Bt, 'Groceries')}`);
+    if (await value(Bt, 'Groceries') !== '222.00') throw new Error(`after reloading the tab that was asked, Groceries shows ${await value(Bt, 'Groceries')}, not its 222.00`);
+    await Bt.click('#conflict-mine');
+    await saved(Bt).catch(() => { throw new Error('"Keep mine" did not save'); });
+    await Bt.close();
+    await A.close();
+
+    // 2. Both tabs offline, each changes something. B is closed; A comes back online and saves.
+    // B's change must still be on the device for the next tab, not replaced by A's copy.
+    const A2 = await open();
+    const B2 = await open();
+    await context.setOffline(true);
+    await set(B2, 'Groceries', '555');
+    await B2.waitForTimeout(900);
+    await set(A2, 'Rent', '444');
+    await A2.waitForTimeout(900);
+    await B2.close();
+    await context.setOffline(false);
+    await A2.evaluate(() => window.dispatchEvent(new Event('online')));
+    await saved(A2).catch(() => { throw new Error('tab A did not save back online'); });
+    await A2.waitForTimeout(400);
+    const C = await open();
+    await C.waitForTimeout(400);
+    if (!await choice(C)) throw new Error(`the closed tab's offline change is gone: a new tab shows Groceries ${await value(C, 'Groceries')} with no version choice`);
+    if (await value(C, 'Groceries') !== '555.00') throw new Error(`a new tab offers Groceries ${await value(C, 'Groceries')}, not the closed tab's 555.00`);
+    const s = await u.server();
+    if (B.assignedIn(B.fromJSON(s.budget), u.month, u.ids.Rent) !== 44400) throw new Error("tab A's change was not saved");
   } finally {
     await context.close();
   }
