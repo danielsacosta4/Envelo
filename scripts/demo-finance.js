@@ -119,17 +119,28 @@ function demoFinanceDocs({ today } = {}) {
   buy(6, 's5', [[23, 15000]], 'open', { due: 14 });
   buy(3, 's2', [[23, 99000]], 'void');
 
-  // Shopify (online store) payouts, fees, refunds
+  // Shopify (online store) payouts, fees, refunds. A payout is what reaches the
+  // bank: the period's gross sales less its fee and less any refund paid since
+  // the previous payout. Fees and refunds also come as their own documents, so
+  // payouts + fees + refunds add back to the gross (the open refund has not been
+  // taken from a payout yet).
   const ago6 = [165, 135, 105, 75, 45, 15];
   const gross6 = [182000, 214500, 176300, 238900, 205400, 191700];
+  const refunds = [
+    { number: 'REFUND-3001', ago: 100, party: 'c4', lines: [[23, 8500]], status: 'paid', paidAfter: 0 },
+    { number: 'REFUND-3002', ago: 52, party: 'c6', lines: [[23, 12900]], status: 'paid', paidAfter: 0 },
+    { number: 'REFUND-3003', ago: 8, party: 'c4', lines: [[23, 6400]], status: 'open', due: 7 },
+  ];
+  const refundTotal = (r) => r.lines.reduce((s, [rate, base]) => s + base + Math.round(base * rate / 100), 0);
+  const refundedIn = (i) => refunds
+    .filter((r) => r.status === 'paid' && r.ago >= ago6[i] && (i === 0 || r.ago < ago6[i - 1]))
+    .reduce((s, r) => s + refundTotal(r), 0);
   ago6.forEach((ago, i) => {
     const fee = Math.round(gross6[i] * 0.029) + 300;
     add({ source: 'shopify', kind: 'fee', number: `FEE-${1001 + i}`, ago: ago - 1, party: 'sh', lines: [[0, fee]], status: 'paid', paidAfter: 0 });
-    add({ source: 'shopify', kind: 'payout', number: `PAYOUT-${2001 + i}`, ago, party: 'sh', lines: [[0, gross6[i] - fee]], status: i === 5 ? 'open' : 'paid', paidAfter: 1 });
+    add({ source: 'shopify', kind: 'payout', number: `PAYOUT-${2001 + i}`, ago, party: 'sh', lines: [[0, gross6[i] - fee - refundedIn(i)]], status: i === 5 ? 'open' : 'paid', paidAfter: 1 });
   });
-  add({ source: 'shopify', kind: 'refund', number: 'REFUND-3001', ago: 100, party: 'c4', lines: [[23, 8500]], status: 'paid', paidAfter: 0 });
-  add({ source: 'shopify', kind: 'refund', number: 'REFUND-3002', ago: 52, party: 'c6', lines: [[23, 12900]], status: 'paid', paidAfter: 0 });
-  add({ source: 'shopify', kind: 'refund', number: 'REFUND-3003', ago: 8, party: 'c4', lines: [[23, 6400]], status: 'open', due: 7 });
+  for (const r of refunds) add({ source: 'shopify', kind: 'refund', ...r });
 
   return docs;
 }

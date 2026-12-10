@@ -245,7 +245,7 @@ test('profit: only Moloni documents count; Shopify is a separate cash breakdown'
     shop('fee', '2026-11-10', 2500),
     shop('refund', '2026-11-12', 1000),
     shop('payout', '2026-10-30', 5000),
-    shop('payout', '2026-11-20', -3000), // a negative payout stays negative sales
+    shop('payout', '2026-11-20', -3000), // a negative payout stays negative
     doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 40000 }]),
   ];
   const p = F.profit(docs, { months: 2, today: '2026-11-25' });
@@ -253,8 +253,10 @@ test('profit: only Moloni documents count; Shopify is a separate cash breakdown'
   assert.equal(nov.revenue, 40000);
   assert.equal(nov.costs, 0);
   assert.equal(nov.profit, 40000);
-  assert.deepEqual(p.shopify.months.find((m) => m.month === '2026-11'), { month: '2026-11', sales: 77000, fees: 2500, refunds: 1000, net: 73500 });
-  assert.deepEqual(p.shopify.total, { sales: 82000, fees: 2500, refunds: 1000, net: 78500 });
+  // net is what the payouts put in the bank; sales adds the fees and refunds back.
+  assert.deepEqual(p.shopify.months.find((m) => m.month === '2026-11'), { month: '2026-11', sales: 80500, fees: 2500, refunds: 1000, net: 77000 });
+  assert.deepEqual(p.shopify.months.find((m) => m.month === '2026-10'), { month: '2026-10', sales: 5000, fees: 0, refunds: 0, net: 5000 });
+  assert.deepEqual(p.shopify.total, { sales: 85500, fees: 2500, refunds: 1000, net: 82000 });
 });
 
 // ---- Runway / forecast ----
@@ -516,4 +518,137 @@ test('finance.js can load before budget.js and looks Budget up when called', () 
     return Finance.runway(b, '2026-11-15').cash;
   })()`, ctx);
   assert.equal(out, 12345);
+});
+
+// ---- 0.4.0 final review ----
+test('runway: loan repayments to an off-budget account are outflow; budget-to-budget transfers and drawdowns are not', () => {
+  // EUR 100,000 of cash falling by EUR 5,000 a month through loan payments.
+  const b = B.create();
+  const chk = B.addAccount(b, { name: 'Checking', balance: 10000000, date: '2026-01-01' });
+  const sav = B.addAccount(b, { name: 'Savings', balance: 0, date: '2026-01-01' });
+  const loan = B.addAccount(b, { name: 'Bank loan', balance: -20000000, offBudget: true, date: '2026-01-01' });
+  const env = B.addEnvelope(b, { name: 'Loan payment', group: 'Debt' });
+  for (const mo of ['2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11']) {
+    B.addTransaction(b, { kind: 'transfer', date: `${mo}-05`, amount: 500000, accountId: chk.id, toAccountId: loan.id, envelopeId: env.id });
+  }
+  const r = F.runway(b, '2026-11-15');
+  assert.equal(r.cash, 10000000 - 7 * 500000);
+  assert.equal(r.avgMonthlyBurn, 500000);
+  assert.equal(r.months, 13);
+  // Moving money between two budget accounts changes neither cash nor burn.
+  B.addTransaction(b, { kind: 'transfer', date: '2026-09-20', amount: 2000000, accountId: chk.id, toAccountId: sav.id });
+  B.addTransaction(b, { kind: 'transfer', date: '2026-10-20', amount: 700000, accountId: sav.id, toAccountId: chk.id });
+  assert.deepEqual(F.runway(b, '2026-11-15'), r);
+  // A drawdown from the loan is cash, but not negative burn.
+  B.addTransaction(b, { kind: 'transfer', date: '2026-10-25', amount: 3000000, accountId: loan.id, toAccountId: chk.id });
+  const d = F.runway(b, '2026-11-15');
+  assert.equal(d.cash, r.cash + 3000000);
+  assert.equal(d.avgMonthlyBurn, 500000);
+  assert.equal(d.months, 19);
+});
+
+test('forecast: money leaving for an off-budget account lowers the balance, budget-to-budget transfers do not', () => {
+  const { b, chk } = cashBudget();
+  const sav = B.addAccount(b, { name: 'Savings', balance: 0 });
+  const loan = B.addAccount(b, { name: 'Bank loan', balance: -1000000, offBudget: true });
+  const env = B.addEnvelope(b, { name: 'Loan payment', group: 'Debt' });
+  B.addRecurring(b, { kind: 'transfer', amount: 50000, accountId: chk.id, toAccountId: loan.id, envelopeId: env.id, freq: 'once', next: '2026-11-18' });
+  B.addTransaction(b, { kind: 'transfer', date: '2026-11-19', amount: 40000, accountId: chk.id, toAccountId: loan.id, envelopeId: env.id });
+  B.addTransaction(b, { kind: 'transfer', date: '2026-11-20', amount: 70000, accountId: chk.id, toAccountId: sav.id });
+  // A drawdown really puts cash in the bank, so the projected balance rises.
+  B.addTransaction(b, { kind: 'transfer', date: '2026-11-22', amount: 200000, accountId: loan.id, toAccountId: chk.id });
+  const f = F.forecast(b, [], { days: 10, today: '2026-11-15' });
+  const at = (d) => f.points.find((p) => p.date === d).balance;
+  assert.equal(at('2026-11-17'), 600000);
+  assert.equal(at('2026-11-18'), 550000);
+  assert.equal(at('2026-11-19'), 510000);
+  assert.equal(at('2026-11-20'), 510000);
+  assert.equal(at('2026-11-22'), 710000);
+});
+
+test('profit: Shopify uses document totals; refunds include their IVA', () => {
+  const shop = (kind, date, lines) => ({ ...doc(kind, date, lines), source: 'shopify' });
+  // Gross sales 100000, less a 3200 fee and a refund of 1000 + 23% IVA = 1230: 95570 reaches the bank.
+  const refund = shop('refund', '2026-11-12', [{ rate: 23, base: 1000 }]);
+  assert.deepEqual([refund.net, refund.total], [1000, 1230]);
+  const docs = [
+    shop('payout', '2026-11-14', [{ rate: 0, base: 95570 }]),
+    shop('fee', '2026-11-13', [{ rate: 0, base: 3200 }]),
+    refund,
+    { ...shop('payout', '2026-11-20', [{ rate: 0, base: 99999 }]), status: 'void' },
+  ];
+  const p = F.profit(docs, { months: 1, today: '2026-11-25' });
+  assert.deepEqual(p.shopify.total, { sales: 100000, fees: 3200, refunds: 1230, net: 95570 });
+  assert.deepEqual(p.shopify.months, [{ month: '2026-11', sales: 100000, fees: 3200, refunds: 1230, net: 95570 }]);
+  // Shopify never reaches profit.
+  assert.deepEqual(p.months, [{ month: '2026-11', revenue: 0, costs: 0, profit: 0 }]);
+});
+
+test('demo Shopify payouts are gross less fees and refunds, so the figures add back to gross', () => {
+  const { demoFinanceDocs } = require('../scripts/demo-finance.js');
+  const today = '2026-12-09';
+  const s = F.profit(demoFinanceDocs({ today }), { months: 7, today }).shopify.total;
+  // Six payouts of gross 1208800 less fees 36856 and the two paid refunds (10455 + 15867).
+  assert.equal(s.net, 1208800 - 36856 - 10455 - 15867);
+  assert.equal(s.fees, 36856);
+  // The third refund (7872) is still open: not yet taken from a payout.
+  assert.equal(s.refunds, 10455 + 15867 + 7872);
+  assert.equal(s.sales, 1208800 + 7872);
+});
+
+test('an invoice with no due date is due 30 days after its date', () => {
+  const today = '2026-11-15';
+  const fresh = doc('sale_invoice', '2026-11-01', [{ rate: 0, base: 10000 }], { number: 'FT 1', due_date: null }); // due 1 Dec
+  const old = doc('sale_invoice', '2026-10-01', [{ rate: 0, base: 20000 }], { number: 'FT 2', due_date: null }); // due 31 Oct
+  const set = doc('sale_invoice', '2026-11-01', [{ rate: 0, base: 5000 }], { number: 'FT 3', due_date: '2026-11-20' });
+  const r = F.owedToYou([fresh, old, set], today);
+  assert.deepEqual(r.rows.map((x) => [x.number, x.due_date, x.dueDate, x.dueAssumed, x.overdue, x.daysOverdue]), [
+    ['FT 2', null, '2026-10-31', true, true, 15],
+    ['FT 3', '2026-11-20', '2026-11-20', false, false, 0],
+    ['FT 1', null, '2026-12-01', true, false, 0],
+  ]);
+  assert.equal(r.total, 35000);
+  assert.equal(r.overdueTotal, 20000);
+  const bill = doc('purchase_invoice', '2026-11-01', [{ rate: 0, base: 7000 }], { due_date: null });
+  const bills = F.billsToPay([bill], today);
+  assert.deepEqual([bills.rows[0].dueDate, bills.rows[0].dueAssumed, bills.rows[0].overdue, bills.overdueTotal], ['2026-12-01', true, false, 0]);
+  // The forecast expects both on the assumed due date, not straight away.
+  const { b } = cashBudget();
+  const f = F.forecast(b, [fresh, bill], { days: 30, today });
+  const at = (d) => f.points.find((p) => p.date === d).balance;
+  assert.equal(at('2026-11-30'), 600000);
+  assert.equal(at('2026-12-01'), 600000 + 10000 - 7000);
+  // With no date at all there is nothing to count from: never overdue.
+  const undated = doc('sale_invoice', '2026-11-01', [{ rate: 0, base: 100 }], { due_date: null, over: { date: null } });
+  const u = F.owedToYou([undated], today).rows[0];
+  assert.deepEqual([u.dueDate, u.dueAssumed, u.overdue, u.daysOverdue], [null, false, false, 0]);
+});
+
+test('ivaPeriod: an IVA credit from the period just before carries until this period is paid', () => {
+  const docs = [
+    doc('purchase_invoice', '2026-08-10', [{ rate: 23, base: 100000 }]), // Q3: a 23000 credit
+    doc('sale_invoice', '2026-11-02', [{ rate: 23, base: 200000 }]), // Q4: 46000
+  ];
+  const q3 = { start: '2026-07-01', end: '2026-09-30', due: -23000, filingDeadline: '2026-11-20', paymentDeadline: '2026-11-25', carried: true };
+  const before = F.ivaPeriod(docs, { period: 'quarter', today: '2026-11-15' });
+  assert.deepEqual(before.previous, [q3]);
+  assert.equal(before.totalDue, 23000);
+  // Q3's own payment date has passed, but the credit carries into the Q4 return.
+  for (const today of ['2026-11-26', '2026-12-31']) {
+    const after = F.ivaPeriod(docs, { period: 'quarter', today });
+    assert.deepEqual(after.previous, [q3], today);
+    assert.equal(after.totalDue, 23000, today);
+    assert.deepEqual(F.ivaSetAside(after, 0), { setAsideMore: 23000 });
+  }
+  // Monthly: only the month just before carries; an earlier credit past its date drops off.
+  const monthly = [
+    doc('purchase_invoice', '2026-10-05', [{ rate: 23, base: 10000 }]), // Oct: -2300, payment 28 Dec
+    doc('purchase_invoice', '2026-11-05', [{ rate: 23, base: 20000 }]), // Nov: -4600, payment 25 Jan
+    doc('sale_invoice', '2026-12-05', [{ rate: 23, base: 30000 }]), // Dec: 6900
+  ];
+  const m = F.ivaPeriod(monthly, { period: 'month', today: '2026-12-30' });
+  assert.deepEqual(m.previous.map((p) => [p.start, p.due, !!p.carried]), [['2026-11-01', -4600, true]]);
+  assert.equal(m.totalDue, 6900 - 4600);
+  const m2 = F.ivaPeriod(monthly, { period: 'month', today: '2026-12-10' });
+  assert.deepEqual(m2.previous.map((p) => [p.start, p.due, !!p.carried]), [['2026-10-01', -2300, false], ['2026-11-01', -4600, true]]);
 });

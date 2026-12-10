@@ -51,6 +51,18 @@
   const vatTotal = (d) => (d.vat || []).reduce((s, v) => s + (Number(v.amount) || 0), 0);
 
   // ---- owed to you / bills to pay ----
+  // An invoice without a due date is due 30 days after its date, the usual
+  // Portuguese payment term. Rows keep the document's own due_date (null when
+  // it has none) and add dueDate, the date used, with dueAssumed: true when it
+  // was worked out that way.
+  const DEFAULT_TERM_DAYS = 30;
+  const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+  function dueOf(d) {
+    if (d.due_date) return { dueDate: d.due_date, dueAssumed: false };
+    if (ISO_DAY.test(d.date || '') && Number.isFinite(toMs(d.date))) return { dueDate: addDays(d.date, DEFAULT_TERM_DAYS), dueAssumed: true };
+    return { dueDate: null, dueAssumed: false };
+  }
+
   function openRows(docs, kind, today, linked) {
     const rows = [];
     for (const d of live(docs)) {
@@ -58,21 +70,21 @@
       if (linked && linked.has(d.id)) continue;
       const outstanding = (d.total || 0) - (d.paid_amount || 0);
       if (outstanding <= 0) continue;
-      const due = d.due_date || d.date;
-      const overdue = due < today;
+      const { dueDate, dueAssumed } = dueOf(d);
+      const overdue = !!dueDate && dueDate < today;
       rows.push({
-        id: d.id, number: d.number, party: d.party, date: d.date, due_date: d.due_date || null,
-        outstanding, vat: vatTotal(d), overdue, daysOverdue: overdue ? diffDays(today, due) : 0, _due: due,
+        id: d.id, number: d.number, party: d.party, date: d.date, due_date: d.due_date || null, dueDate, dueAssumed,
+        outstanding, vat: vatTotal(d), overdue, daysOverdue: overdue ? diffDays(today, dueDate) : 0,
       });
     }
+    const key = (r) => r.dueDate || '';
     rows.sort((a, b) => (a.overdue !== b.overdue ? (a.overdue ? -1 : 1)
-      : a._due < b._due ? -1 : a._due > b._due ? 1 : String(a.number).localeCompare(String(b.number))));
+      : key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : String(a.number).localeCompare(String(b.number))));
     let total = 0;
     let overdueTotal = 0;
     for (const r of rows) {
       total += r.outstanding;
       if (r.overdue) overdueTotal += r.outstanding;
-      delete r._due;
     }
     return { rows, total, overdueTotal };
   }
@@ -158,6 +170,12 @@
 
   // The period that contains `today`, plus every earlier period whose payment
   // deadline has not passed yet (a monthly filer can owe two earlier months).
+  // An IVA credit (due < 0) in the period just before this one is not lost at
+  // its own deadline: it carries into this period's return, so it stays in
+  // `previous` and `totalDue`, marked carried: true, until this period's
+  // payment deadline (always ahead, since `today` falls in this period).
+  // Known gap: an earlier period already paid still counts until its deadline,
+  // because the documents cannot tell us it was paid.
   function ivaPeriod(docs, { period = 'quarter', today } = {}) {
     const month = monthOf(today);
     const [y, m] = month.split('-').map(Number);
@@ -169,8 +187,10 @@
     const previous = [];
     for (let k = 1; k <= 3; k++) {
       const pb = bounds(shiftMonth(firstMonth, -step * k));
-      if (pb.paymentDeadline < today) continue;
-      previous.unshift({ start: pb.start, end: pb.end, due: ivaTotals(docs, pb.start, pb.end).due, filingDeadline: pb.filingDeadline, paymentDeadline: pb.paymentDeadline });
+      const due = ivaTotals(docs, pb.start, pb.end).due;
+      const carried = k === 1 && due < 0;
+      if (pb.paymentDeadline < today && !carried) continue;
+      previous.unshift({ start: pb.start, end: pb.end, due, filingDeadline: pb.filingDeadline, paymentDeadline: pb.paymentDeadline, ...(carried ? { carried: true } : {}) });
     }
     const totalDue = totals.due + previous.reduce((s, p) => s + p.due, 0);
     return {
@@ -189,9 +209,16 @@
   // ---- profit ----
   // Accrual by document date, net of IVA, from the Moloni documents only:
   // sale invoices and purchase invoices, less credit notes. Every sale is
-  // invoiced in Moloni, so Shopify payouts would count the same revenue twice
-  // (and they include IVA, net of fees). Shopify payouts, fees and refunds are
-  // reported separately as a cash view. Receipts are cash, so ignored.
+  // invoiced in Moloni, so Shopify payouts would count the same revenue twice.
+  // Receipts are cash, so ignored.
+  //
+  // Shopify is reported separately as a cash view, from document totals (with
+  // IVA). A payout's total is what reached the bank, already net of fees and
+  // refunds, which also come as their own documents. So:
+  //   net     = sum of payouts (a negative payout stays negative)
+  //   fees    = sum of fees
+  //   refunds = sum of refunds
+  //   sales   = net + fees + refunds, the gross before fees and refunds
   function profit(docs, { months = 6, today } = {}) {
     const thisMonth = monthOf(today);
     const list = [];
@@ -207,9 +234,10 @@
       const net = Number(d.net) || 0;
       if (d.source === 'shopify') {
         const row = shop.get(mo);
-        if (row && d.kind === 'payout') row.sales += net;
-        else if (row && d.kind === 'fee') row.fees += Math.abs(net);
-        else if (row && d.kind === 'refund') row.refunds += Math.abs(net);
+        const total = Number(d.total) || 0;
+        if (row && d.kind === 'payout') row.net += total;
+        else if (row && d.kind === 'fee') row.fees += Math.abs(total);
+        else if (row && d.kind === 'refund') row.refunds += Math.abs(total);
         continue;
       }
       let rev = 0;
@@ -223,12 +251,13 @@
       const q = quarterOf(mo);
       if (qrow.has(q)) add(qrow.get(q), rev, cost);
     }
-    const shopMonths = [...shop.values()].map((r) => ({ ...r, net: r.sales - r.fees - r.refunds }));
-    const total = shopMonths.reduce((t, r) => ({ sales: t.sales + r.sales, fees: t.fees + r.fees, refunds: t.refunds + r.refunds }), { sales: 0, fees: 0, refunds: 0 });
+    const shopMonths = [...shop.values()].map((r) => ({ ...r, sales: r.net + r.fees + r.refunds }));
+    const total = shopMonths.reduce((t, r) => ({ sales: t.sales + r.sales, fees: t.fees + r.fees, refunds: t.refunds + r.refunds, net: t.net + r.net }),
+      { sales: 0, fees: 0, refunds: 0, net: 0 });
     return {
       months: [...mrow.values()],
       quarters: [...qrow.values()],
-      shopify: { months: shopMonths, total: { ...total, net: total.sales - total.fees - total.refunds } },
+      shopify: { months: shopMonths, total },
     };
   }
 
@@ -239,11 +268,17 @@
     return onBudgetAccounts(b).reduce((s, a) => s + budget().accountBalance(b, a.id, today), 0);
   }
 
+  // Money leaving the budget for an off-budget account (a loan repayment, or
+  // savings moved off budget) is outflow, as in the forecast. Transfers between
+  // two budget accounts are not, and neither is money arriving from an
+  // off-budget account (a loan drawdown is not negative burn).
+  const leavesBudget = (b, t) => t.amount < 0 && budget().isOnBudget(b, t.accountId) && !budget().isOnBudget(b, t.toAccountId);
+
   // Cash on the on-budget accounts over the average monthly net outflow of the
   // last 3 complete months. Averaging starts at the first full month after the
   // first real transaction (a partial first month would understate the burn;
-  // the starting-balance date is ignored). Transfers of any kind, adjustments
-  // and starting balances are not outflow.
+  // the starting-balance date is ignored). Adjustments, starting balances and
+  // transfers other than money leaving the budget are not outflow.
   function runway(b, today) {
     const cash = cashOnBudget(b, today);
     const thisMonth = monthOf(today);
@@ -259,7 +294,8 @@
     let outflow = 0;
     for (const t of b.transactions || []) {
       if (!budget().isOnBudget(b, t.accountId) || !inWindow.has(monthOf(t.date))) continue;
-      if (t.payee === 'Starting balance' || t.adjustment || t.transferId) continue;
+      if (t.payee === 'Starting balance' || t.adjustment) continue;
+      if (t.transferId && !leavesBudget(b, t)) continue;
       outflow -= t.amount;
     }
     const avgMonthlyBurn = counted.length ? Math.round(outflow / counted.length) : 0;
@@ -270,8 +306,12 @@
   // Daily projected balance for `days` days starting today. Scheduled items,
   // transactions already entered with a future date, open sales invoices (on
   // their due date, overdue ones a week from today) and open bills (on their
-  // due date, overdue ones today: they are still owed). Documents in
-  // `linkedDocIds` are already paid and left out.
+  // due date, overdue ones today: they are still owed). An invoice without a
+  // due date is due 30 days after its date. Documents in `linkedDocIds` are
+  // already paid and left out. Transfers count where they move cash on budget
+  // accounts: money leaving for an off-budget account lowers the balance,
+  // transfers between budget accounts cancel out, and a loan drawdown is cash
+  // in (this is a balance, not a burn rate).
   function forecast(b, docs, { days = 90, today, linkedDocIds } = {}) {
     const end = addDays(today, days - 1);
     const delta = new Map();
@@ -294,8 +334,8 @@
         put(u.date, u.amount);
       }
     }
-    for (const r of owedToYou(docs, today, { linkedDocIds }).rows) put(r.overdue ? addDays(today, 7) : r.due_date || r.date, r.outstanding);
-    for (const r of billsToPay(docs, today, { linkedDocIds }).rows) put(r.overdue ? today : r.due_date || r.date, -r.outstanding);
+    for (const r of owedToYou(docs, today, { linkedDocIds }).rows) if (r.dueDate) put(r.overdue ? addDays(today, 7) : r.dueDate, r.outstanding);
+    for (const r of billsToPay(docs, today, { linkedDocIds }).rows) if (r.dueDate) put(r.overdue ? today : r.dueDate, -r.outstanding);
     let balance = cashOnBudget(b, today);
     const points = [];
     let firstNegative = null;
