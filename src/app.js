@@ -1866,7 +1866,7 @@
       <td class="num ${t.amount > 0 ? 'in' : ''}">${t.amount > 0 ? '+' : ''}${esc(money(t.amount))}</td>
       <td class="num"><button type="button" class="icon" data-action="delete-tx" data-id="${esc(t.id)}" aria-label="Delete transaction">&times;</button></td>
     </tr>`).join('') + (found.length > shown.length ? `<tr><td colspan="6" class="empty">Showing the newest ${shown.length}. Narrow the search to see the rest.</td></tr>` : '')
-      : '<tr><td colspan="6" class="empty">Nothing matches.</td></tr>';
+      : `<tr><td colspan="6" class="empty">${budget.transactions.length ? 'Nothing matches.' : 'No transactions yet. They appear here as you add them.'}</td></tr>`;
   }
 
   // Settings page
@@ -4952,7 +4952,7 @@
       <td class="tx-meta tx-date">${ledgerDate(p.last)}</td>
       <td class="num actions"><button type="button" class="btn sm" data-action="rename-payee" data-payee="${esc(p.name)}">Rename</button>
         <button type="button" class="btn sm" ${p.rule ? `data-action="edit-payee-rule" data-id="${p.rule}"` : `data-action="new-payee-rule" data-payee="${esc(p.name)}"`}>${p.rule ? 'Rule' : '+ Rule'}</button></td>
-    </tr>`).join('') : '<tr><td colspan="7" class="empty">No payees match.</td></tr>';
+    </tr>`).join('') : `<tr><td colspan="7" class="empty">${all.length ? 'No payees match.' : 'No payees yet. They appear when you add transactions.'}</td></tr>`;
     syncPayeeMerge();
   }
   function syncPayeeMerge() {

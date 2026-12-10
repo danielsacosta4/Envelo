@@ -6889,6 +6889,48 @@ check('print-settings-goals-heading', async (page, ctx) => {
   } finally { await page.emulateMedia({ media: 'screen' }); }
 });
 
+// VS-17: an empty list says why: nothing yet (no filter) or nothing matching (a filter), and the
+// message spans the whole phone card layout instead of a ~60px column.
+check('empty-state-wording', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width !== 390 || ctx.theme !== 'light') return;
+  const c = await freshContext(page, ctx);
+  const p = await c.newPage();
+  try {
+    await p.route(/\/api\/budget/, (route) => (route.request().method() === 'GET'
+      ? route.fulfill({ contentType: 'application/json', body: JSON.stringify({ budget: null, revision: 0 }) }) : route.continue()));
+    await p.goto(page.url().split('#')[0]);
+    await p.waitForSelector('#app:not([hidden])');
+    const open = async (v) => {
+      await p.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+      await p.evaluate((view) => { const els = [...document.querySelectorAll(`[data-view="${view}"]`)]; (els.find((e) => e.offsetParent) || els[0]).click(); }, v);
+      await p.waitForFunction((view) => !document.getElementById(`view-${view}`).hidden, v);
+    };
+    const empty = (sel) => p.evaluate((q) => { const td = document.querySelector(`${q} td.empty`); const t = td && td.closest('table'); return td && { text: td.textContent.trim(), w: td.getBoundingClientRect().width, tw: t.getBoundingClientRect().width }; }, sel);
+    await open('payees');
+    let r = await empty('#payee-rows');
+    if (!r || !/^No payees yet/.test(r.text)) throw new Error(`Payees with no transactions says "${r && r.text}"`);
+    if (r.w < r.tw * 0.7) throw new Error(`the Payees empty message is ${Math.round(r.w)}px wide in a ${Math.round(r.tw)}px table`);
+    await p.fill('#payee-q', 'zzz'); // still nothing at all: the empty message stays as it was, full width
+    r = await empty('#payee-rows');
+    if (!r || r.w < r.tw * 0.7) throw new Error(`a filtered empty Payees list is ${r && Math.round(r.w)}px wide in a ${r && Math.round(r.tw)}px table`);
+    await open('search');
+    r = await empty('#search-rows');
+    if (!r || !/^No transactions yet/.test(r.text)) throw new Error(`Transactions with none and no filter says "${r && r.text}"`);
+  } finally { await c.close(); }
+  // With data and a filter that matches nothing the old wording stays.
+  const goTo = (v) => page.evaluate((view) => { const els = [...document.querySelectorAll(`[data-view="${view}"]`)]; (els.find((e) => e.offsetParent) || els[0]).click(); }, v);
+  const emptyText = (sel) => page.evaluate((q) => (document.querySelector(`${q} td.empty`) || {}).textContent, sel);
+  const typed = {};
+  try {
+    await goTo('payees'); await page.fill('#payee-q', 'zzz'); await page.waitForTimeout(150); typed.payees = await emptyText('#payee-rows');
+    await goTo('search'); await page.fill('#search-q', 'zzz'); await page.waitForTimeout(150); typed.search = await emptyText('#search-rows');
+  } finally {
+    await page.fill('#search-q', ''); await goTo('payees'); await page.fill('#payee-q', ''); await goTo('budget');
+  }
+  if (typed.payees !== 'No payees match.') throw new Error(`Payees with a filter says "${typed.payees}"`);
+  if (typed.search !== 'Nothing matches.') throw new Error(`Transactions with a filter says "${typed.search}"`);
+});
+
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
   const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });
