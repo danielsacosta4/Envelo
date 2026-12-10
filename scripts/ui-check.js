@@ -7591,55 +7591,112 @@ check('sounds-no-range-warnings', async (page, ctx) => {
 // when its select is first used, by keyboard or pointer, and a pick from it far down is imported.
 // Review M2: after the first paint the other lists are filled in while the page is idle, a few at a
 // time (the check holds the idle callbacks back, then runs them).
+// Second review, minor 1: in both styles every row's list has one fixed width, at most 220 px (not
+// the width of the longest name in it), before and after the filling, with an income row and a
+// transfer to the 80-character account among the rows: the column never moves. At 320 px neither
+// the page nor the dialog scrolls sideways.
 check('csv-preview-lazy-envelope-lists', async (page, ctx) => {
-  if (!MATCH_ONCE(ctx)) return;
+  if (ctx.view !== 'budget' || ctx.theme !== 'light' || ctx.width !== 1440) return;
   const puts = [];
   const N = 300;
   await withFakeSaves(page, (route) => { puts.push(route.request().postDataJSON()); return coJson(route, { revision: 1, savedAt: new Date().toISOString() }); }, async () => {
-    await page.evaluate(() => document.querySelector('[data-action="bank-import"]').click());
-    await page.waitForSelector('#csv-dialog[open] #csv-file', { state: 'attached', timeout: 3000 });
-    const lines = ['Date,Description,Amount'];
-    for (let i = 0; i < N; i++) lines.push(`${isoDay(-(i % 20))},Fictional Lazy Shop ${i},-${(i % 90) + 1}.25`);
-    await page.evaluate(() => { window.__idleQueue = []; window.requestIdleCallback = (cb) => window.__idleQueue.push(cb); });
-    await page.setInputFiles('#csv-file', { name: 'lazy.csv', mimeType: 'text/csv', buffer: Buffer.from(`${lines.join('\n')}\n`) });
-    await page.waitForSelector('#csv-dialog .csv-preview', { timeout: 10000 });
-    const count = await page.evaluate(() => ({ selects: document.querySelectorAll('#csv-body select[data-csv-env]').length, options: document.querySelectorAll('#csv-body select[data-csv-env] option').length }));
-    if (count.selects !== N) throw new Error(`fixture: ${count.selects} rows with an envelope list, expected ${N}`);
-    if (count.options > count.selects * 4) throw new Error(`the preview built ${count.options} options for ${count.selects} rows up front`);
-    // Where the columns start, and how tall the table is: filling in a list must not move them.
-    const size = () => page.evaluate(() => { const t = document.querySelector('#csv-body .csv-preview'); return `${[...t.querySelectorAll('th')].map((h) => h.offsetLeft).join(',')} / ${t.offsetWidth}x${t.offsetHeight}`; });
-    const firstSize = await size();
-    const envOptions = (sel) => page.$$eval(`${sel} option`, (os) => os.map((o) => o.value).filter((v) => v && !v.startsWith('__')));
-    // Keyboard: a row far down, focused.
-    const sel = '#csv-body select[data-csv-env="250"]';
-    await page.focus(sel);
-    const envs = await envOptions(sel);
-    if (envs.length < 5) throw new Error(`a focused row lists ${envs.length} envelopes`);
-    await page.selectOption(sel, envs[2]);
-    // Pointer: pressing another row's select fills it in before its list opens.
-    const other = '#csv-body select[data-csv-env="120"]';
-    await page.evaluate((s) => document.querySelector(s).dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })), other);
-    if ((await envOptions(other)).length !== envs.length) throw new Error('pressing a row\'s list did not fill it in');
-    const idle = await page.evaluate(() => {
-      let calls = 0;
-      while (window.__idleQueue.length && calls < 1000) { calls++; window.__idleQueue.shift()({ didTimeout: false, timeRemaining: () => 50 }); }
-      const sels = [...document.querySelectorAll('#csv-body select[data-csv-env]')];
-      return { calls, lazy: sels.filter((x) => x.dataset.lazy || x.options.length < 5).length, v250: document.querySelector('#csv-body select[data-csv-env="250"]').value };
-    });
-    if (idle.lazy) throw new Error(`while the page was idle ${idle.lazy} of ${N} envelope lists were not filled in (${idle.calls} idle callbacks)`);
-    if (idle.calls < 2) throw new Error(`the idle filling did all the lists in ${idle.calls} callback(s), not a few at a time`);
-    if (idle.v250 !== envs[2]) throw new Error(`filling the lists while idle changed the pick on row 250 to ${idle.v250}`);
-    if (await size() !== firstSize) throw new Error(`filling in the lists moved the table: ${firstSize} → ${await size()}`);
-    await page.click('#csv-go');
-    await page.waitForFunction(() => !document.querySelector('#csv-dialog[open]'), null, { timeout: 5000 });
-    let tx = null;
-    for (let i = 0; i < 40 && !tx; i++) {
-      await page.waitForTimeout(100);
-      const b = puts[puts.length - 1];
-      tx = b && b.transactions.find((t) => t.payee === 'Fictional Lazy Shop 250');
+    // The other half of a transfer: money into the 80-character account, today.
+    const inject = async (r) => {
+      if (r.request().method() !== 'GET') return r.fallback();
+      const res = await r.fetch();
+      const body = await res.json();
+      const long = body.budget.accounts.reduce((a, b) => (b.name.length > a.name.length ? b : a));
+      body.budget.transactions.push({ id: 'lazy-xfer-in', date: isoDay(0), payee: 'Fictional Lazy In', note: '', amount: 4321, accountId: long.id, envelopeId: null });
+      return r.fulfill({ response: res, body: JSON.stringify(body) });
+    };
+    await page.route('**/api/budget', inject);
+    const vp = page.viewportSize();
+    try {
+      await page.reload();
+      await page.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+      await page.waitForTimeout(400);
+      await page.evaluate(() => document.querySelector('[data-action="bank-import"]').click());
+      await page.waitForSelector('#csv-dialog[open] #csv-file', { state: 'attached', timeout: 3000 });
+      await page.selectOption('#csv-account', { label: 'Checking' }).catch(() => {});
+      const lines = ['Date,Description,Amount'];
+      for (let i = 0; i < N; i++) lines.push(`${isoDay(-(i % 20))},Fictional Lazy Shop ${i},-${(i % 90) + 1}.25`);
+      lines.push(`${isoDay(0)},Fictional Lazy Pay,12.34`, `${isoDay(0)},Fictional Lazy Transfer,-43.21`);
+      await page.evaluate(() => { window.__idleQueue = []; window.requestIdleCallback = (cb) => window.__idleQueue.push(cb); });
+      await page.setInputFiles('#csv-file', { name: 'lazy.csv', mimeType: 'text/csv', buffer: Buffer.from(`${lines.join('\n')}\n`) });
+      await page.waitForSelector('#csv-dialog .csv-preview', { timeout: 10000 });
+      const count = await page.evaluate(() => {
+        const sels = [...document.querySelectorAll('#csv-body select[data-csv-env]')];
+        const row = (name) => sels.find((s) => s.closest('tr').children[1].textContent.startsWith(name));
+        const pay = row('Fictional Lazy Pay');
+        const xfer = row('Fictional Lazy Transfer');
+        return {
+          selects: sels.length, options: document.querySelectorAll('#csv-body select[data-csv-env] option').length,
+          income: pay ? pay.options[0].textContent : '', transfer: xfer ? `${xfer.value} ${xfer.options[0].textContent}` : '',
+        };
+      });
+      if (count.selects !== N + 2) throw new Error(`fixture: ${count.selects} rows with an envelope list, expected ${N + 2}`);
+      if (count.options > count.selects * 4) throw new Error(`the preview built ${count.options} options for ${count.selects} rows up front`);
+      if (!/^Income/.test(count.income)) throw new Error(`fixture: the income row's list starts "${count.income}"`);
+      if (!/^__transfer ↔ Transfer to .{60}/.test(count.transfer)) throw new Error(`fixture: the transfer row reads "${count.transfer}"`);
+      // Where the columns start, how tall the table is, and how wide each row's list is: filling in
+      // a list must not change them.
+      const size = () => page.evaluate(() => { const t = document.querySelector('#csv-body .csv-preview'); return `${[...t.querySelectorAll('th')].map((h) => h.offsetLeft).join(',')} / ${t.offsetWidth}x${t.offsetHeight}`; });
+      const widths = () => page.evaluate(() => [...new Set([...document.querySelectorAll('#csv-body select[data-csv-env]')].map((s) => s.offsetWidth))].join(','));
+      const firstSize = await size();
+      const firstWidths = await widths();
+      if (firstWidths.includes(',')) throw new Error(`the envelope lists are not all as wide: ${firstWidths} px`);
+      if (Number(firstWidths) > 220) throw new Error(`the envelope lists are ${firstWidths} px wide, as wide as the longest name in them`);
+      const envOptions = (sel) => page.$$eval(`${sel} option`, (os) => os.map((o) => o.value).filter((v) => v && !v.startsWith('__')));
+      // Keyboard: a row far down, focused.
+      const sel = '#csv-body select[data-csv-env="250"]';
+      await page.focus(sel);
+      const envs = await envOptions(sel);
+      if (envs.length < 5) throw new Error(`a focused row lists ${envs.length} envelopes`);
+      await page.selectOption(sel, envs[2]);
+      // Pointer: pressing another row's select fills it in before its list opens.
+      const other = '#csv-body select[data-csv-env="120"]';
+      await page.evaluate((s) => document.querySelector(s).dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })), other);
+      if ((await envOptions(other)).length !== envs.length) throw new Error('pressing a row\'s list did not fill it in');
+      const idle = await page.evaluate(() => {
+        let calls = 0;
+        while (window.__idleQueue.length && calls < 1000) { calls++; window.__idleQueue.shift()({ didTimeout: false, timeRemaining: () => 50 }); }
+        const sels = [...document.querySelectorAll('#csv-body select[data-csv-env]')];
+        return { calls, lazy: sels.filter((x) => x.dataset.lazy || x.options.length < 5).length, v250: document.querySelector('#csv-body select[data-csv-env="250"]').value };
+      });
+      if (idle.lazy) throw new Error(`while the page was idle ${idle.lazy} of ${N + 2} envelope lists were not filled in (${idle.calls} idle callbacks)`);
+      if (idle.calls < 2) throw new Error(`the idle filling did all the lists in ${idle.calls} callback(s), not a few at a time`);
+      if (idle.v250 !== envs[2]) throw new Error(`filling the lists while idle changed the pick on row 250 to ${idle.v250}`);
+      if (await widths() !== firstWidths) throw new Error(`filling in the lists changed their width: ${firstWidths} → ${await widths()} px`);
+      if (await size() !== firstSize) throw new Error(`filling in the lists moved the table: ${firstSize} → ${await size()}`);
+      // A phone: the table scrolls in its own box; the page and the dialog do not.
+      await page.setViewportSize({ width: 320, height: vp.height });
+      await page.waitForTimeout(150);
+      const narrow = await page.evaluate(() => {
+        const d = document.getElementById('csv-dialog');
+        const r = d.getBoundingClientRect();
+        const out = [];
+        if (document.documentElement.scrollWidth > innerWidth) out.push(`the page is ${document.documentElement.scrollWidth} px wide`);
+        if (r.left < 0 || r.right > innerWidth + 0.5) out.push(`the dialog spans ${Math.round(r.left)}..${Math.round(r.right)} px`);
+        if (d.scrollWidth > d.clientWidth + 1) out.push(`the dialog's content is ${d.scrollWidth} px in ${d.clientWidth} px`);
+        return out;
+      });
+      if (narrow.length) throw new Error(`at 320 px: ${narrow.join('; ')}`);
+      await page.setViewportSize(vp);
+      await page.waitForTimeout(150);
+      await page.click('#csv-go');
+      await page.waitForFunction(() => !document.querySelector('#csv-dialog[open]'), null, { timeout: 5000 });
+      let tx = null;
+      for (let i = 0; i < 40 && !tx; i++) {
+        await page.waitForTimeout(100);
+        const b = puts[puts.length - 1];
+        tx = b && b.transactions.find((t) => t.payee === 'Fictional Lazy Shop 250');
+      }
+      if (!tx) throw new Error('the row picked was not imported');
+      if (tx.envelopeId !== envs[2]) throw new Error(`the row picked was imported with envelope ${tx.envelopeId}, not ${envs[2]}`);
+    } finally {
+      await page.setViewportSize(vp);
+      await page.unroute('**/api/budget', inject);
     }
-    if (!tx) throw new Error('the row picked was not imported');
-    if (tx.envelopeId !== envs[2]) throw new Error(`the row picked was imported with envelope ${tx.envelopeId}, not ${envs[2]}`);
   });
 });
 

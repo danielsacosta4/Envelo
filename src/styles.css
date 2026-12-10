@@ -652,7 +652,8 @@ table.register td.neg { color: var(--bad); }
 .csv-steps span.on { border-color: var(--edge); background: var(--yellow); color: #161616; }
 .csv-map { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 14px; }
 .csv-preview td, .csv-preview th { font-size: 13px; padding: 7px 8px; border-bottom: var(--bw-thin) dashed var(--rule); white-space: nowrap; }
-.csv-preview select { padding: 4px 6px; border-width: var(--bw-thin); min-width: 150px; }
+/* One width whatever the list holds: filling a row's list in later never moves the column. */
+.csv-preview select { padding: 4px 6px; border-width: var(--bw-thin); min-width: 150px; width: 220px; }
 .csv-preview tr.dup td { opacity: .45; text-decoration: line-through; }
 .csv-preview td.num { font: 700 14px/1 var(--font-ui); }
 
