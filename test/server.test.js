@@ -2518,3 +2518,99 @@ test('a malformed request target answers 400, and the server keeps answering', a
     await s.close();
   }
 });
+
+// Statuses of requests sent all at once.
+const statusesOf = (requests) => Promise.all(requests.map((p) => p.then((r) => r.status)));
+const countOf = (list, status) => list.filter((x) => x === status).length;
+
+test('sign-ins sent at once are limited like ones sent one by one', async () => {
+  const s = await start({ trustProxy: ['127.0.0.1'] });
+  try {
+    await client(s.base)('POST', '/api/register', { email: 'burst@example.com', password: 'longenough1' });
+    const burst = (ip) => statusesOf(Array.from({ length: 20 }, (_, i) => loginFrom(s.base, ip, { email: 'burst@example.com', password: `guess-${ip}-${i}` })));
+    const first = await burst('203.0.113.20');
+    assert.equal(countOf(first, 401), 6, first.join(' '));
+    assert.equal(countOf(first, 429), 14, first.join(' '));
+    // Even the right password waits on that address.
+    assert.equal((await loginFrom(s.base, '203.0.113.20', { email: 'burst@example.com', password: 'longenough1' })).status, 429);
+    // As one by one: a second address gets 4 tries, which bring the account
+    // to 10 failures, and then waits; a third address gets 3 before its own
+    // wait starts.
+    const second = await burst('203.0.113.21');
+    assert.equal(countOf(second, 401), 4, second.join(' '));
+    assert.equal(countOf(second, 429), 16, second.join(' '));
+    const third = await burst('203.0.113.22');
+    assert.equal(countOf(third, 401), 3, third.join(' '));
+    assert.equal(countOf(third, 429), 17, third.join(' '));
+    // A clean address with the right password still gets in.
+    assert.equal((await loginFrom(s.base, '198.51.100.20', { email: 'burst@example.com', password: 'longenough1' })).status, 200);
+  } finally {
+    await s.close();
+  }
+});
+
+test('two-step codes sent at once are limited like ones sent one by one', async () => {
+  const s = await start({ trustProxy: ['127.0.0.1'] });
+  try {
+    const email = 'codes@example.com';
+    const a = client(s.base);
+    await a('POST', '/api/register', { email, password: 'longenough1' });
+    const { secret } = (await a('POST', '/api/2fa/setup', { password: 'longenough1' })).body;
+    const step = Math.floor(Date.now() / 30000);
+    assert.equal((await a('POST', '/api/2fa/enable', { code: totp.codeAt(secret, step) })).status, 200);
+    const valid = new Set([-1, 0, 1, 2, 3].map((d) => totp.codeAt(secret, step + d)));
+    const wrong = [];
+    for (let n = 1; wrong.length < 20; n++) {
+      const code = String((n * 7919) % 1000000).padStart(6, '0');
+      if (!valid.has(code)) wrong.push(code);
+    }
+    const got = await statusesOf(wrong.map((code) => loginFrom(s.base, '203.0.113.30', { email, password: 'longenough1', code })));
+    assert.equal(countOf(got, 401), 6, got.join(' '));
+    assert.equal(countOf(got, 429), 14, got.join(' '));
+    // The password without a code yet is no failure, and gives its place back.
+    for (let i = 0; i < 8; i++) {
+      const r = await loginFrom(s.base, '198.51.100.30', { email, password: 'longenough1' });
+      assert.equal(r.status, 401, `try ${i + 1}`);
+      assert.equal((await r.json()).needCode, true);
+    }
+    // The right code from a clean address gets in.
+    assert.equal((await loginFrom(s.base, '198.51.100.31', { email, password: 'longenough1', code: totp.codeAt(secret, step + 1) })).status, 200);
+  } finally {
+    await s.close();
+  }
+});
+
+test('password checks inside the app sent at once are limited like ones sent one by one', async () => {
+  const s = await start({ trustProxy: ['127.0.0.1'] });
+  try {
+    const email = 'pwcheck@example.com';
+    const a = client(s.base);
+    await a('POST', '/api/register', { email, password: 'longenough1' });
+    const got = await statusesOf(Array.from({ length: 20 }, (_, i) => a('POST', '/api/password', { current: `wrong-${i}`, next: 'anotherpassword1' })));
+    assert.equal(countOf(got, 403), 6, got.join(' '));
+    assert.equal(countOf(got, 429), 14, got.join(' '));
+    assert.equal((await a('POST', '/api/password', { current: 'longenough1', next: 'anotherpassword1' })).status, 429);
+    // The password is unchanged, and a clean address signs in with it.
+    assert.equal((await loginFrom(s.base, '198.51.100.40', { email, password: 'longenough1' })).status, 200);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a burst of sign-ins from many addresses does not hold up the app\'s own files', async () => {
+  const s = await start({ trustProxy: ['127.0.0.1'] });
+  try {
+    let answered = 0;
+    const burst = Array.from({ length: 40 }, (_, i) => loginFrom(s.base, `203.0.113.${100 + i}`, { email: `nobody${i}@example.com`, password: 'wrong-password' })
+      .then((r) => { answered += 1; return r.status; }));
+    await sleep(100);
+    const file = await fetch(`${s.base}/src/app.js`);
+    await file.arrayBuffer();
+    const answeredFirst = answered;
+    assert.deepEqual([...new Set(await Promise.all(burst))], [401]);
+    // The file did not wait for the password checks queued before it.
+    assert.ok(answeredFirst <= 10, `${answeredFirst} of 40 sign-ins were answered before the file`);
+  } finally {
+    await s.close();
+  }
+});

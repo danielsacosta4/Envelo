@@ -347,9 +347,35 @@ const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 // are checked with the old cost and upgraded at the next sign-in.
 const KDF = { N: 2 ** 16, r: 8, p: 1 };
 const LEGACY_KDF = { N: 2 ** 14, r: 8, p: 1 };
+// At most this many hashes run at once; the rest wait their turn. scrypt
+// runs on Node's small shared thread pool (4 threads), which also reads the
+// app's files: a burst of sign-ins must never take all of it, or every page
+// load waits behind them.
+const KDF_PARALLEL = 2;
+let kdfRunning = 0;
+const kdfWaiting = [];
 function scryptHex(password, salt, kdf) {
   return new Promise((resolve, reject) => {
-    crypto.scrypt(password, salt, 64, { ...kdf, maxmem: 256 * 1024 * 1024 }, (err, buf) => (err ? reject(err) : resolve(buf.toString('hex'))));
+    const next = () => {
+      kdfRunning -= 1;
+      const waiting = kdfWaiting.shift();
+      if (waiting) waiting();
+    };
+    const run = () => {
+      kdfRunning += 1;
+      try {
+        crypto.scrypt(password, salt, 64, { ...kdf, maxmem: 256 * 1024 * 1024 }, (err, buf) => {
+          next();
+          if (err) reject(err);
+          else resolve(buf.toString('hex'));
+        });
+      } catch (err) {
+        next();
+        reject(err);
+      }
+    };
+    if (kdfRunning < KDF_PARALLEL) run();
+    else kdfWaiting.push(run);
   });
 }
 function hashPassword(password, salt) {
@@ -633,7 +659,12 @@ function createApp({
   // An IPv6 client counts by its /64.
   // A success clears that account's counts only, so signing in to an account
   // of your own never resets the count for guesses at someone else's.
+  // An attempt counts from the moment it starts (beginAttempt), not only once
+  // it has failed: checking a password takes a while, and requests sent all
+  // at once must not all pass before the first failure is counted. Attempts
+  // still being checked are held in `pending` and count against every limit.
   const attempts = new Map(); // key -> { count, since, last }
+  const pending = new Map(); // key -> attempts being checked right now
   const LIMIT = { ip: 30, acctip: 6 };
   const MAX_TRACKED = maxTracked; // how many counts are kept (tests use a small number)
   // trustProxy: true (any socket) or a list of proxy addresses (trustedProxies).
@@ -670,26 +701,58 @@ function createApp({
     if (!e || e.count < ACCT_BACKOFF_AFTER) return 0;
     return Math.min(1000 * 2 ** (e.count - ACCT_BACKOFF_AFTER), LOGIN_WINDOW_MS);
   }
+  // Failures so far plus attempts still being checked.
+  const countOf = (k, now) => {
+    const e = liveEntry(k, now);
+    return (e ? e.count : 0) + (pending.get(k) || 0);
+  };
   function checkLimit(keys) {
     const now = Date.now();
     const acctipKey = keys.find((k) => k.startsWith('acctip:'));
     for (const k of keys) {
-      const e = liveEntry(k, now);
-      if (!e) continue;
       const kind = k.slice(0, k.indexOf(':'));
       if (kind === 'acct') {
-        // Only an address that has itself failed at this account a few
-        // times waits, counted from its own last failure.
-        const own = acctipKey && liveEntry(acctipKey, now);
-        if (!own || own.count < ACCT_BACKOFF_OWN_MIN) continue;
-        const wait = own.last + acctDelay(e) - now;
+        // Only an address that has itself failed (or is trying) at this
+        // account a few times waits, counted from its own last failure.
+        if (!acctipKey || countOf(acctipKey, now) < ACCT_BACKOFF_OWN_MIN) continue;
+        const delay = acctDelay({ count: countOf(k, now) });
+        if (!delay) continue;
+        const own = liveEntry(acctipKey, now);
+        // While it has to wait, an address gets one try at a time.
+        const wait = pending.get(acctipKey) ? delay : (own ? own.last : now) + delay - now;
         if (wait > 0) {
           throw new HttpError(429, `Too many wrong attempts for this account. Wait ${wait < 60000 ? `${Math.ceil(wait / 1000)} seconds` : `${Math.ceil(wait / 60000)} minutes`} and try again.`);
         }
-      } else if (e.count >= LIMIT[kind]) {
+      } else if (countOf(k, now) >= LIMIT[kind]) {
         throw new HttpError(429, 'Too many attempts. Wait 15 minutes and try again.');
       }
     }
+  }
+  // A sign-in or password check starts: refused (429) if over a limit, else
+  // counted as pending until it ends. The caller must end it on every path:
+  // fail() records a failure, release() just gives the place back (success,
+  // or any other answer); a second call does nothing.
+  function beginAttempt(keys) {
+    checkLimit(keys);
+    for (const k of keys) pending.set(k, (pending.get(k) || 0) + 1);
+    let open = true;
+    const release = () => {
+      if (!open) return;
+      open = false;
+      for (const k of keys) {
+        const n = (pending.get(k) || 0) - 1;
+        if (n > 0) pending.set(k, n);
+        else pending.delete(k);
+      }
+    };
+    return {
+      fail() {
+        if (!open) return;
+        recordFailure(keys);
+        release();
+      },
+      release,
+    };
   }
   function recordFailure(keys) {
     const now = Date.now();
@@ -726,11 +789,14 @@ function createApp({
   // A password check on a signed-in request (change password, delete
   // account, two-step changes): limited like sign-in.
   async function confirmPassword(req, user, password, message = 'Your password is not right.') {
-    const keys = limitKeys(req, user.email);
-    checkLimit(keys);
-    if (!(await checkPassword(String(password || ''), user))) {
-      recordFailure(keys);
-      throw new HttpError(403, message);
+    const attempt = beginAttempt(limitKeys(req, user.email));
+    try {
+      if (!(await checkPassword(String(password || ''), user))) {
+        attempt.fail();
+        throw new HttpError(403, message);
+      }
+    } finally {
+      attempt.release();
     }
   }
 
@@ -1505,45 +1571,50 @@ function createApp({
     }
 
     if (req.method === 'POST' && pathname === '/api/login') {
+      // An address over its limit is refused before its body is read.
+      checkLimit(limitKeys(req));
       const body = await readJson(req);
       const { email, password } = credentials(body);
-      const keys = limitKeys(req, email);
-      checkLimit(keys);
-      const user = db.users[email];
-      // Always hash, so unknown emails take as long as wrong passwords.
-      if (!(await checkPassword(password, user))) {
-        recordFailure(keys);
-        throw new HttpError(401, 'Email or password is wrong.');
-      }
-      // After an admin reset, a new password must be chosen before going on.
-      // Asked before the code, so the code is not used up by this round trip.
-      if (user.mustChangePassword && !body.newPassword) {
-        return sendJson(res, 403, { error: 'Choose a new password.', needNewPassword: true, needCode: !!user.totp && !body.code });
-      }
-      // Two-step sign-in: the password was right, now the code is needed.
-      if (user.totp) {
-        if (!body.code) return sendJson(res, 401, { error: 'Enter the code from your authenticator app.', needCode: true });
-        if (!checkSecondFactor(user, body.code)) {
-          recordFailure(keys);
-          persist();
-          return sendJson(res, 401, { error: 'That code is not right. Try the newest one.', needCode: true });
+      const attempt = beginAttempt(limitKeys(req, email));
+      try {
+        const user = db.users[email];
+        // Always hash, so unknown emails take as long as wrong passwords.
+        if (!(await checkPassword(password, user))) {
+          attempt.fail();
+          throw new HttpError(401, 'Email or password is wrong.');
         }
-      }
-      if (user.mustChangePassword) await setPassword(user, body.newPassword);
-      else if (!user.kdf) {
-        // Upgrade an older, cheaper hash now that the password is known,
-        // unless the password changed meanwhile (the salt says so).
-        const salt = user.salt;
-        const hash = await hashPassword(password, salt);
-        if (user.salt === salt && !user.kdf) {
-          user.hash = hash;
-          user.kdf = { ...KDF };
+        // After an admin reset, a new password must be chosen before going on.
+        // Asked before the code, so the code is not used up by this round trip.
+        if (user.mustChangePassword && !body.newPassword) {
+          return sendJson(res, 403, { error: 'Choose a new password.', needNewPassword: true, needCode: !!user.totp && !body.code });
         }
+        // Two-step sign-in: the password was right, now the code is needed.
+        if (user.totp) {
+          if (!body.code) return sendJson(res, 401, { error: 'Enter the code from your authenticator app.', needCode: true });
+          if (!checkSecondFactor(user, body.code)) {
+            attempt.fail();
+            persist();
+            return sendJson(res, 401, { error: 'That code is not right. Try the newest one.', needCode: true });
+          }
+        }
+        if (user.mustChangePassword) await setPassword(user, body.newPassword);
+        else if (!user.kdf) {
+          // Upgrade an older, cheaper hash now that the password is known,
+          // unless the password changed meanwhile (the salt says so).
+          const salt = user.salt;
+          const hash = await hashPassword(password, salt);
+          if (user.salt === salt && !user.kdf) {
+            user.hash = hash;
+            user.kdf = { ...KDF };
+          }
+        }
+        clearFailures(req, email);
+        const cookie = startSession(req, email);
+        persist();
+        return sendJson(res, 200, { user: userOut(user) }, { 'Set-Cookie': cookie });
+      } finally {
+        attempt.release();
       }
-      clearFailures(req, email);
-      const cookie = startSession(req, email);
-      persist();
-      return sendJson(res, 200, { user: userOut(user) }, { 'Set-Cookie': cookie });
     }
 
     if (req.method === 'POST' && pathname === '/api/logout') {
