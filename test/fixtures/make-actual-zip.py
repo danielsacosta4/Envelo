@@ -1,5 +1,5 @@
 # Builds a small Actual Budget export (zip with db.sqlite + metadata.json) for tests.
-import json, sqlite3, sys, os, tempfile, zipfile
+import json, shutil, sqlite3, sys, os, tempfile, zipfile
 
 out = sys.argv[1]
 tmp = tempfile.mkdtemp()
@@ -53,3 +53,4 @@ db.commit(); db.close()
 with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
     z.write(db_path, 'db.sqlite')
     z.writestr('metadata.json', json.dumps({'budgetName': 'Home budget'}))
+shutil.rmtree(tmp, ignore_errors=True)
