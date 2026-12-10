@@ -3646,3 +3646,29 @@ test('TRUST_PROXY=1 while listening on every address: a warning at startup and i
     console.warn = realWarn;
   }
 });
+
+test('after a restore set the old backups aside, starting up takes today\'s copy, so health shows a backup', async () => {
+  const s = await start();
+  await client(s.base)('POST', '/api/register', { email: 'restored@example.com', password: 'longenough1' });
+  await s.close();
+  // What `envelo restore` leaves: the data, but none of the old daily copies.
+  fs.rmSync(path.join(s.dataDir, 'backups'), { recursive: true });
+  const data = fs.readFileSync(path.join(s.dataDir, 'db.json'));
+  const s2 = await startOn(s.dataDir);
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    assert.ok(fs.readFileSync(path.join(s.dataDir, 'backups', `db-${today}.json`)).equals(data));
+    const h = await (await fetch(`${s2.base}/api/health`)).json();
+    assert.ok(h.lastBackupAt, JSON.stringify(h));
+    assert.ok(h.backupAgeHours < 1);
+  } finally {
+    await s2.close();
+  }
+  // A new install has nothing to copy yet.
+  const fresh = await start();
+  try {
+    assert.equal(fs.existsSync(path.join(fresh.dataDir, 'backups')), false);
+  } finally {
+    await fresh.close();
+  }
+});

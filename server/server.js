@@ -1091,6 +1091,11 @@ function createApp({
       console.error('Backup failed:', err.message);
     }
   }
+  // Data without today's copy gets it at startup: nothing has changed yet,
+  // so it is the copy the day's first write would take. After `envelo
+  // restore`, which sets the old copies aside, `envelo health` then shows a
+  // backup instead of warning about data with none.
+  if (fs.existsSync(dbFile)) backupDaily();
 
   function sendJson(res, status, body, extraHeaders = {}) {
     const data = JSON.stringify(body);
