@@ -109,6 +109,8 @@
   function metal(a, out, t, freq, { gain = 0.2, decay = 0.35, ratios = [1, 2.76, 5.4, 8.93] } = {}) {
     const t0 = a.currentTime + t;
     ratios.forEach((r, k) => {
+      // A partial at or above half the sample rate cannot be played (the browser warns): leave it out.
+      if (freq * r >= a.sampleRate / 2) return;
       const o = a.createOscillator();
       o.type = 'sine';
       o.frequency.value = freq * r;

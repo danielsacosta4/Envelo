@@ -7563,6 +7563,27 @@ check('slash-starts-new-search', async (page, ctx) => {
   if (r.acct !== '') throw new Error('after "/" the account filter from the last search is still set');
 });
 
+// FLOW-15: no sound sends the browser a frequency above what it can play (a console warning on
+// every coin sound). The random pitch is held at its highest for the check.
+check('sounds-no-range-warnings', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const warnings = [];
+  const onConsole = (m) => { if (m.type() === 'warning' || m.type() === 'error') warnings.push(m.text()); };
+  page.on('console', onConsole);
+  try {
+    await page.evaluate(async () => {
+      const random = Math.random;
+      Math.random = () => 0.999;
+      try { for (const n of Sounds.names) await Sounds.render(n, 44100); } finally { Math.random = random; }
+    });
+    await page.waitForTimeout(200);
+  } finally {
+    page.off('console', onConsole);
+  }
+  const bad = warnings.filter((w) => /nominal range|clamped/i.test(w));
+  if (bad.length) throw new Error(`console: ${bad[0]}${bad.length > 1 ? ` (and ${bad.length - 1} more)` : ''}`);
+});
+
 // APP-LEDGER minor: Undo of a row deleted from the keyboard (Ctrl+Z, or Enter on the toast's Undo)
 // puts focus on the row it brings back, not on <body> or the next row.
 check('undo-delete-focus-on-row', async (page, ctx) => {
