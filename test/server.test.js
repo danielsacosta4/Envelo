@@ -427,25 +427,66 @@ test('a member cannot add money or spending with a mistyped year like 0226', asy
 
 test('open tabs get live events when the budget changes', async () => {
   const s = await start();
+  const ctrl = new AbortController();
   try {
     const call = client(s.base);
     await call('POST', '/api/register', { email: 'live@example.com', password: 'longenough1' });
     assert.equal((await fetch(`${s.base}/api/events`)).status, 401);
-    const ctrl = new AbortController();
     const res = await fetch(`${s.base}/api/events`, { headers: { Cookie: call.cookie() }, signal: ctrl.signal });
     assert.equal(res.status, 200);
     assert.match(res.headers.get('content-type'), /text\/event-stream/);
     const reader = res.body.getReader();
-    const got = (async () => {
-      let text = '';
-      while (!text.includes('event: budget')) text += new TextDecoder().decode((await reader.read()).value);
-      return text;
-    })();
+    const got = readStream(reader, 'event: budget');
     await call('PUT', '/api/budget', sampleBudget());
     const text = await got;
     assert.match(text, /"revision":1/);
-    ctrl.abort();
   } finally {
+    ctrl.abort();
+    await s.close();
+  }
+});
+
+// Reads a live-update stream until `needle` arrives. It fails, instead of hanging `npm test`, when
+// the stream ends first or nothing comes within `ms`.
+async function readStream(reader, needle, ms = 5000) {
+  let text = '';
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no "${needle}" within ${ms} ms; read ${JSON.stringify(text)}`)), ms);
+  });
+  const read = (async () => {
+    const decoder = new TextDecoder();
+    while (!text.includes(needle)) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error(`the stream ended before "${needle}"; read ${JSON.stringify(text)}`);
+      text += decoder.decode(value, { stream: true });
+    }
+    return text;
+  })();
+  try {
+    return await Promise.race([read, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+test('open tabs get live events when the budget changes', async () => {
+  const s = await start();
+  const ctrl = new AbortController();
+  try {
+    const call = client(s.base);
+    await call('POST', '/api/register', { email: 'live@example.com', password: 'longenough1' });
+    assert.equal((await fetch(`${s.base}/api/events`)).status, 401);
+    const res = await fetch(`${s.base}/api/events`, { headers: { Cookie: call.cookie() }, signal: ctrl.signal });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type'), /text\/event-stream/);
+    const reader = res.body.getReader();
+    const got = readStream(reader, 'event: budget');
+    await call('PUT', '/api/budget', sampleBudget());
+    const text = await got;
+    assert.match(text, /"revision":1/);
+  } finally {
+    ctrl.abort();
     await s.close();
   }
 });
@@ -2628,23 +2669,19 @@ test('envelo invite: the admin gets a link, with PUBLIC_ORIGIN in front when it 
 
 test("using an invite link tells the owner's open tabs, so the share stops showing as waiting", async () => {
   const s = await start();
+  const ctrl = new AbortController();
   try {
     const owner = client(s.base);
     await owner('POST', '/api/register', { email: 'owner@example.com', password: 'longenough1' });
     await owner('PUT', '/api/budget', sampleBudget());
     const made = await owner('POST', '/api/shares', { member: 'tab@example.com', envelopeIds: ['e1'] });
-    const ctrl = new AbortController();
     const res = await fetch(`${s.base}/api/events`, { headers: { Cookie: owner.cookie() }, signal: ctrl.signal });
     const reader = res.body.getReader();
-    let text = '';
-    const got = (async () => {
-      while (!text.includes('event: shared')) text += new TextDecoder().decode((await reader.read()).value);
-    })();
+    const got = readStream(reader, 'event: shared');
     await client(s.base)('POST', '/api/register', { email: 'tab@example.com', password: 'longenough1', invite: inviteToken(made.body.invite) });
-    await Promise.race([got, new Promise((r) => setTimeout(r, 2000))]);
-    ctrl.abort();
-    assert.match(text, new RegExp(`event: shared\\ndata: \\{"shareId":"${made.body.share.id}"`));
+    assert.match(await got, new RegExp(`event: shared\\ndata: \\{"shareId":"${made.body.share.id}"`));
   } finally {
+    ctrl.abort();
     await s.close();
   }
 });
@@ -3050,11 +3087,7 @@ test('a connection that sends nothing is closed; a live-update stream stays open
     await sleep(1000);
     assert.equal(idle.gone, true);
     // The stream, quiet for longer than that, still gets the next change.
-    const got = (async () => {
-      let text = '';
-      while (!text.includes('event: budget')) text += new TextDecoder().decode((await reader.read()).value);
-      return text;
-    })();
+    const got = readStream(reader, 'event: budget');
     assert.equal((await call('PUT', '/api/budget', sampleBudget())).status, 200);
     assert.match(await got, /"revision":1/);
   } finally {
