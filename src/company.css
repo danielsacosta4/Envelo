@@ -39,15 +39,17 @@
 /* ---- KPI tiles ---- */
 #view-company .co-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; min-width: 0; }
 #view-company .co-kpi {
-  min-width: 0; padding: 14px 16px; background: var(--card); color: var(--ink);
+  min-width: 0; container-type: inline-size; padding: 14px 16px; background: var(--card); color: var(--ink);
   border: var(--bw-thin) solid var(--edge); border-radius: var(--radius-lg);
   box-shadow: calc(var(--shadow-x) * .75) calc(var(--shadow-y) * .75) 0 var(--shadow);
 }
 #view-company .co-kpi-label { font: 700 11px/1.2 var(--font-ui); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 #view-company .co-kpi-value {
   margin: 6px 0 4px; font: var(--display-style) var(--display-weight) 26px/1.1 var(--font-num); letter-spacing: var(--display-track);
-  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
+/* The amount never breaks mid-number: one line, sized by its length (--len, set in app.js) to fit its tile. */
+#view-company .co-kpi-value { white-space: nowrap; font-size: clamp(12px, calc(165cqi / var(--len, 9)), 26px); }
 #view-company .co-kpi-value small, #view-company .co-big small { font: 500 14px/1 var(--font-ui); font-style: normal; color: var(--muted); letter-spacing: 0; }
 #view-company .co-kpi-sub { font: 500 12.5px/1.35 var(--font-ui); color: var(--muted); overflow-wrap: anywhere; }
 #view-company .co-kpi-sub .co-bad { font-weight: 600; }
@@ -155,7 +157,7 @@
 /* ---- Phones: the document tables become two-line rows ---- */
 @media (max-width: 699px) {
   #view-company .co-kpi { padding: 12px 14px; }
-  #view-company .co-kpi-value { font-size: 21px; }
+  #view-company .co-kpi-value { font-size: clamp(12px, calc(165cqi / var(--len, 9)), 21px); }
   #view-company .co-docs, #view-company .co-docs tbody, #view-company .co-docs tfoot { display: block; }
   #view-company .co-docs colgroup, #view-company .co-docs thead { display: none; }
   #view-company .co-docs tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 0 10px 12px; border-bottom: var(--bw-thin) solid var(--rule); }

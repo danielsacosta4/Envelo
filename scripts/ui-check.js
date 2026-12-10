@@ -2514,7 +2514,7 @@ check('company-iva-earlier-period', async (page, ctx) => {
             sub: dates.length <= 1 ? ((dates[0] || iva.paymentDeadline) < today ? `was due ${fmtDate(dates[0])}` : `pay by ${fmtDate(dates[0] || iva.paymentDeadline)}`)
               : dates.map((d) => `${eur(byDate.get(d))} ${d < today ? 'was due' : 'by'} ${fmtDate(d)}`).join(' '),
             lines: [
-              ...due.map((p) => (p.overdue ? `Overdue: ${eur(p.payment)} for ${name(p.start)} was due ${fmtDate(p.paymentDeadline)}. No payment of exactly ${eur(p.payment)} from ${envName} seen yet.`
+              ...due.map((p) => (p.overdue ? `Overdue: ${eur(p.payment)} for ${name(p.start)} was due ${fmtDate(p.paymentDeadline)}, if not paid yet. Envelo looks for one payment of exactly ${eur(p.payment)} from ${envName} by ${fmtDate(p.countsUntil)}.`
                 : `plus ${eur(p.payment)} still due for ${name(p.start)} (${net(p) ? `${net(p)}; ` : ''}pay by ${fmtDate(p.paymentDeadline)}), if not paid yet`)),
               ...shown.filter((p) => !p.payment).map((p) => `${name(p.start)}: nothing to pay${net(p) ? ` (${net(p)})` : ''}${p.carryOut ? `, ${eur(-p.carryOut)} credit carried into the next return` : ''}`),
               `${eur(iva.totalDue)} to pay in all`,
@@ -4447,7 +4447,7 @@ check('company-iva-paid-period', async (page, ctx) => {
         more: t(document.getElementById('co-iva-more')), aside: t(document.getElementById('co-iva-aside')),
         inIva: !!iva.querySelector('.co-prev-late'),
         want: {
-          line: `Overdue: ${eur(late.payment)} for ${name(late.start)} was due ${fmtDate(late.paymentDeadline)}. No payment of exactly ${eur(late.payment)} from 🧾 IVA a entregar seen yet.`,
+          line: `Overdue: ${eur(late.payment)} for ${name(late.start)} was due ${fmtDate(late.paymentDeadline)}, if not paid yet. Envelo looks for one payment of exactly ${eur(late.payment)} from 🧾 IVA a entregar by ${fmtDate(late.countsUntil)}.`,
           sub: `${eur(late.payment)} was due ${fmtDate(late.paymentDeadline)}`, value: eur(total),
         },
       };
@@ -4468,6 +4468,7 @@ check('company-iva-paid-period', async (page, ctx) => {
 // Review round 2: the IVA tile's lines stay inside the tile, one item per line. On 20 January (so an
 // overdue date carries its year) with big amounts, by month and by quarter, at every width down to
 // 320 px, in both styles and themes. A page of its own, with the clock fixed on that day.
+// Round 3: also in en-GB and pt-PT, and every tile's amount stays on one line (never "€17,851.8 / 2").
 check('company-iva-tile-fits', async (page, ctx) => {
   if (ctx.view !== 'settings') return;
   const doc = (n, date, vat) => {
@@ -4481,6 +4482,113 @@ check('company-iva-tile-fits', async (page, ctx) => {
   const today = '2027-01-20';
   const docs = [doc('26/901', '2026-09-15', 1234567), doc('26/902', '2026-10-15', 283950), doc('26/903', '2026-11-15', 154321),
     doc('26/904', '2026-12-15', 99999), doc('27/1', '2027-01-10', 12345)];
+  for (const locale of [null, 'en-GB', 'pt-PT']) {
+    // The page's own context (en-US), else one in that locale with the same sign-in, style and theme.
+    let other = null;
+    if (locale) {
+      other = await page.context().browser().newContext({ viewport: { width: ctx.width, height: 900 }, deviceScaleFactor: DSF, locale });
+      await other.addCookies(await page.context().cookies());
+      await other.addInitScript(([st, th]) => { try { localStorage.setItem('envelo.style', st); localStorage.setItem('envelo.theme', th); } catch { /* ignore */ } }, [ctx.style, ctx.theme]);
+    }
+    const p2 = await (other || page.context()).newPage();
+    const errors = [];
+    p2.on('pageerror', (e) => errors.push(e.message));
+    try {
+      await p2.clock.setFixedTime(new Date(`${today}T12:00:00`));
+      await p2.goto(page.url());
+      await p2.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+      await withCompany(p2, ctx, { docs }, async () => {
+        await coOpen(p2, 'company');
+        await coState(p2, 'ready');
+        for (const [period, late] of [['month', 2], ['quarter', 1]]) {
+          await p2.click(`#co-iva [data-action="co-iva-period"][data-period="${period}"]`);
+          await p2.waitForFunction((p) => new RegExp(`this ${p}`).test(document.getElementById('co-iva-h').textContent), period, { timeout: 3000 });
+          for (const w of ctx.width === 390 ? [390, 360, 320] : [ctx.width]) {
+            await p2.setViewportSize({ width: w, height: 900 });
+            await p2.evaluate(() => document.fonts.ready);
+            await p2.waitForTimeout(80);
+            const r = await p2.evaluate(([list, day, per]) => {
+              const out = [];
+              // Every piece of text inside the box's content area (1 px of rounding), and nothing to scroll.
+              const inside = (box, what) => {
+                const b = box.getBoundingClientRect();
+                const cs = getComputedStyle(box);
+                const left = b.left + parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft) - 1;
+                const right = b.right - parseFloat(cs.borderRightWidth) - parseFloat(cs.paddingRight) + 1;
+                const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+                for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+                  if (!n.textContent.trim() || n.parentElement.closest('select')) continue;
+                  const range = document.createRange();
+                  range.selectNodeContents(n);
+                  for (const q of range.getClientRects()) {
+                    if (q.width > 0 && (q.left < left || q.right > right)) out.push(`${what}: "${n.textContent.trim()}" at ${Math.round(q.left)}-${Math.round(q.right)}, box ${Math.round(left)}-${Math.round(right)}`);
+                  }
+                }
+                if (box.scrollWidth > box.clientWidth + 1) out.push(`${what} scrolls: ${box.scrollWidth} > ${box.clientWidth}`);
+              };
+              const tiles = [...document.querySelectorAll('#co-kpis .co-kpi')];
+              for (const k of tiles) inside(k, `tile "${k.querySelector('.co-kpi-label').textContent}"`);
+              for (const el of document.querySelectorAll('#co-iva .co-prev, #co-iva-aside')) inside(el, `IVA "${el.textContent.trim().slice(0, 30)}"`);
+              // Each tile's amount on one line: no taller than one line box.
+              const split = tiles.map((k) => k.querySelector('.co-kpi-value'))
+                .filter((v) => v.getBoundingClientRect().height > 1.5 * parseFloat(getComputedStyle(v).lineHeight))
+                .map((v) => `"${v.textContent.trim()}" is ${Math.round(v.getBoundingClientRect().height)}px tall at ${getComputedStyle(v).fontSize}`);
+              // What the tile should say: each return's amount and date on a line of its own.
+              const iva = Finance.ivaPeriod(list, { period: per, today: day, payments: [] });
+              const eur = (c) => Budget.formatMoney(c, 'EUR');
+              const fmtDate = (d) => { const [y, mo, dd] = d.split('-').map(Number); const o = { day: 'numeric', month: 'short' }; if (y !== new Date().getFullYear()) o.year = 'numeric'; return new Date(y, mo - 1, dd).toLocaleDateString(undefined, o); };
+              const byDate = new Map();
+              for (const p of iva.toPay) byDate.set(p.paymentDeadline, (byDate.get(p.paymentDeadline) || 0) + p.amount);
+              const dates = [...byDate.keys()].sort();
+              const tile = tiles.find((k) => /IVA/.test(k.querySelector('.co-kpi-label').textContent));
+              const sub = tile.querySelector('.co-kpi-sub');
+              return {
+                out, split, html: sub.innerHTML, text: sub.textContent.replace(/\s+/g, ' ').trim(), dates: dates.length,
+                want: dates.map((d) => `${eur(byDate.get(d))} ${d < day ? 'was due' : 'by'} ${fmtDate(d)}`).join(' ').replace(/\s+/g, ' '),
+                value: tile.querySelector('.co-kpi-value').textContent.replace(/\s+/g, ' ').trim(), wantValue: eur(iva.totalDue).replace(/\s+/g, ' '),
+                year: dates.filter((d) => d < day).every((d) => fmtDate(d).includes(d.slice(0, 4))),
+                late: document.querySelectorAll('#co-iva .co-prev-late').length,
+                pageScroll: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+              };
+            }, [docs, today, period]);
+            const tag = `${locale || 'en-US'}, ${period} at ${w}px`;
+            if (r.late !== late || !r.year) throw new Error(`fixture (${tag}): ${r.late} overdue lines, dates with their year: ${r.year}`);
+            if (r.out.length) throw new Error(`${tag}: ${r.out.slice(0, 4).join(' | ')}`);
+            if (r.pageScroll > 0) throw new Error(`${tag}: the page scrolls sideways by ${r.pageScroll}px`);
+            if (r.split.length) throw new Error(`${tag}: an amount breaks across lines: ${r.split.join(' | ')}`);
+            if (r.value !== r.wantValue) throw new Error(`${tag}: tile shows ${r.value}, expected ${r.wantValue}`);
+            if (r.text !== r.want) throw new Error(`${tag}: tile says "${r.text}", expected "${r.want}"`);
+            if (/·/.test(r.html) || (r.html.match(/class="co-kpi-line"/g) || []).length !== r.dates) throw new Error(`${tag}: not one item per line: "${r.html}"`);
+            if (period === 'month' && w <= 390) await p2.locator('#co-kpis').screenshot({ path: path.join(SHOTS, `company-iva-tile-${ctx.style}-${ctx.theme}-${w}${locale ? `-${locale}` : ''}.png`) });
+          }
+        }
+      });
+      if (errors.length) throw new Error(`page errors: ${errors.join(' | ')}`);
+    } finally {
+      await p2.close();
+      if (other) await other.close();
+    }
+  }
+});
+
+// Review round 3: the overdue line is hedged and says what clears it: the payment Envelo looks for,
+// or a payment of exactly its amount that may be it but did not count. On 10 Jan 2027 (fixed clock):
+// Q3 2026's 1,000.00 was paid on 5 Jan, after its 25 Dec cut-off; and by month, October's 100.00
+// payment on 20 Dec went to September, the oldest return it fits.
+check('company-iva-overdue-says-why', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.theme !== 'light' || ctx.width === 1000) return;
+  const B = require('../src/budget.js');
+  const doc = (n, date, vat) => {
+    const net = Math.round(vat / 0.23);
+    return { id: `moloni:FT ${n}`, source: 'moloni', kind: 'sale_invoice', number: `FT ${n}`, date, due_date: date,
+      party: { name: 'Cliente Exemplo Lda', nif: '500000009', country: 'PT' }, currency: 'EUR', net, vat: [{ rate: 23, base: net, amount: vat }],
+      total: net + vat, status: 'paid', paid_amount: net + vat, paid_at: date, updated_at: `${date}T09:00:00Z`, url: null };
+  };
+  const today = '2027-01-10';
+  const cases = [
+    { period: 'quarter', docs: [doc('26/950', '2026-08-10', 100000)], paid: [['2027-01-05', 100000]], start: '2026-07-01' },
+    { period: 'month', docs: [doc('26/951', '2026-09-05', 10000), doc('26/952', '2026-10-05', 10000)], paid: [['2026-12-20', 10000]], start: '2026-10-01' },
+  ];
   const p2 = await page.context().newPage();
   const errors = [];
   p2.on('pageerror', (e) => errors.push(e.message));
@@ -4488,64 +4596,37 @@ check('company-iva-tile-fits', async (page, ctx) => {
     await p2.clock.setFixedTime(new Date(`${today}T12:00:00`));
     await p2.goto(page.url());
     await p2.waitForSelector('#app:not([hidden])', { timeout: 5000 });
-    await withCompany(p2, ctx, { docs }, async () => {
-      await coOpen(p2, 'company');
-      await coState(p2, 'ready');
-      for (const [period, late] of [['month', 2], ['quarter', 1]]) {
-        await p2.click(`#co-iva [data-action="co-iva-period"][data-period="${period}"]`);
-        await p2.waitForFunction((p) => new RegExp(`this ${p}`).test(document.getElementById('co-iva-h').textContent), period, { timeout: 3000 });
-        for (const w of ctx.width === 390 ? [390, 360, 320] : [ctx.width]) {
-          await p2.setViewportSize({ width: w, height: 900 });
-          await p2.evaluate(() => document.fonts.ready);
-          await p2.waitForTimeout(80);
-          const r = await p2.evaluate(([list, day, per]) => {
-            const out = [];
-            // Every piece of text inside the box's content area (1 px of rounding), and nothing to scroll.
-            const inside = (box, what) => {
-              const b = box.getBoundingClientRect();
-              const cs = getComputedStyle(box);
-              const left = b.left + parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft) - 1;
-              const right = b.right - parseFloat(cs.borderRightWidth) - parseFloat(cs.paddingRight) + 1;
-              const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
-              for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-                if (!n.textContent.trim() || n.parentElement.closest('select')) continue;
-                const range = document.createRange();
-                range.selectNodeContents(n);
-                for (const q of range.getClientRects()) {
-                  if (q.width > 0 && (q.left < left || q.right > right)) out.push(`${what}: "${n.textContent.trim()}" at ${Math.round(q.left)}-${Math.round(q.right)}, box ${Math.round(left)}-${Math.round(right)}`);
-                }
-              }
-              if (box.scrollWidth > box.clientWidth + 1) out.push(`${what} scrolls: ${box.scrollWidth} > ${box.clientWidth}`);
-            };
-            const tiles = [...document.querySelectorAll('#co-kpis .co-kpi')];
-            for (const k of tiles) inside(k, `tile "${k.querySelector('.co-kpi-label').textContent}"`);
-            for (const el of document.querySelectorAll('#co-iva .co-prev, #co-iva-aside')) inside(el, `IVA "${el.textContent.trim().slice(0, 30)}"`);
-            // What the tile should say: each return's amount and date on a line of its own.
-            const iva = Finance.ivaPeriod(list, { period: per, today: day, payments: [] });
-            const eur = (c) => Budget.formatMoney(c, 'EUR');
-            const fmtDate = (d) => { const [y, mo, dd] = d.split('-').map(Number); const o = { day: 'numeric', month: 'short' }; if (y !== new Date().getFullYear()) o.year = 'numeric'; return new Date(y, mo - 1, dd).toLocaleDateString(undefined, o); };
-            const byDate = new Map();
-            for (const p of iva.toPay) byDate.set(p.paymentDeadline, (byDate.get(p.paymentDeadline) || 0) + p.amount);
-            const dates = [...byDate.keys()].sort();
-            const sub = tiles.find((k) => /IVA/.test(k.querySelector('.co-kpi-label').textContent)).querySelector('.co-kpi-sub');
-            return {
-              out, html: sub.innerHTML, text: sub.textContent.replace(/\s+/g, ' ').trim(), dates: dates.length,
-              want: dates.map((d) => `${eur(byDate.get(d))} ${d < day ? 'was due' : 'by'} ${fmtDate(d)}`).join(' '),
-              year: dates.filter((d) => d < day).every((d) => fmtDate(d).includes(d.slice(0, 4))),
-              late: document.querySelectorAll('#co-iva .co-prev-late').length,
-              pageScroll: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-            };
-          }, [docs, today, period]);
-          const tag = `${period} at ${w}px`;
-          if (r.late !== late || !r.year) throw new Error(`fixture (${tag}): ${r.late} overdue lines, dates with their year: ${r.year}`);
-          if (r.out.length) throw new Error(`${tag}: ${r.out.slice(0, 4).join(' | ')}`);
-          if (r.pageScroll > 0) throw new Error(`${tag}: the page scrolls sideways by ${r.pageScroll}px`);
-          if (r.text !== r.want) throw new Error(`${tag}: tile says "${r.text}", expected "${r.want}"`);
-          if (/·/.test(r.html) || (r.html.match(/class="co-kpi-line"/g) || []).length !== r.dates) throw new Error(`${tag}: not one item per line: "${r.html}"`);
-          if (period === 'month' && w <= 390) await p2.locator('#co-kpis').screenshot({ path: path.join(SHOTS, `company-iva-tile-${ctx.style}-${ctx.theme}-${w}.png`) });
-        }
-      }
-    });
+    for (const c of cases) {
+      const budget = coBudget();
+      const env = budget.envelopes.find((e) => /IVA a entregar/.test(e.name));
+      for (const [date, amount] of c.paid) B.addTransaction(budget, { kind: 'spend', date, payee: 'Autoridade Tributária', amount, envelopeId: env.id, accountId: budget.accounts[0].id });
+      await withCompany(p2, ctx, { docs: c.docs, budget: JSON.parse(JSON.stringify(budget)) }, async () => {
+        await coOpen(p2, 'company');
+        await coState(p2, 'ready');
+        await p2.click(`#co-iva [data-action="co-iva-period"][data-period="${c.period}"]`);
+        await p2.waitForFunction((p) => new RegExp(`this ${p}`).test(document.getElementById('co-iva-h').textContent), c.period, { timeout: 3000 });
+        const r = await p2.evaluate(([cs, day]) => {
+          const t = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : '');
+          const eur = (x) => Budget.formatMoney(x, 'EUR');
+          const fmtDate = (d) => { const [y, mo, dd] = d.split('-').map(Number); const o = { day: 'numeric', month: 'short' }; if (y !== new Date().getFullYear()) o.year = 'numeric'; return new Date(y, mo - 1, dd).toLocaleDateString(undefined, o); };
+          const name = (s, e) => { const [y, m] = s.split('-').map(Number); return s.slice(0, 7) === e.slice(0, 7) ? new Date(y, m - 1, 1).toLocaleString(undefined, { month: 'long', year: 'numeric' }) : `Q${Math.floor((m - 1) / 3) + 1} ${y}`; };
+          const iva = Finance.ivaPeriod(cs.docs, { period: cs.period, today: day, payments: cs.paid.map(([date, amount]) => ({ date, amount })) });
+          const p = iva.previous.find((x) => x.start === cs.start);
+          const same = p && p.samePayment;
+          const why = !same ? '' : same.takenBy ? `it was counted for ${name(same.takenBy.start, same.takenBy.end)}.` : `only payments up to ${fmtDate(p.countsUntil)} count.`;
+          return {
+            lines: [...document.querySelectorAll('#co-iva .co-prev-late')].map(t), row: p,
+            want: p && same ? `Overdue: ${eur(p.payment)} for ${name(p.start, p.end)} was due ${fmtDate(p.paymentDeadline)}, if not paid yet. The ${eur(p.payment)} paid on ${fmtDate(same.date)} may be this one; ${why}` : null,
+            total: t(document.querySelector('#co-iva-more [data-k="total"]')), totalDue: eur(iva.totalDue),
+          };
+        }, [c, today]);
+        if (!r.want) throw new Error(`fixture (${c.period}): ${JSON.stringify(r.row)}`);
+        if (r.lines.length !== 1 || r.lines[0] !== r.want) throw new Error(`${c.period}: overdue line ${JSON.stringify(r.lines)}, expected "${r.want}"`);
+        if (/seen yet/.test(r.lines[0])) throw new Error(`${c.period}: says nothing was seen: "${r.lines[0]}"`);
+        if (!r.total.startsWith(`${r.totalDue} to pay in all`)) throw new Error(`${c.period}: "${r.total}", expected ${r.totalDue} to pay (still counted)`);
+        if (ctx.width === 390) await p2.locator('#co-iva').screenshot({ path: path.join(SHOTS, `company-iva-overdue-why-${c.period}-${ctx.style}.png`) });
+      });
+    }
     if (errors.length) throw new Error(`page errors: ${errors.join(' | ')}`);
   } finally {
     await p2.close();

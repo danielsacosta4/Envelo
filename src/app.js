@@ -5822,6 +5822,12 @@
         : ivaCredit > 0 ? `${esc(eur(ivaCredit))} credit to carry forward` : 'Nothing to pay'),
       kpi('Runway', run.months === null ? '—' : `${esc(fmtNum(run.months))} <small>${run.months === 1 ? 'month' : 'months'}</small>`, `cash ${esc(money(run.cash))}`),
     ].join('');
+    // Each amount stays on one line, sized by its length to fit its tile (company.css); the
+    // smaller "months" counts for about half its letters.
+    $('#co-kpis').querySelectorAll('.co-kpi-value').forEach((v) => {
+      const small = v.querySelector('small');
+      v.style.setProperty('--len', String(Math.max(1, v.textContent.trim().length - (small ? small.textContent.length / 2 : 0))));
+    });
 
     drawDocs('owed', owed, 'sale', byId);
     drawDocs('bills', bills, 'purchase', byId);
@@ -5957,9 +5963,16 @@
         return `<p class="co-prev">${pname}: <b>${esc(eur(pay))}</b> paid from ${esc(env ? env.name : 'the IVA envelope')}${p.paidOn ? ` on ${esc(fmtDate(p.paidOn))}` : ''} ✓</p>`;
       }
       if (pay > 0 && p.overdue) {
-        const seen = env ? `No payment of exactly ${esc(eur(pay))} from ${esc(env.name)} seen yet.` : 'Pick the envelope you keep IVA in to see if it was paid.';
-        const day = esc(fmtDate(p.paymentDeadline || p.filingDeadline)).replace(/ /g, ' '); // a date never splits
-        return `<p class="co-prev co-prev-late">Overdue: <b>${esc(eur(pay))}</b> for ${pname} was due ${day}. ${seen}</p>`;
+        // Hedged, and says what clears it: the payment Envelo looks for, or a payment of exactly
+        // this amount that may be it but did not count (too late, or counted for an older return).
+        const day = (d) => esc(fmtDate(d)).replace(/ /g, '\u00a0'); // a date never splits
+        const amt = esc(eur(pay));
+        const same = p.samePayment;
+        const hint = !env ? 'Pick the envelope you keep IVA in to see if it was paid.'
+          : same && same.takenBy ? `The ${amt} paid on ${day(same.date)} may be this one; it was counted for ${esc(periodName(same.takenBy.start, same.takenBy.end))}.`
+            : same ? `The ${amt} paid on ${day(same.date)} may be this one; only payments up to ${day(p.countsUntil)} count.`
+              : `Envelo looks for one payment of exactly ${amt} from ${esc(env.name)} by ${day(p.countsUntil)}.`;
+        return `<p class="co-prev co-prev-late">Overdue: <b>${amt}</b> for ${pname} was due ${day(p.paymentDeadline || p.filingDeadline)}, if not paid yet. ${hint}</p>`;
       }
       if (pay > 0) {
         return `<p class="co-prev">plus <b>${esc(eur(pay))}</b> still due for ${pname} (${net ? `${net}; ` : ''}pay by ${esc(fmtDate(p.paymentDeadline || p.filingDeadline))}), if not paid yet</p>`;
