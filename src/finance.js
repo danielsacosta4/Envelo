@@ -369,8 +369,8 @@
   // covers its months, when the page shows months) or holds it (a month's mark
   // covers its quarter, when the page shows quarters). "carrying": it is still
   // being carried, so it goes on past 12 months until used up (that period
-  // only). Without marks (or with any other value) the cautious default above
-  // holds.
+  // only, and a "refunded" mark that covers it wins). Without marks (or with
+  // any other value) the cautious default above holds.
   // credits lists, oldest first, each earlier credit with something left that
   // goes into this period's return (status "carried"), each one dropped over
   // the last year by age ("dropped") or by its mark ("refunded"), and each
@@ -413,11 +413,15 @@
     // overlap are one inside the other.
     const refundSpans = Object.keys(marks).filter((k) => markOf(k) === 'refunded' && /^\d{4}-\d{2}-\d{2}\/\d{4}-\d{2}-\d{2}$/.test(k))
       .map((k) => ({ k, start: k.slice(0, 10), end: k.slice(11) }));
+    // Its own "refunded", then any overlapping "refunded", then its own "carrying" (n1: when two
+    // devices marked the month and the quarter differently, the refund wins, so the figure errs
+    // high, and markKey names it, so Clear mark removes that one).
     const markFor = (c) => {
       const own = markOf(c.key);
-      if (own) return { mark: own, markKey: c.key };
+      if (own === 'refunded') return { mark: own, markKey: c.key };
       const span = refundSpans.find((x) => x.start <= c.end && c.from <= x.end);
-      return span ? { mark: 'refunded', markKey: span.k } : { mark: null, markKey: null };
+      if (span) return { mark: 'refunded', markKey: span.k };
+      return own ? { mark: own, markKey: c.key } : { mark: null, markKey: null };
     };
     const listedFrom = walk[Math.max(0, walk.length - (IVA_CARRY_MONTHS / step + 1))].start;
     const listed = [];

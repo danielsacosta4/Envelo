@@ -2038,9 +2038,26 @@ test('ivaPeriod: a month marked "refunded" also counts when the page shows quart
   // so Clear mark clears that one.
   assert.deepEqual(see('quarter', '2026-12-10', { [FEB_2026]: 'refunded' }).credits,
     [{ key: Q1_2026, start: '2026-01-01', end: '2026-03-31', amount: 600000, status: 'refunded', mark: 'refunded', markKey: FEB_2026, until: '2027-01-01' }]);
-  // The quarter's own mark still comes first.
-  assert.deepEqual(see('quarter', '2026-12-10', { [FEB_2026]: 'refunded', [Q1_2026]: 'carrying' }).credits.map((c) => [c.status, c.mark, c.markKey]), [['carried', 'carrying', Q1_2026]]);
+  // A refund comes before the quarter's own "still carrying" (n1), so the figure errs high.
+  assert.deepEqual(see('quarter', '2026-12-10', { [FEB_2026]: 'refunded', [Q1_2026]: 'carrying' }).credits.map((c) => [c.status, c.mark, c.markKey]), [['refunded', 'refunded', FEB_2026]]);
   // "Still carrying" on a month does nothing to its quarter, and a month marked in another quarter neither.
   assert.deepEqual(see('quarter', '2026-12-10', { [FEB_2026]: 'carrying' }), see('quarter', '2026-12-10'));
   assert.deepEqual(see('quarter', '2026-12-10', { '2026-04-01/2026-04-30': 'refunded' }), see('quarter', '2026-12-10'));
+});
+
+test('ivaPeriod: a "refunded" mark on an overlapping period beats the credit\'s own "still carrying", in both views (n1)', () => {
+  // The review's case: 10,000.00 credit from Feb 2026, 2,000.00 due each quarter after it, on
+  // 10 Dec 2026. One device marked the quarter, the other the month; the refund wins, so IVA to
+  // pay errs high, and the line names the refund's mark, so Clear mark removes that one.
+  const FEB_2026 = '2026-02-01/2026-02-28';
+  const see = (period, marks) => F.ivaPeriod(oldCreditDocs(), { period, today: '2026-12-10', creditMarks: marks });
+  const byQuarter = see('quarter', { [Q1_2026]: 'carrying', [FEB_2026]: 'refunded' });
+  assert.equal(byQuarter.totalDue, 200000);
+  assert.deepEqual(byQuarter.credits.map((c) => [c.key, c.status, c.mark, c.markKey]), [[Q1_2026, 'refunded', 'refunded', FEB_2026]]);
+  const byMonth = see('month', { [Q1_2026]: 'refunded', [FEB_2026]: 'carrying' });
+  assert.equal(byMonth.totalDue, 200000);
+  assert.deepEqual(byMonth.credits.map((c) => [c.key, c.status, c.mark, c.markKey]), [[FEB_2026, 'refunded', 'refunded', Q1_2026]]);
+  // Once the refund is cleared, the own "still carrying" holds again.
+  assert.deepEqual(see('quarter', { [Q1_2026]: 'carrying' }).credits.map((c) => [c.status, c.mark, c.markKey]), [['carried', 'carrying', Q1_2026]]);
+  assert.deepEqual(see('month', { [FEB_2026]: 'carrying' }).credits.map((c) => [c.status, c.mark, c.markKey]), [['carried', 'carrying', FEB_2026]]);
 });
