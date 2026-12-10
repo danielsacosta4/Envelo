@@ -5669,6 +5669,224 @@ check('undo-returns-focus', async (page, ctx) => {
   });
 });
 
+// Tabs of one fictional account, in a browser context of their own, for the checks on the copies
+// of unsent changes that several tabs keep.
+async function ownTabs(page, prefix) {
+  const api = new URL(page.url()).origin;
+  const u = await ownAccount(api, prefix);
+  const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addCookies(u.cookieFor(api));
+  const failPuts = (p) => p.route('**/api/budget', (r) => (r.request().method() === 'PUT' ? r.abort('connectionreset') : r.continue()));
+  const ready = async (p) => { await p.waitForSelector('#app:not([hidden])', { timeout: 8000 }); await p.waitForTimeout(500); };
+  return {
+    u, api, context, failPuts, ready,
+    // A tab; `failing`: its saves fail (no connection to the server).
+    open: async ({ failing = false, init = null } = {}) => {
+      const p = await context.newPage();
+      if (init) await p.addInitScript(init);
+      if (failing) await failPuts(p);
+      await p.goto(`${api}/`);
+      await ready(p);
+      return p;
+    },
+    set: async (p, name, v) => { const i = p.locator(`#envelope-rows input[data-env="${u.ids[name]}"]`); await i.fill(v); await i.press('Tab'); },
+    value: (p, name) => p.$eval(`#envelope-rows input[data-env="${u.ids[name]}"]`, (i) => i.value),
+    choice: (p) => p.evaluate(() => document.getElementById('conflict-dialog').open),
+    // Closes a tab whose saves still fail on the way out.
+    closeFailing: async (p) => {
+      await p.evaluate(() => { const f = window.fetch; window.fetch = (url, o) => (o && o.method === 'PUT' ? Promise.reject(new TypeError('Failed to fetch')) : f(url, o)); });
+      await p.close();
+    },
+    // How many copies on the device hold `cents` for that envelope.
+    holding: async (p, name, cents) => {
+      const texts = await p.evaluate((email) => new Promise((resolve) => {
+        const out = [];
+        const mine = (k) => typeof k === 'string' && k.startsWith(`envelo.pending.${email}`);
+        try { for (let i = 0; i < localStorage.length; i++) if (mine(localStorage.key(i))) out.push(localStorage.getItem(localStorage.key(i))); } catch { /* blocked */ }
+        const r = indexedDB.open('envelo');
+        r.onupgradeneeded = () => r.transaction.abort();
+        r.onerror = () => resolve(out);
+        r.onsuccess = () => {
+          const db = r.result;
+          if (!db.objectStoreNames.contains('pending')) { db.close(); resolve(out); return; }
+          const s = db.transaction('pending').objectStore('pending');
+          const ks = s.getAllKeys();
+          const vs = s.getAll();
+          vs.onsuccess = () => { db.close(); resolve(out.concat(vs.result.filter((v, i) => mine(ks.result[i])))); };
+          vs.onerror = () => { db.close(); resolve(out); };
+        };
+      }), u.email);
+      const B = require('../src/budget.js');
+      return texts.filter((x) => B.assignedIn(B.fromJSON(JSON.parse(x).budget), u.month, u.ids[name]) === cents).length;
+    },
+  };
+}
+
+// Re-review of I7 (race): opening a tab must leave alone the copy of a tab that is still open. The
+// open tab stores a newer edit just after the new tab could have read its copy. IndexedDB runs
+// overlapping transactions in the order they were asked for, so a held transaction puts the
+// steps in that order every time: the newer edit must stay on the device after the open tab's
+// retries, and be offered once that tab is closed.
+check('opening-tab-leaves-open-tabs-copy', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const t = await ownTabs(page, 'race');
+  try {
+    const Bt = await t.open({ failing: true, init: () => {
+      window.__puts = 0;
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (...a) { window.__puts++; return put.apply(this, a); };
+    } });
+    await t.set(Bt, 'Groceries', '111');
+    await Bt.waitForFunction(() => window.__puts > 0, null, { timeout: 5000 });
+    await Bt.waitForTimeout(300);
+    // The new tab C: its first look at the copies is kept open until told to go on, and it notes
+    // whether it reads any copy.
+    const C = await t.context.newPage();
+    await C.addInitScript(() => {
+      window.__inKeys = false; window.__goC = false; window.__readCopy = false;
+      const keys = IDBObjectStore.prototype.getAllKeys;
+      IDBObjectStore.prototype.getAllKeys = function (...a) {
+        const req = keys.apply(this, a);
+        if (!window.__inKeys) {
+          window.__inKeys = true;
+          const s = this;
+          const spin = () => { s.count().onsuccess = () => { if (!window.__goC) spin(); }; };
+          spin();
+        }
+        return req;
+      };
+      const get = IDBObjectStore.prototype.get;
+      IDBObjectStore.prototype.get = function (...a) { if (typeof a[0] === 'string' && a[0].includes('#')) window.__readCopy = true; return get.apply(this, a); };
+    });
+    await t.failPuts(C);
+    await C.goto(`${t.api}/`, { waitUntil: 'commit' });
+    await C.waitForFunction(() => window.__inKeys, null, { timeout: 8000 });
+    // A page of the same origin asks for a write transaction on the copies: it starts once C's
+    // look is done, and every later transaction of either tab waits behind it.
+    const H = await t.context.newPage();
+    await H.goto(`${t.api}/api/version`);
+    await H.evaluate(() => {
+      window.__go = false; window.__held = false; window.__asked = false;
+      const r = indexedDB.open('envelo', 1);
+      r.onsuccess = () => {
+        const db = r.result;
+        const s = db.transaction('pending', 'readwrite').objectStore('pending');
+        const spin = () => { s.count().onsuccess = () => { window.__held = true; if (!window.__go) spin(); }; };
+        spin();
+        window.__asked = true;
+        db.close();
+      };
+    });
+    await H.waitForFunction(() => window.__asked, null, { timeout: 5000 });
+    await C.evaluate(() => { window.__goC = true; });
+    await H.waitForFunction(() => window.__held, null, { timeout: 5000 });
+    // Before the fix C reads B's copy now; it then stores its own and deletes B's.
+    await C.waitForFunction(() => window.__readCopy, null, { timeout: 3000 }).catch(() => {});
+    // B stores a newer edit (it waits behind the hold too, after C's read).
+    const before = await Bt.evaluate(() => window.__puts);
+    await t.set(Bt, 'Groceries', '222.37');
+    await Bt.waitForFunction((n) => window.__puts > n, before, { timeout: 3000 }).catch(() => {});
+    await H.evaluate(() => { window.__go = true; });
+    await t.ready(C);
+    // B retries its save (it fails again).
+    await Bt.evaluate(() => window.dispatchEvent(new Event('online')));
+    await Bt.waitForTimeout(1200);
+    const kept = await t.holding(Bt, 'Groceries', 22237);
+    if (!kept) throw new Error("the open tab's newer edit (Groceries 222.37) is in no copy on the device after the new tab opened");
+    await t.closeFailing(Bt);
+    await t.closeFailing(C);
+    await H.close();
+    const D = await t.open();
+    if (await t.value(D, 'Groceries') !== '222.37') throw new Error(`after the tab with the unsent edit was closed, the next tab shows Groceries ${await t.value(D, 'Groceries')}, not its 222.37`);
+  } finally {
+    await t.context.close();
+  }
+});
+
+// Re-review of I7: "Take the latest version" in a new tab must not delete the unsent copy of a tab
+// that is still open (that tab's edit then survives it being closed).
+check('take-latest-in-new-tab-keeps-open-tabs-copy', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const B = require('../src/budget.js');
+  const t = await ownTabs(page, 'latest');
+  try {
+    const Bt = await t.open({ failing: true });
+    await t.set(Bt, 'Groceries', '222');
+    await Bt.waitForTimeout(1200);
+    // Another device saves meanwhile.
+    const s = await t.u.server();
+    const other = B.fromJSON(s.budget);
+    B.setAssigned(other, t.u.month, t.u.ids.Rent, 11100);
+    const put = await fetch(`${t.api}/api/budget`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: t.u.cookie, Origin: t.api, 'If-Match': String(s.revision) }, body: JSON.stringify(other) });
+    if (put.status !== 200) throw new Error(`the other device's save: ${put.status}`);
+    const C = await t.open();
+    if (await t.choice(C)) await C.click('#conflict-theirs');
+    await C.waitForTimeout(600);
+    // B retries (it fails again) and is closed.
+    await Bt.evaluate(() => window.dispatchEvent(new Event('online')));
+    await Bt.waitForTimeout(1200);
+    await t.closeFailing(Bt);
+    await C.close();
+    const D = await t.open();
+    if (await t.value(D, 'Groceries') !== '222.00') throw new Error(`after "Take the latest version" in a new tab and closing the tab with the unsent edit, the next tab shows Groceries ${await t.value(D, 'Groceries')}, not its 222.00`);
+  } finally {
+    await t.context.close();
+  }
+});
+
+// Re-review of I7: a tab opened and closed while another tab could not save leaves no stale copy
+// behind: once the other tab has saved, the next tab opens with no version choice (whose "Keep
+// this device's version" would undo a saved edit).
+check('closed-tab-leaves-no-stale-copy', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const t = await ownTabs(page, 'stale');
+  try {
+    const Bt = await t.open({ failing: true });
+    await t.set(Bt, 'Groceries', '222');
+    await Bt.waitForTimeout(1200);
+    const C = await t.open({ failing: true });
+    await C.waitForTimeout(800);
+    await t.closeFailing(C);
+    await t.set(Bt, 'Rent', '333');
+    await Bt.waitForTimeout(1200);
+    await Bt.unroute('**/api/budget');
+    await Bt.evaluate(() => window.dispatchEvent(new Event('online')));
+    await Bt.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent), null, { timeout: 8000 })
+      .catch(() => { throw new Error('the tab did not save once back online'); });
+    await Bt.waitForTimeout(400);
+    await Bt.close();
+    const D = await t.open();
+    if (await t.choice(D)) throw new Error(`the next tab asks "Changed on another device" about a stale copy (it shows Rent ${await t.value(D, 'Rent')}; the saved Rent is 333.00)`);
+    const shown = `${await t.value(D, 'Groceries')} / ${await t.value(D, 'Rent')}`;
+    if (shown !== '222.00 / 333.00') throw new Error(`the next tab shows Groceries / Rent ${shown}, not the saved 222.00 / 333.00`);
+  } finally {
+    await t.context.close();
+  }
+});
+
+// Re-review of I7: a reloaded tab opens its own unsent copy, not a newer one of another open tab.
+check('reloaded-tab-opens-own-copy', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const t = await ownTabs(page, 'reload');
+  try {
+    const A = await t.open({ failing: true });
+    const Bt = await t.open({ failing: true });
+    const groceries = await t.value(A, 'Groceries');
+    await t.set(A, 'Rent', '444');
+    await A.waitForTimeout(1200);
+    await t.set(Bt, 'Groceries', '555');
+    await Bt.waitForTimeout(1200);
+    await A.reload();
+    await t.ready(A);
+    await A.waitForTimeout(400);
+    const shown = `${await t.value(A, 'Rent')} / ${await t.value(A, 'Groceries')}`;
+    if (shown !== `444.00 / ${groceries}`) throw new Error(`the reloaded tab shows Rent / Groceries ${shown}, not its own 444.00 / ${groceries}`);
+    if (!await t.holding(Bt, 'Groceries', 55500)) throw new Error("the other open tab's copy (Groceries 555) is gone");
+  } finally {
+    await t.context.close();
+  }
+});
+
 // ---- runner ----
 
 // 0.4.1 CSS-STUDIO: every text input shows a focus indicator (outline, ring or border change) that stands
