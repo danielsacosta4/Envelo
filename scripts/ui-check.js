@@ -5049,6 +5049,180 @@ check('inputs-show-focus', async (page, ctx) => {
   if (out.length) throw new Error(out.join('; '));
 });
 
+// ---- 0.4.1 APP-CORE: saving state, session end, history, toast ----
+
+// Pending copies of unsent changes live in IndexedDB (localStorage as a fallback): a check that
+// leaves one behind would have it sent by the next page load, so they are cleared with the rest.
+async function clearPendingCopies(page) {
+  await page.evaluate(() => new Promise((resolve) => {
+    try { for (const k of Object.keys(localStorage)) if (k.startsWith('envelo.pending.')) localStorage.removeItem(k); } catch { /* ignore */ }
+    if (!window.indexedDB) return resolve();
+    let r;
+    try { r = indexedDB.open('envelo'); } catch { return resolve(); }
+    r.onupgradeneeded = () => r.transaction.abort(); // no database yet: do not create one
+    r.onerror = () => resolve();
+    r.onsuccess = () => {
+      const db = r.result;
+      if (!db.objectStoreNames.contains('pending')) { db.close(); return resolve(); }
+      const tx = db.transaction('pending', 'readwrite');
+      tx.objectStore('pending').clear();
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => { db.close(); resolve(); };
+    };
+  }));
+}
+// Budget saves answered here, never reaching the server: the page is then reloaded with the real budget.
+async function withFakeSaves(page, answer, fn) {
+  const handler = (route) => (route.request().method() === 'PUT' ? answer(route) : route.continue());
+  await page.route('**/api/budget', handler);
+  try {
+    await fn();
+  } finally {
+    const swallow = (route) => (route.request().method() === 'PUT' ? coJson(route, { revision: 1, savedAt: new Date().toISOString() }) : route.continue());
+    await page.route('**/api/budget', swallow);
+    await page.unroute('**/api/budget', handler);
+    await page.context().setOffline(false);
+    await page.waitForTimeout(400);
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    await clearPendingCopies(page);
+    await page.reload();
+    await page.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    await page.waitForTimeout(400);
+    await clearPendingCopies(page);
+    await page.unroute('**/api/budget', swallow);
+  }
+}
+const visibleView = (page) => page.evaluate(() => [...document.querySelectorAll('[id^="view-"]')].filter((v) => /^(MAIN|SECTION)$/.test(v.tagName) && !v.hidden).map((v) => v.id).join());
+const clickVisible = (page, sel) => page.evaluate((s) => {
+  const el = [...document.querySelectorAll(s)].find((e) => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden');
+  if (!el) throw new Error(`nothing visible matches ${s}`);
+  el.click();
+}, sel);
+// Opens a page the way a person does: the sidebar or tabs, or the More sheet on phones.
+const navTo = async (page, view) => {
+  const direct = page.locator(`#sidebar [data-view="${view}"]:visible, .bottom-nav [data-view="${view}"]:visible`).first();
+  if (await direct.count()) await direct.click();
+  else {
+    await page.locator('.bottom-nav [data-action="more"]').click();
+    await page.locator(`#more-dialog [data-view="${view}"]`).click();
+  }
+  await page.waitForFunction((v) => !document.getElementById(`view-${v}`).hidden, view, { timeout: 3000 });
+  await page.waitForTimeout(100);
+};
+const setAssigned = async (page, nth, value) => {
+  const input = page.locator('#envelope-rows input[data-env]:visible').nth(nth);
+  await input.scrollIntoViewIfNeeded();
+  await input.fill(value);
+  await input.press('Tab');
+};
+
+// A11Y-3: the toast is a live region from the start; its timer waits while it is hovered or
+// focused; once it fades nothing in it can be reached with Tab.
+check('toast-hidden-not-focusable', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const fresh = await page.context().newPage();
+  try {
+    await fresh.goto(page.url().replace(/#.*$/, ''));
+    await fresh.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    const t = await fresh.evaluate(() => { const el = document.getElementById('toast'); return el ? { role: el.getAttribute('role'), text: el.textContent.trim() } : null; });
+    if (!t || t.role !== 'status') throw new Error(`no status region for toasts at start-up: ${JSON.stringify(t)}`);
+  } finally {
+    await fresh.close();
+  }
+  await withFakeSaves(page, (route) => coJson(route, { revision: 1, savedAt: new Date().toISOString() }), async () => {
+    await setAssigned(page, 0, '4.56');
+    await page.waitForSelector('#toast.show button', { timeout: 3000 });
+    await page.hover('#toast');
+    await page.waitForTimeout(7600);
+    if (!await page.evaluate(() => document.getElementById('toast').classList.contains('show'))) throw new Error('the Undo toast faded while hovered');
+    await page.mouse.move(5, 450);
+    await page.focus('#toast button');
+    await page.waitForTimeout(7600);
+    if (!await page.evaluate(() => document.getElementById('toast').classList.contains('show'))) throw new Error('the Undo toast faded while its button had focus');
+    await page.evaluate(() => document.activeElement.blur());
+    await page.waitForFunction(() => !document.getElementById('toast').classList.contains('show'), null, { timeout: 9000 })
+      .catch(() => { throw new Error('the toast never faded once left alone'); });
+    await page.waitForTimeout(400);
+    const r = await page.evaluate(() => {
+      const el = document.getElementById('toast');
+      const btn = el.querySelector('button, a, [tabindex]');
+      let focused = false;
+      if (btn) { btn.focus(); focused = document.activeElement === btn; }
+      return { focused, hidden: el.inert || getComputedStyle(el).visibility === 'hidden' || !btn };
+    });
+    if (r.focused) throw new Error('the faded toast\'s button can still take focus');
+    if (!r.hidden) throw new Error('the faded toast is neither inert, hidden nor empty');
+    // Tab through the page: focus never lands inside the faded toast.
+    await page.evaluate(() => [...document.querySelectorAll('[data-action="new-tx"]')].find((e) => e.offsetParent).focus());
+    for (let i = 0; i < 60; i++) {
+      await page.keyboard.press('Tab');
+      if (await page.evaluate(() => !!document.activeElement.closest('#toast'))) throw new Error('Tab reached the faded toast');
+    }
+  });
+});
+
+// ---- runner ----
+
+// 0.4.1 CSS-STUDIO: every text input shows a focus indicator (outline, ring or border change) that stands
+// 3:1 from the surface behind it. Budget, accounts, one register, Transactions, Payees, Shared, the bank-file
+// and Reconcile dialogs.
+check('inputs-show-focus', async (page, ctx) => {
+  if (ctx.style !== 'studio') return;
+  const scan = async (scope, label) => {
+    await page.keyboard.press('Shift');
+    const n = await page.evaluate((sc) => {
+      const els = [...document.querySelectorAll(`${sc} input`)].filter((e) => !/^(checkbox|radio|file|hidden|range|button|submit)$/.test(e.type) && e.getClientRects().length && !e.disabled);
+      els.forEach((e, i) => e.setAttribute('data-ifx', i));
+      return els.length;
+    }, scope);
+    const bad = [];
+    for (let i = 0; i < Math.min(n, 12); i++) {
+      const sel = `${scope} input[data-ifx="${i}"]`;
+      const read = () => page.evaluate(([s, f]) => {
+        const el = document.querySelector(s);
+        const ratio = new Function(`return (${f})()`)();
+        const cs = getComputedStyle(el);
+        let q = el.parentElement; let surf = 'rgb(255, 255, 255)';
+        while (q) { const b = getComputedStyle(q).backgroundColor; if (!/rgba\(.*, 0\)$/.test(b) && b !== 'transparent') { surf = b; break; } q = q.parentElement; }
+        const shadow = cs.boxShadow === 'none' ? null : (cs.boxShadow.match(/rgba?\([^)]*\)/) || [null])[0];
+        const ring = cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0 ? cs.outlineColor : null;
+        return { ring, shadow, border: cs.borderTopColor, surf, ringR: ring ? ratio(ring, surf) : 0, shadowR: shadow ? ratio(shadow, surf) : 0, borderR: ratio(cs.borderTopColor, surf) };
+      }, [sel, contrastFn.toString()]);
+      await page.locator(sel).first().evaluate((e) => e.blur());
+      const before = await read();
+      await page.locator(sel).first().focus();
+      await page.waitForTimeout(260);
+      const after = await read();
+      const changed = after.ring !== before.ring || after.shadow !== before.shadow || after.border !== before.border;
+      const best = Math.max(after.ringR, after.shadowR, after.borderR);
+      if (!changed || best < 3) bad.push(`${label} input #${i}: changed=${changed} best ${best.toFixed(2)} ${JSON.stringify(after)}`);
+      await page.locator(sel).first().evaluate((e) => e.blur());
+    }
+    await page.evaluate((sc) => document.querySelectorAll(`${sc} input[data-ifx]`).forEach((e) => e.removeAttribute('data-ifx')), scope);
+    return bad;
+  };
+  const out = [];
+  if (['budget', 'accounts', 'search', 'payees', 'shared', 'goals', 'loans'].includes(ctx.view)) out.push(...await scan(`#view-${ctx.view}`, ctx.view));
+  if (ctx.view === 'accounts') {
+    await page.evaluate(() => document.querySelector('#view-accounts [data-action="bank-import"]').click());
+    await page.waitForSelector('#csv-dialog[open] #csv-file', { state: 'attached', timeout: 3000 });
+    await page.setInputFiles('#csv-file', { name: 'bank.csv', mimeType: 'text/csv', buffer: Buffer.from(CSV_SAMPLE) });
+    await page.waitForSelector('#csv-dialog .csv-preview', { timeout: 3000 });
+    out.push(...await scan('#csv-dialog', 'csv-dialog'));
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    await page.evaluate(() => document.querySelector('#view-accounts [data-action="open-account"]').click());
+    await page.waitForFunction(() => !document.getElementById('view-account').hidden, null, { timeout: 3000 });
+    out.push(...await scan('#view-account', 'account'));
+    await page.evaluate(() => document.querySelector('#acct-reconcile, [data-action="reconcile"]').click());
+    await page.waitForSelector('#reconcile-dialog[open]', { timeout: 3000 });
+    out.push(...await scan('#reconcile-dialog', 'reconcile-dialog'));
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    await page.evaluate(() => document.querySelector('[data-action="back-to-accounts"]').click());
+    await page.waitForFunction(() => !document.getElementById('view-accounts').hidden, null, { timeout: 3000 });
+  }
+  if (out.length) throw new Error(out.join('; '));
+});
+
 // 0.4.1 CSS-STUDIO: a money value in the KPI cards never wraps mid-number.
 check('studio-kpi-no-wrap', async (page, ctx) => {
   if (ctx.style !== 'studio' || ctx.view !== 'budget') return;

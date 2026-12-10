@@ -384,27 +384,69 @@
   // Animations. Skipped entirely when the device asks for reduced motion.
   const reduceMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+  // Toasts: one message at a time, with an optional action such as Undo. #toast is a status
+  // region in the page from the start (screen readers only hear changes to a region that already
+  // exists). It waits while it is hovered or focused, and once it has faded it is emptied, so
+  // nothing invisible can be reached with Tab.
+  const toastState = { timer: null, gone: null, left: 0, started: 0, hover: false, focus: false, back: null };
+  function hideToast() {
+    const el = $('#toast');
+    clearTimeout(toastState.timer);
+    clearTimeout(toastState.gone);
+    toastState.timer = null;
+    toastState.hover = false;
+    toastState.focus = false;
+    el.classList.remove('show');
+    el.querySelectorAll('button').forEach((b) => { b.inert = true; });
+    toastState.gone = setTimeout(() => { el.textContent = ''; }, 300); // after the .25 s fade
+  }
+  function runToastTimer() {
+    clearTimeout(toastState.timer);
+    toastState.timer = null;
+    if (toastState.hover || toastState.focus || !$('#toast').classList.contains('show')) return;
+    toastState.started = Date.now();
+    toastState.timer = setTimeout(hideToast, toastState.left);
+  }
+  function pauseToastTimer() {
+    if (!toastState.timer) return;
+    clearTimeout(toastState.timer);
+    toastState.timer = null;
+    // Left alone again, it stays at least long enough to read.
+    toastState.left = Math.max(2000, toastState.left - (Date.now() - toastState.started));
+  }
   function toast(message, { action = null, onAction = null, ms = 5000 } = {}) {
-    let el = $('#toast');
-    if (!el) {
-      el = document.createElement('div');
-      el.id = 'toast';
-      el.className = 'toast';
-      el.setAttribute('role', 'status');
-      document.body.appendChild(el);
-    }
+    const el = $('#toast');
+    clearTimeout(toastState.gone);
     el.innerHTML = `<span>${esc(message)}</span>${action ? `<button type="button">${esc(action)}</button>` : ''}`;
     if (action) {
       el.querySelector('button').addEventListener('click', () => {
-        el.classList.remove('show');
+        // Focus goes back to where it was before Tab reached the toast.
+        const back = el.contains(document.activeElement) ? toastState.back : null;
+        hideToast();
         onAction();
+        if (back && back.isConnected && !back.closest('[inert], [hidden]')) back.focus();
       });
     }
     el.classList.remove('show');
     void el.offsetWidth; // restart the transition
     el.classList.add('show');
-    clearTimeout(toast.timer);
-    toast.timer = setTimeout(() => el.classList.remove('show'), action ? ms + 2000 : 3200);
+    toastState.left = action ? ms + 2000 : 3200;
+    runToastTimer();
+  }
+  {
+    const el = $('#toast');
+    el.addEventListener('mouseenter', () => { toastState.hover = true; pauseToastTimer(); });
+    el.addEventListener('mouseleave', () => { toastState.hover = false; runToastTimer(); });
+    el.addEventListener('focusin', (ev) => {
+      if (!el.contains(ev.relatedTarget)) toastState.back = ev.relatedTarget;
+      toastState.focus = true;
+      pauseToastTimer();
+    });
+    el.addEventListener('focusout', (ev) => {
+      if (el.contains(ev.relatedTarget)) return;
+      toastState.focus = false;
+      runToastTimer();
+    });
   }
 
   function celebrate(message) {
