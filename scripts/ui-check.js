@@ -3912,6 +3912,9 @@ check('edit-starting-balance-no-envelope', async (page, ctx) => {
       const form = await txFormState(page);
       if (form.kind !== 'income' || form.envelopeShown) throw new Error(`${id === startId ? 'starting balance' : 'adjustment'} opens as ${JSON.stringify(form)}`);
     }
+    // The drawer puts the cursor in Amount a moment after it opens: typing in Note before
+    // that would land in Amount.
+    await page.waitForFunction(() => document.activeElement === document.querySelector('#tx-form input[name="amount"]'), null, { timeout: 3000 });
     await page.fill('#tx-form input[name="note"]', 'checked');
     await page.click('#tx-submit');
     const saved = await waitSaved(mock, (b) => b.transactions.some((t) => t.id === 'adjust-test' && t.note === 'checked'));
