@@ -255,7 +255,7 @@ test('drop_data_dir removes a leftover DATA_DIR line and says so', () => {
 // curl/systemctl/sleep. Healthy means: the code in ENVELO_OPT/envelo has a
 // server/healthy marker (copied with the code) and, if it also has
 // server/needs-no-hardening, the hardening drop-in is absent.
-function fakeUpdate({ newHealthy, oldNeedsNoHardening = false, noKey = false, data = null, envText = null, same = false, setupChanged = false }) {
+function fakeUpdate({ newHealthy, oldNeedsNoHardening = false, noKey = false, data = null, envText = null, same = false, setupChanged = false, setupKept = true }) {
   const updater = heredoc('UPDATER');
   // Never run an updater whose folders cannot be moved into the test folder.
   for (const v of ['ENVELO_ETC', 'ENVELO_DATA_DIR', 'ENVELO_OPT', 'ENVELO_SYSTEMD_DIR', 'ENVELO_HEALTH_WAIT']) {
@@ -292,9 +292,11 @@ function fakeUpdate({ newHealthy, oldNeedsNoHardening = false, noKey = false, da
     fs.copyFileSync(path.join(code, 'index.html'), d('opt/envelo/index.html'));
     fs.copyFileSync(path.join(code, 'package.json'), d('opt/envelo/package.json'));
     // The container setup it was installed with, the same too (FINAL SERVER m4), or not: a change to the
-    // setup alone (setupChanged).
-    fs.cpSync(path.join(code, 'scripts', 'install'), d('opt/envelo/scripts/install'), { recursive: true });
-    if (setupChanged) fs.writeFileSync(d('opt/envelo/scripts/install/envelo-container.sh'), 'printf "OLD SETUP\\n"\n');
+    // setup alone (setupChanged). An install updated by 0.4.1 or earlier kept none (setupKept false).
+    if (setupKept) {
+      fs.cpSync(path.join(code, 'scripts', 'install'), d('opt/envelo/scripts/install'), { recursive: true });
+      if (setupChanged) fs.writeFileSync(d('opt/envelo/scripts/install/envelo-container.sh'), 'printf "OLD SETUP\\n"\n');
+    }
   }
   spawnSync('tar', ['-czf', d('code.tar.gz'), '-C', d('src'), 'Envelo-main']);
   fs.writeFileSync(d('bin/curl'), `#!/usr/bin/env bash
@@ -327,7 +329,7 @@ esac
     },
   });
   const read = (p) => (fs.existsSync(d(p)) ? fs.readFileSync(d(p), 'utf8') : null);
-  return { ...r, read, exists: (p) => fs.existsSync(d(p)), log: read('systemctl.log') || '' };
+  return { ...r, read, exists: (p) => fs.existsSync(d(p)), list: (p) => fs.readdirSync(d(p)).sort(), log: read('systemctl.log') || '' };
 }
 
 test('update keeps the new version when it is healthy', () => {
@@ -614,8 +616,36 @@ test('an update that changes only the container setup is an update: the setup is
   assert.match(bad.stderr, /The update was rolled back: Envelo 0\.3\.2 is running again/);
   assert.equal(bad.read('systemd/envelo.service'), 'OLD UNIT\n');
   assert.equal(bad.read('systemd/envelo.service.d/hardening.conf'), 'OLD DROPIN\n');
-  // An install from before this release has no setup kept with its code: its next update is a full one.
+  // An install from before this release has no setup kept with its code: an update with new code puts it there.
   const old = fakeUpdate({ newHealthy: true });
   assert.equal(old.status, 0, old.stderr + old.stdout);
   assert.match(old.read('opt/envelo/scripts/install/envelo-container.sh'), /NEW UNIT/);
+});
+
+test('an install updated by 0.4.1 or earlier keeps no setup to compare: with the same code, update is still a no-op and only puts the setup in place (FINAL SERVER m4, re-review N1)', () => {
+  const names = [1, 2, 3, 4, 5].map((n) => `pre-update-0.3.0-2026010${n}-000000.json`);
+  const u = fakeUpdate({
+    newHealthy: true,
+    same: true,
+    setupKept: false,
+    data: (dir) => {
+      fs.writeFileSync(path.join(dir, 'db.json'), '{}');
+      fs.mkdirSync(path.join(dir, 'backups'));
+      for (const n of names) fs.writeFileSync(path.join(dir, 'backups', n), '{}');
+      const prev = path.join(dir, '..', 'opt', 'envelo.prev');
+      fs.mkdirSync(prev, { recursive: true });
+      fs.writeFileSync(path.join(prev, 'package.json'), '{ "version": "0.2.9" }');
+    },
+  });
+  assert.equal(u.status, 0, u.stderr + u.stdout);
+  assert.match(u.stdout, /already up to date/);
+  assert.doesNotMatch(u.stdout, /Envelo updated/);
+  // The known-good copy and the pre-update copies are left as they were: no new copy, none pushed out.
+  assert.equal(u.read('opt/envelo.prev/package.json'), '{ "version": "0.2.9" }');
+  assert.equal(u.exists('opt/envelo.prev/scripts'), false);
+  assert.deepEqual(u.list('data/backups'), names);
+  // The setup now sits with the running code, so the next update can compare it.
+  assert.match(u.read('opt/envelo/scripts/install/envelo-container.sh'), /NEW UNIT/);
+  assert.equal(u.read('opt/envelo/package.json'), '{ "version": "0.3.2" }');
+  assert.equal(u.exists('opt/envelo.new'), false);
 });

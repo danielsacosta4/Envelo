@@ -300,15 +300,20 @@ OLD_VERSION="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$OPT/envelo/package.
 # known-good copy in envelo.prev and the pre-update data copies stay as they
 # are (a re-run of `update` must not push them out). The container setup it
 # was installed with (scripts/install, kept with the code) counts too: a change
-# to the setup alone is an update, with its safety net.
+# to the setup alone is an update, with its safety net. An install updated by
+# 0.4.1 or earlier kept no setup, so there only the code is compared, and the
+# setup is put in place when the code is the same.
 SAME=0
 if [[ -d "$OPT/envelo" ]] \
   && diff -rq "$TMP_CODE/server" "$OPT/envelo/server" >/dev/null 2>&1 \
   && diff -rq "$TMP_CODE/src" "$OPT/envelo/src" >/dev/null 2>&1 \
-  && diff -rq "$TMP_CODE/scripts/install" "$OPT/envelo/scripts/install" >/dev/null 2>&1 \
+  && { [[ ! -d "$OPT/envelo/scripts/install" ]] || diff -rq "$TMP_CODE/scripts/install" "$OPT/envelo/scripts/install" >/dev/null 2>&1; } \
   && cmp -s "$TMP_CODE/index.html" "$OPT/envelo/index.html" \
   && { [[ ! -f "$TMP_CODE/package.json" ]] || cmp -s "$TMP_CODE/package.json" "$OPT/envelo/package.json"; }; then
   SAME=1
+  if [[ ! -d "$OPT/envelo/scripts/install" && -d "$TMP_CODE/scripts/install" ]]; then
+    mkdir -p "$OPT/envelo/scripts" && cp -r "$TMP_CODE/scripts/install" "$OPT/envelo/scripts/"
+  fi
   echo "Envelo${OLD_VERSION:+ $OLD_VERSION} is already up to date; the previous version and the saved copies of your data are left as they are."
 fi
 # Keep a copy of the data from just before this update (the last 5 are kept).
