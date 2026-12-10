@@ -329,7 +329,5 @@
 
 /* KPI money never breaks mid-number: it stays on one line and scales with its card. */
 :root[data-style="studio"] #kpis .kpi { container-type: inline-size; }
-:root[data-style="studio"] #kpis .amount { white-space: nowrap; overflow-wrap: normal; font-size: clamp(11px, 11cqi, 28px); }
-:root[data-style="studio"] #kpis .kpi.rta .amount { font-size: clamp(11px, 11cqi, 34px); }
-/* 11cqi fits "-€999,999,999.99" in any card. Phones get one column so the cards are wide enough for it at a readable size. */
-@media (max-width: 480px) { :root[data-style="studio"] #kpis.kpis { grid-template-columns: minmax(0, 1fr); } }
+:root[data-style="studio"] #kpis .amount { white-space: nowrap; overflow-wrap: normal; font-size: clamp(11px, calc(165cqi / var(--len, 9)), 28px); }
+:root[data-style="studio"] #kpis .kpi.rta .amount { font-size: clamp(11px, calc(165cqi / var(--len, 9)), 34px); }

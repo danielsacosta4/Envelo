@@ -734,6 +734,8 @@
       <div class="kpi"><div class="label">Assigned</div><div class="amount">${esc(money(assigned))}</div></div>
       <div class="kpi"><div class="label">Spent</div><div class="amount">${esc(money(spent))}</div></div>
       ${paceHtml}`;
+    // Studio sizes each amount by its length (studio.css), so a long one shrinks and a normal one does not.
+    $('#kpis').querySelectorAll('.amount').forEach((a) => a.style.setProperty('--len', a.textContent.length));
 
     // A persistent live region (the cards are rebuilt each render): announce only real changes.
     const live = $('#rta-live');

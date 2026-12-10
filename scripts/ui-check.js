@@ -3334,14 +3334,14 @@ check('studio-kpi-no-wrap', async (page, ctx) => {
   const vp = page.viewportSize();
   const long = [];
   try {
-    for (const w of [320, 375, 1024, 1200, 1300, 1399, 1440]) {
+    for (const w of [320, 375, 390, 768, 1024, 1200, 1280, 1300, 1399, 1440]) {
       await page.setViewportSize({ width: w, height: vp.height });
       await page.waitForTimeout(120);
       const res = await page.evaluate(() => {
         const out = [];
         const kpis = [...document.querySelectorAll('#kpis .kpi')].filter((k) => k.getClientRects().length);
         for (const text of ['\u20ac999,999,999.99', '-\u20ac999,999,999.99', '\u20ac1,089,000.00']) {
-          const saved = kpis.map((k) => { const a = k.querySelector('.amount'); const t = a.innerHTML; a.textContent = text; return [a, t]; });
+          const saved = kpis.map((k) => { const a = k.querySelector('.amount'); const t = a.innerHTML; const l = a.style.getPropertyValue('--len'); a.textContent = text; a.style.setProperty('--len', text.length); return [a, t, l]; });
           for (const k of kpis) {
             const a = k.querySelector('.amount'); if (!a) continue;
             const r = document.createRange(); r.selectNodeContents(a);
@@ -3351,11 +3351,22 @@ check('studio-kpi-no-wrap', async (page, ctx) => {
             if (lines.size > 1) out.push(`${text} wraps (${lines.size} lines)`);
             if (right > kr.right - 1 || left < kr.left + 1 || a.scrollWidth > a.clientWidth + 1) out.push(`${text} spills the card by ${Math.round(Math.max(right - kr.right, kr.left - left, a.scrollWidth - a.clientWidth))}px`);
           }
-          saved.forEach(([a, t]) => { a.innerHTML = t; });
+          saved.forEach(([a, t, l]) => { a.innerHTML = t; a.style.setProperty('--len', l); });
         }
         return out;
       });
       if (res.length) long.push(`@${w}: ${[...new Set(res)].join(', ')}`);
+      if (process.env.KPI_SIZES && ctx.theme === 'light' && ctx.width === 1440) {
+        const sz = await page.evaluate(() => [...document.querySelectorAll('#kpis .kpi:not(.pace) .amount')].map((a) => parseFloat(getComputedStyle(a).fontSize).toFixed(1)).join('/'));
+        console.log(`demo sizes @${w}: ${sz}`);
+      }
+      if (w === 1280 || w === 1440) {
+        const sizes = await page.evaluate(() => ({ rta: parseFloat(getComputedStyle(document.querySelector('#kpis .kpi.rta .amount')).fontSize), others: [...document.querySelectorAll('#kpis .kpi:not(.rta):not(.pace) .amount')].map((a) => parseFloat(getComputedStyle(a).fontSize)) }));
+        if (process.env.KPI_SIZES) console.log(`kpi sizes @${w} ${ctx.theme}: RTA ${sizes.rta}, others ${sizes.others.join('/')}`);
+        if (sizes.rta < 30) long.push(`@${w}: Ready to Assign amount is ${sizes.rta}px, expected 30+`);
+        if (sizes.others.some((x) => x < 26)) long.push(`@${w}: other KPI amounts are ${sizes.others.join('/')}px, expected 26+`);
+        if (sizes.rta <= Math.max(...sizes.others)) long.push(`@${w}: Ready to Assign (${sizes.rta}px) is not larger than the others`);
+      }
     }
   } finally {
     await page.setViewportSize(vp);
