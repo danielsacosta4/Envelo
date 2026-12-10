@@ -67,22 +67,31 @@
   // ignored) or, when one has no NIF, their names do (accents, case and
   // "Lda"-like words ignored). The final-consumer NIF 999999990 (and any
   // all-9s NIF) is shared by every walk-in customer, so it counts as no NIF;
-  // and a generic name never matches: one that is or starts with a generic
-  // term ("Consumidor final (balcão)", "Cliente - loja", "C. Final"), or no
-  // name, so one consumer's credit note never reduces another's invoice.
+  // and a generic name never matches, nor does no name, so one consumer's
+  // credit note never reduces another's invoice. A name is generic when all
+  // of it is a generic name ("Consumidor final", "Cliente 12"), or when a
+  // generic name is followed by a qualifier after "(", "-", "–", "/" or ","
+  // ("Consumidor final (balcão)"). "Cliente Feliz Lda" is a real name.
   const partyNif = (p) => {
     const nif = String((p && p.nif) || '').replace(/\D/g, '');
     return nif === '999999990' || /^9+$/.test(nif) ? '' : nif;
   };
-  const GENERIC_TERMS = [
-    'consumidor', 'consumidores', 'cliente', 'clientes', 'c final', 'cons final', 'particular', 'particulares',
-    'diverso', 'diversos', 'indiferenciado', 'indiferenciados', 'anonimo', 'venda a dinheiro',
-    'final consumer', 'consumer', 'consumers', 'customer', 'customers', 'walk in', 'guest', 'cash sale', 'cash customer',
-    'fornecedor', 'fornecedores', 'supplier', 'suppliers',
-  ];
+  const GENERIC_NAMES = new Set([
+    'consumidor', 'consumidores', 'consumidor final', 'consumidores finais', 'consumidor indiferenciado', 'consumidor final indiferenciado',
+    'consumidor anonimo', 'consumidor final anonimo', 'cons final', 'c final',
+    'cliente', 'clientes', 'cliente final', 'clientes finais', 'cliente final indiferenciado', 'cliente diverso', 'clientes diversos',
+    'cliente indiferenciado', 'clientes indiferenciados', 'cliente generico', 'cliente anonimo', 'cliente ocasional', 'clientes ocasionais',
+    'cliente balcao', 'cliente particular', 'particular', 'particulares', 'diverso', 'diversos', 'indiferenciado', 'anonimo',
+    'venda a dinheiro', 'vendas a dinheiro', 'final consumer', 'consumer', 'consumers', 'customer', 'customers', 'end customer',
+    'retail customer', 'walk in', 'walk in customer', 'guest', 'guests', 'cash sale', 'cash sales', 'cash customer',
+    'fornecedor', 'fornecedores', 'fornecedor diverso', 'fornecedores diversos', 'fornecedor indiferenciado', 'supplier', 'suppliers',
+  ]);
+  const nameKey = (s) => norm(s).split(' ').filter((t) => t && !NAME_NOISE.has(t)).join(' ');
+  const isGeneric = (s) => GENERIC_NAMES.has(nameKey(s).replace(/( \d+)+$/, ''));
   const partyName = (p) => {
-    const key = norm(p && p.name).split(' ').filter((t) => t && !NAME_NOISE.has(t)).join(' ');
-    return GENERIC_TERMS.some((t) => key === t || key.startsWith(`${t} `)) ? '' : key;
+    const name = String((p && p.name) || '');
+    const head = name.split(/[(\-–—\/,]/)[0];
+    return isGeneric(name) || (head !== name && isGeneric(head)) ? '' : nameKey(name);
   };
   function sameParty(a, b) {
     const na = partyNif(a);
@@ -287,7 +296,10 @@
   // then each return, oldest first, takes the earliest payment left that fits.
   // Anything else, or no payments, is paid: false: the payment may not be made
   // yet, so it is still counted. When unsure, Envelo asks to set aside more,
-  // never less.
+  // never less. An overdue row also has countsUntil (the last day a payment
+  // counts for it) and, when there is one, samePayment { date, takenBy }: a
+  // payment of exactly its amount, after the period ended, that did not count
+  // for it (too late, or taken by the older return takenBy { start, end }).
   //
   // totalDue is what is still to pay: the unpaid payments of earlier periods
   // (overdue ones included) plus this period's payment so far (never
@@ -319,7 +331,7 @@
     // What left the IVA envelope, matched to returns by amount and date.
     const spent = (Array.isArray(payments) ? payments : [])
       .filter((x) => x && typeof x.date === 'string' && ISO_DAY.test(x.date) && x.date <= today && Number(x.amount) > 0)
-      .map((x) => ({ date: x.date, amount: Math.round(Number(x.amount)), used: false }))
+      .map((x) => ({ date: x.date, amount: Math.round(Number(x.amount)), usedBy: null }))
       .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     // The date each return was paid on.
     const fits = (s, p) => s.amount === p.payment && s.date > p.end && s.date <= addDays(p.paymentDeadline, IVA_PAY_GRACE_DAYS);
@@ -329,14 +341,14 @@
       const only = owing.filter((p) => fits(s, p));
       if (only.length === 1 && !paidOn.has(only[0])) {
         paidOn.set(only[0], s.date);
-        s.used = true;
+        s.usedBy = only[0];
       }
     }
     for (const p of owing) {
       if (paidOn.has(p)) continue;
-      const s = spent.find((x) => !x.used && fits(x, p));
+      const s = spent.find((x) => !x.usedBy && fits(x, p));
       if (s) {
-        s.used = true;
+        s.usedBy = p;
         paidOn.set(p, s.date);
       }
     }
@@ -353,6 +365,14 @@
         filingDeadline: p.filingDeadline, paymentDeadline: p.paymentDeadline,
       };
       if (on) row.paidOn = on;
+      if (overdue) {
+        // Until when a payment counts for it, and a payment of exactly its amount that did not:
+        // made after that day, or taken by an older return (one no return took first).
+        row.countsUntil = addDays(p.paymentDeadline, IVA_PAY_GRACE_DAYS);
+        const same = spent.filter((x) => x.amount === p.payment && x.date > p.end);
+        const s = same.find((x) => !x.usedBy) || same[0];
+        if (s) row.samePayment = { date: s.date, takenBy: s.usedBy ? { start: s.usedBy.start, end: s.usedBy.end } : null };
+      }
       previous.push(row);
     }
     const toPay = [...previous.filter((p) => !p.paid), current]

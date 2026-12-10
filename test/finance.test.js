@@ -1382,7 +1382,7 @@ test('ivaPeriod: equal returns with overlapping windows: a payment that fits onl
   assert.equal(twice.totalDue, 10000);
 });
 
-test('credit notes: names that start with a generic consumer or client term never net', () => {
+test('credit notes: generic consumer or client names, and those with a qualifier after a separator, never net', () => {
   const party = (name, nif = '999999990') => ({ name, nif, country: 'PT' });
   const pair = (a, b, side = 'sale') => {
     const inv = doc(`${side}_invoice`, '2026-11-20', [{ rate: 23, base: 40000 }], { party: a, due_date: '2026-12-20' });
@@ -1392,7 +1392,7 @@ test('credit notes: names that start with a generic consumer or client term neve
   for (const [a, b] of [
     ['Consumidor Final (balcão)', 'Consumidor Final (balcao)'], ['Consumidor final - loja', 'Consumidor final - loja'],
     ['Cliente Final Indiferenciado', 'Cliente final indiferenciado'], ['Clientes Diversos 2026', 'Clientes diversos 2026'],
-    ['C. Final', 'C Final'], ['Consumidor', 'Consumidor'], ['Venda a Dinheiro Loja', 'Venda a dinheiro loja'],
+    ['C. Final', 'C Final'], ['Consumidor', 'Consumidor'], ['Venda a Dinheiro - Loja', 'Venda a dinheiro, loja'],
   ]) {
     assert.equal(pair(party(a), party(b)), 0, `${a} / ${b}`);
     assert.equal(pair(party(a, ''), party(b, null)), 0, `${a} / ${b}, no NIF`);
@@ -1401,4 +1401,54 @@ test('credit notes: names that start with a generic consumer or client term neve
   // A named consumer still nets with the same name, and a real NIF still nets whatever the name.
   assert.equal(pair(party('Maria Exemplo'), party('Maria Exemplo')), 24600);
   assert.equal(pair(party('Consumidor final', '500000001'), party('Consumidor final', 'PT500000001')), 24600);
+});
+
+// ---- 0.4.1 review, round 3 ----
+
+// An overdue return says until when a payment of its amount counts, and points at a payment of
+// exactly its amount that did not count for it: made after that day, or taken by an older return.
+test('ivaPeriod: an overdue return says until when a payment counts and which payment of its amount may be it', () => {
+  // Q3 2026: 1,000.00, pay by 25 Nov; a payment counts up to 25 Dec.
+  const q3 = [doc('sale_invoice', '2026-08-10', [{ rate: 23, base: 434783 }])];
+  const late = F.ivaPeriod(q3, { period: 'quarter', today: '2027-01-10', payments: [{ date: '2026-09-20', amount: 100000 }, { date: '2027-01-05', amount: 100000 }] });
+  const row = late.previous.find((p) => p.start === '2026-07-01');
+  assert.deepEqual([row.paid, row.overdue, row.countsUntil, row.samePayment], [false, true, '2026-12-25', { date: '2027-01-05', takenBy: null }]);
+  assert.equal(late.totalDue, 100000); // still counted, as ruled
+  const none = F.ivaPeriod(q3, { period: 'quarter', today: '2027-01-10', payments: [{ date: '2026-09-20', amount: 100000 }] }); // before the quarter ended
+  assert.deepEqual([none.previous[0].countsUntil, 'samePayment' in none.previous[0]], ['2026-12-25', false]);
+  // September and October 2026, 100.00 each. October's exact payment on 20 Dec went to September,
+  // the oldest return it fits; October, overdue, points at it.
+  const months = ['2026-09-05', '2026-10-05'].map((d) => doc('sale_invoice', d, [{ rate: 23, base: 43478 }]));
+  const taken = F.ivaPeriod(months, { period: 'month', today: '2027-01-05', payments: [{ date: '2026-12-20', amount: 10000 }] });
+  const oct = taken.previous.find((p) => p.start === '2026-10-01');
+  assert.deepEqual([oct.overdue, oct.countsUntil, oct.samePayment], [true, '2027-01-27', { date: '2026-12-20', takenBy: { start: '2026-09-01', end: '2026-09-30' } }]);
+  // A payment no return took comes first.
+  const both = F.ivaPeriod(months, { period: 'month', today: '2027-02-01', payments: [{ date: '2026-12-20', amount: 10000 }, { date: '2027-01-30', amount: 10000 }] });
+  assert.deepEqual(both.previous.find((p) => p.start === '2026-10-01').samePayment, { date: '2027-01-30', takenBy: null });
+  // Returns still open carry neither.
+  const open = F.ivaPeriod(q3, { period: 'quarter', today: '2026-11-15' }).previous[0];
+  assert.deepEqual(['countsUntil' in open, 'samePayment' in open], [false, false]);
+});
+
+test('credit notes: real companies whose name starts with a generic word still net by name', () => {
+  const party = (name, nif) => ({ name, nif, country: 'PT' });
+  const pair = (name, nif, side = 'sale') => {
+    const inv = doc(`${side}_invoice`, '2026-11-20', [{ rate: 23, base: 40000 }], { party: party(name, nif), due_date: '2026-12-20' });
+    const note = doc(`${side}_credit_note`, '2026-11-25', [{ rate: 23, base: 20000 }], { party: party(name, nif), due_date: null });
+    return (side === 'sale' ? F.owedToYou : F.billsToPay)([inv, note], '2026-12-01').credited;
+  };
+  for (const name of ['Particular Motors, Lda', 'Cliente Feliz Unipessoal', 'Diversos & Cia, Lda', 'Guest House Lisboa, Lda', 'Consumer Lab Portugal, Lda',
+    'Walk-In Closet, Lda', 'Customer Care Solutions SA', 'Anónimo Café, Lda', 'Consumidores Unidos Associação', 'Cash Sale Store', 'Loja do Cliente, Lda']) {
+    assert.equal(pair(name, ''), 24600, `${name}, no NIF`);
+    assert.equal(pair(name, '999999990'), 24600, `${name}, final-consumer NIF`);
+  }
+  for (const name of ['Fornecedor Express, Lda', 'Supplier Hub Europe Ltd']) assert.equal(pair(name, '', 'purchase'), 24600, name);
+  // Generic: the whole name is a generic term (a number after it allowed), or one followed by a
+  // qualifier after "(", "-", "–", "/" or ",".
+  for (const name of ['Consumidor Final (balcão)', 'Consumidor final - loja', 'Consumidor Final – Lisboa', 'Cliente / Loja 2', 'Clientes Diversos, 2026',
+    'Particular', 'Cliente', 'Cliente 123', 'Cons. Final', 'Cliente Final Indiferenciado', 'Consumidor Final Lda', 'Walk-in customer']) {
+    assert.equal(pair(name, ''), 0, `${name}, no NIF`);
+    assert.equal(pair(name, '999999990'), 0, `${name}, final-consumer NIF`);
+  }
+  assert.equal(pair('Fornecedores Diversos (vários)', '', 'purchase'), 0);
 });
