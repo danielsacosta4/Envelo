@@ -1439,6 +1439,8 @@ function createApp({
     const attached = db.shares.filter((sh) => sh.pending && sh.owner === inv.by && sh.member === inv.email);
     for (const sh of attached) delete sh.pending;
     db.invites = db.invites.filter((i) => i !== inv);
+    // Open tabs of both see it (the owner's share list stops saying "waiting").
+    if (attached.length) for (const who of [inv.email, inv.by]) notify(who, 'shared', { shareId: attached[0].id });
     return attached;
   }
 
@@ -1964,7 +1966,6 @@ function createApp({
       if (inv.email !== user.email) throw new HttpError(403, 'This invite link is for a different email address. Sign in with the address it was sent to.');
       const attached = acceptInvite(inv);
       persist();
-      if (attached.length) notify(user.email, 'shared', { shareId: attached[0].id });
       return sendJson(res, 200, { ok: true, from: inv.by === 'admin' ? null : inv.by, shares: attached.map(shareOut) });
     }
     const inviteMatch = pathname.match(/^\/api\/invites\/(.+)$/);

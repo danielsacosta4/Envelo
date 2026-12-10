@@ -2466,3 +2466,26 @@ test('envelo invite: the admin gets a link, with PUBLIC_ORIGIN in front when it 
     await s.close();
   }
 });
+
+test("using an invite link tells the owner's open tabs, so the share stops showing as waiting", async () => {
+  const s = await start();
+  try {
+    const owner = client(s.base);
+    await owner('POST', '/api/register', { email: 'owner@example.com', password: 'longenough1' });
+    await owner('PUT', '/api/budget', sampleBudget());
+    const made = await owner('POST', '/api/shares', { member: 'tab@example.com', envelopeIds: ['e1'] });
+    const ctrl = new AbortController();
+    const res = await fetch(`${s.base}/api/events`, { headers: { Cookie: owner.cookie() }, signal: ctrl.signal });
+    const reader = res.body.getReader();
+    let text = '';
+    const got = (async () => {
+      while (!text.includes('event: shared')) text += new TextDecoder().decode((await reader.read()).value);
+    })();
+    await client(s.base)('POST', '/api/register', { email: 'tab@example.com', password: 'longenough1', invite: inviteToken(made.body.invite) });
+    await Promise.race([got, new Promise((r) => setTimeout(r, 2000))]);
+    ctrl.abort();
+    assert.match(text, new RegExp(`event: shared\\ndata: \\{"shareId":"${made.body.share.id}"`));
+  } finally {
+    await s.close();
+  }
+});
