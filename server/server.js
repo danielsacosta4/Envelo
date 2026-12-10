@@ -567,12 +567,14 @@ function createApp({
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     // Leftovers from an import stopped half way (a stop or an update during
     // it): each holds a plain-text copy of an Actual budget. Only the import's
-    // own folders go; anything else in DATA_DIR/tmp stays.
+    // own folders go; anything else in DATA_DIR/tmp stays. A plain file named
+    // tmp (not a link) would make every import fail, so it goes as before.
     const importTmp = path.join(dataDir, 'tmp');
     const importDir = new RegExp(`^${IMPORT_TEMP_PREFIX}[A-Za-z0-9]{6}$`);
     let entries = [];
     try {
-      entries = fs.readdirSync(importTmp, { withFileTypes: true });
+      if (fs.lstatSync(importTmp).isFile()) fs.rmSync(importTmp, { force: true });
+      else entries = fs.readdirSync(importTmp, { withFileTypes: true });
     } catch (err) {
       if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') throw err;
     }

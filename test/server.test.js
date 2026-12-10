@@ -1155,6 +1155,21 @@ test('startup removes the folders an Actual import stopped half way left behind,
   fs.rmSync(tmp, { recursive: true });
   const s2 = await startOn(dataDir);
   await s2.close();
+  // A plain file where the import's folder goes would make every import fail: it is removed.
+  fs.writeFileSync(tmp, 'stray');
+  const s3 = await startOn(dataDir);
+  await s3.close();
+  assert.equal(fs.existsSync(tmp), false);
+  // A link there is left alone, and so is what it points to.
+  if (process.platform !== 'win32') {
+    const target = path.join(dataDir, 'kept.txt');
+    fs.writeFileSync(target, 'mine');
+    fs.symlinkSync(target, tmp);
+    const s4 = await startOn(dataDir);
+    await s4.close();
+    assert.equal(fs.lstatSync(tmp).isSymbolicLink(), true);
+    assert.equal(fs.readFileSync(target, 'utf8'), 'mine');
+  }
 });
 
 test('the daily backup is taken before the first write of the day', async () => {
