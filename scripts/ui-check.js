@@ -5606,6 +5606,35 @@ check('late-save-answer-after-sign-out', async (page, ctx) => {
   }
 });
 
+// Review of the status strip (WCAG 2.4.11): with the strip and a long error showing on a phone, a
+// field reached with the keyboard is scrolled clear of them, never left underneath.
+check('focus-clear-of-save-strip', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.theme !== 'light' || ctx.width !== 390) return;
+  await withFakeSaves(page, (route) => coJson(route, { error: 'This budget has data Envelo cannot accept: a fictional refusal for the check, long enough to wrap onto a second line on a phone.' }, 400), async () => {
+    const inputs = page.locator('#envelope-rows input[data-env]:visible');
+    const n = await inputs.count();
+    await setAssigned(page, n - 1, '7.77');
+    await page.waitForSelector('#error:not([hidden])', { timeout: 4000 });
+    await page.waitForTimeout(300);
+    await inputs.nth(n - 1).focus();
+    const hidden = [];
+    for (let k = 0; k < 25; k++) {
+      await page.keyboard.press('Shift+Tab');
+      await page.waitForTimeout(60);
+      const r = await page.evaluate(() => {
+        const a = document.activeElement;
+        if (!a || a === document.body || a.closest('#error, #save-status')) return null;
+        const b = a.getBoundingClientRect();
+        const e = document.getElementById('error');
+        const cover = Math.max(document.getElementById('save-status').getBoundingClientRect().bottom, e.hidden ? 0 : e.getBoundingClientRect().bottom);
+        return { what: `${a.tagName} ${(a.getAttribute('aria-label') || a.textContent || '').trim().slice(0, 30)}`, top: Math.round(b.top), cover: Math.round(cover) };
+      });
+      if (r && r.top < r.cover - 1) hidden.push(`${r.what} at ${r.top} under ${r.cover}`);
+    }
+    if (hidden.length) throw new Error(`${hidden.length} focused fields under the strip and banner: ${hidden.slice(0, 3).join('; ')}`);
+  });
+});
+
 // ---- runner ----
 
 // 0.4.1 CSS-STUDIO: every text input shows a focus indicator (outline, ring or border change) that stands

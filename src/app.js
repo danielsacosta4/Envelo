@@ -220,11 +220,16 @@
     if (el.textContent !== text) el.textContent = text;
     el.classList.toggle('bad', !!saveIssue);
   }
-  // The error banner sticks below the status strip, however tall the strip is.
+  // The error banner sticks below the status strip, however tall the strip is, and a field reached
+  // with the keyboard scrolls clear of both (status.css uses the heights for scroll-padding-top).
   if (window.ResizeObserver && $('#save-status')) {
-    new ResizeObserver(() => {
-      document.documentElement.style.setProperty('--save-status-h', `${$('#save-status').offsetHeight}px`);
-    }).observe($('#save-status'));
+    const ro = new ResizeObserver(() => {
+      const root = document.documentElement.style;
+      root.setProperty('--save-status-h', `${$('#save-status').offsetHeight}px`);
+      root.setProperty('--save-error-h', `${$('#error').hidden ? 0 : $('#error').offsetHeight}px`);
+    });
+    ro.observe($('#save-status'));
+    ro.observe($('#error'));
   }
   window.addEventListener('offline', renderSaveStatus);
 

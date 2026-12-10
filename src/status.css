@@ -23,6 +23,9 @@
   position: sticky; top: var(--save-status-h, 0px); z-index: 40;
   max-height: 40vh; overflow-y: auto; overscroll-behavior: contain;
 }
+/* A field reached with the keyboard scrolls clear of both, never stays underneath (WCAG 2.4.11).
+   The heights are measured by app.js. */
+html { scroll-padding-top: calc(var(--save-status-h, 0px) + var(--save-error-h, 0px) + 8px); }
 
 @media print {
   .save-status { display: none !important; }
