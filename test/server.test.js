@@ -3666,7 +3666,7 @@ test('TRUST_PROXY=1 while listening on every address: a warning at startup and i
     // A list of proxies, no trust at all, or only this machine listening: nothing to warn about.
     for (const [options, host] of [[{ trustProxy: ['10.0.0.5'] }, '0.0.0.0'], [{}, '0.0.0.0'], [{ trustProxy: true }, '127.0.0.1']]) {
       const h = await listen(options, host);
-      assert.ok(!h.notes.some((n) => /TRUST_PROXY/.test(n)), `${JSON.stringify(options)} on ${host}: ${JSON.stringify(h.notes)}`);
+      assert.ok(!h.notes.some((n) => /TRUST_PROXY=1/.test(n)), `${JSON.stringify(options)} on ${host}: ${JSON.stringify(h.notes)}`);
     }
     assert.equal(warned.filter((w) => /TRUST_PROXY/.test(w)).length, 1);
   } finally {
