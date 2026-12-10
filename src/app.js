@@ -194,6 +194,15 @@
     if (!c.byMonth.has(m)) c.byMonth.set(m, B.streaks(budget, m));
     return c.byMonth.get(m);
   }
+  // The budget as JSON, once per change: the save sends it, the copy kept on this device stores
+  // it, and the next change keeps it to undo (or to go back to if the change fails).
+  const jsonCache = { budget: null, changeCount: -1, text: '' };
+  function budgetJSON() {
+    if (jsonCache.budget !== budget || jsonCache.changeCount !== changeCount) {
+      Object.assign(jsonCache, { budget, changeCount, text: JSON.stringify(budget) });
+    }
+    return jsonCache.text;
+  }
 
   function scheduleSave() {
     // Every change is saved through here: a group it added gets its colour now,
@@ -204,15 +213,6 @@
     if (!conflictPending) setSync('Saving…');
     clearTimeout(saveTimer);
     saveTimer = setTimeout(flush, 300);
-  }
-  // The budget as JSON, once per change: the save sends it, the copy kept on this device stores
-  // it, and the next change keeps it to undo (or to go back to if the change fails).
-  const jsonCache = { budget: null, changeCount: -1, text: '' };
-  function budgetJSON() {
-    if (jsonCache.budget !== budget || jsonCache.changeCount !== changeCount) {
-      Object.assign(jsonCache, { budget, changeCount, text: JSON.stringify(budget) });
-    }
-    return jsonCache.text;
   }
 
   async function flush() {
