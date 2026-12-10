@@ -2190,14 +2190,21 @@
 
   // Settings' "Print this month's budget": the Budget view of this month is what prints (the
   // print styles show only that view), and the page goes back to where it was afterwards.
+  // Only one return is ever pending: a new print replaces it, and if afterprint never comes,
+  // the next key press or click on the page drops it.
+  let dropPrintReturn = null;
   function printBudget(btn) {
+    if (dropPrintReturn) dropPrintReturn();
     const back = { view: currentView, month, scroll: window.scrollY };
     if (back.view === 'budget' && back.month === thisMonth()) { window.print(); return; }
-    let done = false;
-    const restore = () => {
-      if (done) return;
-      done = true;
+    const drop = () => {
       window.removeEventListener('afterprint', restore);
+      document.removeEventListener('keydown', drop, true);
+      document.removeEventListener('click', drop, true);
+      if (dropPrintReturn === drop) dropPrintReturn = null;
+    };
+    const restore = () => {
+      drop();
       if (currentView !== 'budget' || month !== thisMonth()) return; // moved on meanwhile
       currentView = back.view;
       month = back.month;
@@ -2205,11 +2212,16 @@
       window.scrollTo(0, back.scroll);
       if (btn && btn.isConnected && btn.getClientRects().length) btn.focus({ preventScroll: true });
     };
+    dropPrintReturn = drop;
     window.addEventListener('afterprint', restore);
     currentView = 'budget';
     month = thisMonth();
     render();
     window.print();
+    if (dropPrintReturn === drop) {
+      document.addEventListener('keydown', drop, true);
+      document.addEventListener('click', drop, true);
+    }
   }
 
   // Buttons that redraw themselves give focus back after the change, so it never falls to the

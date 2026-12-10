@@ -4117,8 +4117,31 @@ check('print-from-settings', async (page, ctx) => {
     await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
     await page.waitForFunction(() => !document.getElementById('view-settings').hidden && document.getElementById('view-budget').hidden, null, { timeout: 3000 })
       .catch(() => { throw new Error('did not go back to Settings after printing'); });
+    // A browser that never sends afterprint: once the page is used again (a key, or a click, even
+    // a synthetic one), the pending return is dropped, so a later print or afterprint does not
+    // jump back to Settings.
+    const go = (v) => page.evaluate((x) => { const els = [...document.querySelectorAll(`[data-view="${x}"]`)]; (els.find((e) => e.offsetParent) || els[0]).click(); }, v);
+    const where = () => page.evaluate(() => ({ budget: !document.getElementById('view-budget').hidden, settings: !document.getElementById('view-settings').hidden }));
+    for (const use of ['a key press', 'clicks']) {
+      if ((await where()).budget) await go('settings');
+      await page.evaluate(() => { window.__printed = null; });
+      await page.locator('#view-settings [data-action="print"]').click();
+      if (!await page.evaluate(() => !!window.__printed)) throw new Error('window.print was not called again');
+      if (use === 'a key press') await page.keyboard.press('Shift');
+      else { await go('reports'); await go('budget'); }
+      await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+      await page.waitForTimeout(100);
+      const v = await where();
+      if (!v.budget || v.settings) throw new Error(`a later afterprint went back to Settings after ${use} on the page`);
+    }
   } finally {
-    await page.evaluate(() => { window.print = window.__realPrint; });
+    await page.evaluate(() => {
+      window.print = window.__realPrint;
+      if (document.getElementById('view-settings').hidden) {
+        const els = [...document.querySelectorAll('[data-view="settings"]')];
+        (els.find((e) => e.offsetParent) || els[0]).click();
+      }
+    });
   }
 });
 
