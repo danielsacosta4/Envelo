@@ -7990,6 +7990,50 @@ check('undo-shortcut-on-toast-returns-focus', async (page, ctx) => {
   });
 });
 
+// ---- 0.4.2 APPFLOWS, second review ----
+
+// Second review, minor 2: a save sent online whose answer is lost because the connection drops while
+// it is on the way. The server took it, so once back online the next save's 409 is this tab's own
+// copy: nothing is asked, and both edits (one made offline) reach the server.
+check('lost-answer-when-connection-drops-no-conflict', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const B = require('../src/budget.js');
+  const api = new URL(page.url()).origin;
+  const u = await ownAccount(api, 'lostwifi', null, 'lostreload');
+  const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addCookies(u.cookieFor(api));
+  const p = await context.newPage();
+  const set = async (name, v) => { const i = p.locator(`#envelope-rows input[data-env="${u.ids[name]}"]`); await i.fill(v); await i.press('Tab'); };
+  try {
+    await p.goto(`${api}/`);
+    await p.waitForSelector('#app:not([hidden])', { timeout: 8000 });
+    await p.waitForTimeout(500);
+    let lost = 0;
+    await p.route('**/api/budget', async (route) => {
+      if (route.request().method() !== 'PUT' || lost) return route.continue();
+      lost++;
+      await route.fetch().catch(() => {}); // it reaches the server...
+      await context.setOffline(true); // ...the connection drops...
+      await p.waitForFunction(() => navigator.onLine === false, null, { timeout: 2000 }).catch(() => {});
+      await route.abort('internetdisconnected'); // ...and the page never hears back
+    });
+    await set('Groceries', '415');
+    await p.waitForFunction(() => /^Offline/.test(document.getElementById('save-status').textContent), null, { timeout: 4000 })
+      .catch(() => { throw new Error('fixture: the connection did not drop with the save on its way'); });
+    await set('Rent', '779');
+    await p.waitForTimeout(450); // sent 300 ms after the edit, and failed: offline
+    await context.setOffline(false);
+    await p.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent) || document.getElementById('conflict-dialog').open, null, { timeout: 9000 })
+      .catch(async () => { throw new Error(`not saved: ${await p.evaluate(() => document.getElementById('sync').textContent)}`); });
+    if (await p.evaluate(() => document.getElementById('conflict-dialog').open)) throw new Error('a save whose answer was lost when the connection dropped asks "Changed on another device" once back online');
+    const s = B.fromJSON((await u.server()).budget);
+    const got = [B.assignedIn(s, u.month, u.ids.Groceries), B.assignedIn(s, u.month, u.ids.Rent)];
+    if (got[0] !== 41500 || got[1] !== 77900) throw new Error(`the server has Groceries ${got[0]} and Rent ${got[1]}, not 41500 and 77900`);
+  } finally {
+    await context.close();
+  }
+});
+
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
   const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });

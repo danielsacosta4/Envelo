@@ -381,10 +381,10 @@
         return;
       }
       dirty = true;
-      // No answer, or a failure on the way back: the server may have saved it all the same. Not a
-      // send made offline (it never left the device). The oldest stays whatever follows: every
-      // later copy is built on it, and the server may hold it.
-      if ((!err.status || err.status >= 500) && online && navigator.onLine !== false) {
+      // No answer, or a failure on the way back: the server may have saved it all the same, even
+      // when the connection dropped on the way. Not a send made offline (it never left the device).
+      // The oldest stays whatever follows: every later copy is built on it, and the server may hold it.
+      if ((!err.status || err.status >= 500) && online) {
         const sent = textHash(body);
         if (!lostSends.includes(sent)) {
           lostSends = lostSends.concat(sent);
