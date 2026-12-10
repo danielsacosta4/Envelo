@@ -123,7 +123,7 @@ Environment variables:
 | `HOST`           | `0.0.0.0`      | Interface to bind to                                 |
 | `DATA_DIR`       | `./data`       | Where accounts and budgets are stored                |
 | `SECURE_COOKIES` | unset          | Set to `1` to always add `Secure` to the session cookie |
-| `TRUST_PROXY`    | unset (`1` in the installers) | Behind a reverse proxy: take client addresses and HTTPS from `X-Forwarded-For` / `X-Forwarded-Proto` (secure cookies and HSTS then follow automatically). `1` trusts these headers from any connection; a comma-separated list of the proxy's addresses (`TRUST_PROXY=10.0.0.5`, e.g. the Nginx Proxy Manager container) trusts them only from those, which is safer, and also frees those addresses from the per-address connection limit (with `1`, only a proxy on the same machine is freed; see Security notes). Anything else (`yes`, a range like `10.0.0.0/8`) stops the server with an error. Leave unset when browsers reach Envelo directly. The Proxmox installer accepts it as an environment variable (`TRUST_PROXY=10.0.0.5 bash -c ...`); `update` keeps it, and you can change it later in `/etc/envelo/envelo.env` |
+| `TRUST_PROXY`    | unset (`1` in the installers) | Behind a reverse proxy: take client addresses and HTTPS from `X-Forwarded-For` / `X-Forwarded-Proto` (secure cookies and HSTS then follow automatically). `1` trusts these headers from any connection; a comma-separated list of the proxy's addresses (`TRUST_PROXY=10.0.0.5`: the address the proxy's connections come from, which for Nginx Proxy Manager in Docker is the Docker host's; see Security notes) trusts them only from those, which is safer, and also frees those addresses from the per-address connection limit (with `1`, only a proxy on the same machine is freed; see Security notes). Anything else (`yes`, a range like `10.0.0.0/8`) stops the server with an error. Leave unset when browsers reach Envelo directly. The Proxmox installer accepts it as an environment variable (`TRUST_PROXY=10.0.0.5 bash -c ...`); `update` keeps it, and you can change it later in `/etc/envelo/envelo.env` |
 | `PUBLIC_ORIGIN`  | unset          | The address people open Envelo at, like `https://budget.example.com` (no path), for when a proxy rewrites `Host` and older browsers (Safari) get "This request did not come from Envelo". The Proxmox installer accepts it as an environment variable (`PUBLIC_ORIGIN=https://budget.example.com bash -c ...`; a trailing `/` is dropped). In a container install you can also set it in `/etc/envelo/envelo.env`; `update` keeps it |
 | `REGISTRATION`   | `invite`       | Who may create an account after the first one: `open`, `invite` or `closed` |
 | `RECEIPT_QUOTA_MB` | `200`        | Space for photos and PDFs per person                 |
@@ -333,7 +333,8 @@ data, and it never appears in answers or logs.
 
 - Serve Envelo over **HTTPS** before using it outside your home network. The
   server speaks plain HTTP. Put a reverse proxy with a certificate in front and
-  **set `TRUST_PROXY` to the proxy's own address** (`TRUST_PROXY=10.0.0.5`, in
+  **set `TRUST_PROXY` to the proxy's address** (which one: see below;
+  `TRUST_PROXY=10.0.0.5`, in
   `/etc/envelo/envelo.env`, then `systemctl restart envelo`). The installers set
   `TRUST_PROXY=1`, which works but is weaker: anyone who reaches Envelo's port
   directly can pretend to be someone else, and a proxy on another machine
@@ -343,6 +344,22 @@ data, and it never appears in answers or logs.
   up to 50 MB, or large budgets can't be saved (nginx:
   `client_max_body_size 50m;`, which Nginx Proxy Manager takes under the
   host's Advanced tab).
+- **The address for `TRUST_PROXY`** is the one the proxy's connections come
+  from, as Envelo sees them. That is not always the proxy's own IP.
+  - Nginx Proxy Manager in Docker, with Envelo on another machine or
+    container: Docker sends NPM's connections from the Docker host's address.
+    Put the Docker host's IP in `TRUST_PROXY`, not the NPM container's IP
+    (such as `172.17.0.2`).
+  - To check it, open Envelo through the proxy. Then, on the Envelo machine,
+    run `ss -tn state established '( sport = :80 )'` (use Envelo's port: 80
+    in the Proxmox install, 3000 by default). The Peer Address column shows
+    the proxy's address. Envelo does not log visitors' addresses:
+    `journalctl -u envelo` shows only start-up and errors.
+  - A wrong address means the proxy is not trusted. Envelo then ignores its
+    `X-Forwarded-Proto`, takes every request for plain HTTP and stops marking
+    the session cookie `Secure` (unless `SECURE_COOKIES=1`), with no HSTS.
+    It also ignores `X-Forwarded-For`, so all your visitors count as one
+    address for the sign-in and connection limits.
 - **Sign-up is invite-only** after the first account. Invite people in
   Settings, by sharing envelopes with them, or with `envelo invite <email>`:
   each gives a one-time link for that email, shown once, which you send them
@@ -360,12 +377,15 @@ data, and it never appears in answers or logs.
   in. IPv6 clients count by their /64. `envelo unlock <email>` clears an account's counts.
   An attempt counts from the moment it starts, so requests sent all at once
   are limited exactly like ones sent one by one ("Too many attempts at once"
-  while earlier ones are still being checked). At most two password checks
-  run at a time and 16 more wait their turn (a second or two at most), so a
-  burst of sign-ins slows only sign-ins, never the rest of the app. Any more
-  are turned away at once with "Envelo is busy checking other sign-ins. Try
-  again in a moment." (503, with `Retry-After`); that is not a failed attempt.
-  The same goes for sign-ups and password changes.
+  while earlier ones are still being checked).
+- **Busy**: every password hash goes through one queue: sign-ins, sign-ups,
+  password changes, the password checks inside the app and admin resets.
+  At most two hashes run at a time and 16 more wait their turn (a
+  second or two at most). A burst of them slows only these, never the rest of
+  the app. Any more are turned away at once with "Envelo is busy checking
+  other sign-ins. Try again in a moment." (503, with `Retry-After`). A
+  sign-up or a password change gets this message too: it counts toward the
+  same limit. It is not a failed attempt.
 - **Connections**: one client address (IPv6: one /64) may hold 200
   connections at once, far more than a household's browsers use, and all
   addresses together 2,000, so no single device can keep the others out. A
