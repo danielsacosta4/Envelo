@@ -2042,7 +2042,7 @@ async function withCompany(page, ctx, opts, fn) {
     for (const [match, handler] of routes) await page.unroute(match, handler);
     await page.waitForTimeout(400); // longer than the app's 300 ms save delay
     await page.evaluate(() => {
-      try { for (const k of Object.keys(localStorage)) if (/^envelo\.(pending\.|iva|profit|crmOn)/.test(k)) localStorage.removeItem(k); } catch { /* ignore */ }
+      try { for (const k of Object.keys(localStorage)) if (/^envelo\.(pending\.|iva|profit|nav\.company)/.test(k)) localStorage.removeItem(k); } catch { /* ignore */ }
     });
     await reload();
     await page.unroute(isBudget, swallow);
@@ -9396,6 +9396,48 @@ check('focus-after-page-change-pointer', async (page, ctx) => {
     await mock.done();
   }
   if (bad.length) throw new Error(`after a page change, ${bad.join('; ')}`);
+});
+
+// FINAL UI m3: Company has one sidebar hint (envelo.nav.company.<email>, like Shared's): Company shows at first paint
+// after a reload, before the server answers, and the hint goes on sign-out. Signing out and in are mocked.
+check('company-nav-one-key', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  const me = await page.evaluate(async () => (await (await fetch('/api/me')).json()).user);
+  await withCompany(page, ctx, {}, async (st) => {
+    const keys = () => page.evaluate(() => Object.keys(localStorage).filter((k) => /^envelo\.(nav\.company|crmOn)/.test(k)).sort().join());
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    const on = await keys();
+    if (on !== `envelo.nav.company.${me.email}`) throw new Error(`with the CRM connected the Company keys are ${on || 'none'}`);
+    const isCrm = (u) => u.pathname === '/api/crm';
+    const hold = () => {}; // GET /api/crm never answers
+    await page.route(isCrm, hold);
+    try {
+      await st.reload();
+      const shown = await page.evaluate(() => [...document.querySelectorAll('.nav-company')].some((e) => !e.hidden && e.getClientRects().length));
+      if (!shown) throw new Error('after a reload Company is not in the sidebar until the server answers');
+    } finally {
+      await page.unroute(isCrm, hold);
+    }
+    await st.reload();
+    const auth = [
+      [(u) => u.pathname === '/api/logout', (route) => coJson(route, { ok: true })],
+      [(u) => u.pathname === '/api/login', (route) => coJson(route, { user: me })],
+    ];
+    for (const [m, h] of auth) await page.route(m, h);
+    try {
+      await page.evaluate(() => document.querySelector('[data-action="logout"]').click());
+      await page.waitForSelector('#auth:not([hidden])', { timeout: 4000 });
+      const off = await keys();
+      if (off) throw new Error(`after signing out the Company keys are still ${off}`);
+      await page.fill('#auth-form input[name="email"]', me.email);
+      await page.fill('#auth-password', 'fictional-password-1');
+      await page.click('#auth-submit');
+      await page.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    } finally {
+      for (const [m, h] of auth) await page.unroute(m, h);
+    }
+  });
 });
 
 main().catch((err) => { console.error(err); process.exit(1); });

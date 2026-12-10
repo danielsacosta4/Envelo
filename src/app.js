@@ -6428,10 +6428,8 @@
 
   const readKey = (k, fallback) => { try { return localStorage.getItem(k) || fallback; } catch { return fallback; } };
   const writeKey = (k, v) => { try { localStorage.setItem(k, v); } catch { /* applies until reload */ } };
-  const dropKey = (k) => { try { localStorage.removeItem(k); } catch { /* ignore */ } };
-  // Whether this account's CRM was connected when last seen on this device: offline, the menu
-  // keeps its Company item and the page says it is offline (VS-14).
-  const crmOnKey = () => `envelo.crmOn.${account ? account.email : ''}`;
+  // Whether this account's CRM was connected when last seen on this device is the sidebar's Company hint
+  // (rememberNav): offline, the menu keeps its Company item and the page says it is offline (VS-14).
   // A request that never reached the server (fetch rejects), as opposed to an answer with an error.
   const isOffline = (err) => !!err && !err.status
     && (navigator.onLine === false || (err.name === 'TypeError' && /fetch|network|load failed/i.test(String(err.message))));
@@ -6497,7 +6495,6 @@
     crmUnreachable = '';
     showCompanyNav(crm.configured);
     rememberNav('company', !!crm.configured);
-    if (account) { if (crm.configured) writeKey(crmOnKey(), '1'); else dropKey(crmOnKey()); }
     const field = $('#crm-url');
     if (crm.url && !crmUrlEdited && document.activeElement !== field) field.value = String(crm.url).replace(/\/$/, '');
     // Nothing from another CRM is shown (I9): after the address changes, or once the server says
@@ -6538,7 +6535,7 @@
     if (!account) return;
     const epoch = crmEpoch;
     // Connected when last seen here: the menu item shows before the server answers (and offline).
-    if (!crmKnown && readKey(crmOnKey(), '') === '1') showCompanyNav(true);
+    if (!crmKnown && readKey(navHintKey('company', account.email), '') === '1') showCompanyNav(true);
     try {
       const status = await api('GET', '/api/crm');
       if (epoch !== crmEpoch) return;
