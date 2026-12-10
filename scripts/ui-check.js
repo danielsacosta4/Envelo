@@ -3072,6 +3072,190 @@ check('classic-dark-contrast', async (page, ctx) => {
   if (bad.length) throw new Error(`${bad.length} low-contrast: ${bad.slice(0, 8).join('; ')}`);
 });
 
+// ---- 0.4.1 CSS-BASE ----
+const setSize = async (page, w, h = 900) => { await page.setViewportSize({ width: w, height: h }); await page.waitForTimeout(150); };
+
+// I27: an amount never breaks inside the number ("€10,890." / "00", "-" / "€1,178.50").
+check('money-no-midword-wrap', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width !== 1440 || ctx.theme !== 'light') return;
+  try {
+    for (const w of [320, 375, 1024, 1200, 1280, 1399]) {
+      await setSize(page, w);
+      const bad = await page.evaluate(() => {
+        const lines = (el) => { const rg = document.createRange(); rg.selectNodeContents(el); return new Set([...rg.getClientRects()].map((x) => Math.round(x.top))).size; };
+        const money = [...document.querySelectorAll('#kpis .amount, #envelope-rows .gh .tot, #envelope-rows .c.spent, #envelope-rows .chip')]
+          .filter((e) => e.getClientRects().length && /\d/.test(e.textContent));
+        return money.filter((e) => lines(e) > 1).map((e) => `${e.className.split(' ')[0]} "${e.textContent.trim()}"`);
+      });
+      if (bad.length) throw new Error(`${w}px: ${bad.length} amounts wrap: ${bad.slice(0, 4).join('; ')}`);
+      // The same rule holds for a larger number.
+      const big = await page.evaluate(() => {
+        const lines = (el) => { const rg = document.createRange(); rg.selectNodeContents(el); return new Set([...rg.getClientRects()].map((x) => Math.round(x.top))).size; };
+        const out = [];
+        for (const e of document.querySelectorAll('#kpis .amount, #envelope-rows .c.spent')) {
+          if (!e.getClientRects().length) continue;
+          const old = e.textContent;
+          e.textContent = e.matches('.amount') ? '€108,900.00' : '-€75,000.00';
+          if (lines(e) > 1) out.push(e.textContent);
+          e.textContent = old;
+        }
+        return out;
+      });
+      if (big.length) throw new Error(`${w}px: larger amounts wrap: ${big.slice(0, 3).join('; ')}`);
+    }
+  } finally { await setSize(page, ctx.width); }
+});
+
+// I28: the toast and the update bar clear the bottom tabs, and are full width on phones.
+check('toast-clear-of-tabs', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width !== 1440 || ctx.theme !== 'light') return;
+  try {
+    for (const w of [390, 600, 768, 880]) {
+      await setSize(page, w, 800);
+      const r = await page.evaluate(() => {
+        let t = document.getElementById('toast');
+        if (!t) { t = document.createElement('div'); t.id = 'toast'; t.className = 'toast'; document.body.append(t); }
+        t.innerHTML = '<span>Rent: €750.00 → €12.00</span><button type="button">Undo</button>';
+        t.classList.add('show');
+        const bar = document.createElement('div'); bar.className = 'update-bar'; bar.innerHTML = '<span>Envelo 0.4.1 is ready. This page is still running 0.4.0.</span><button type="button" class="btn sm">Reload</button>';
+        document.body.append(bar);
+        return new Promise((res) => setTimeout(() => {
+          const box = (el) => { const b = el.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, w: b.width }; };
+          const out = { toast: box(t), bar: box(bar), nav: box(document.querySelector('.bottom-nav')), iw: innerWidth };
+          t.classList.remove('show'); bar.remove();
+          res(out);
+        }, 400));
+      });
+      if (r.toast.bottom > r.nav.top - 2) throw new Error(`${w}px: toast bottom ${Math.round(r.toast.bottom)} reaches the tabs at ${Math.round(r.nav.top)}`);
+      if (w <= 700) {
+        for (const k of ['toast', 'bar']) {
+          if (r[k].w < r.iw - 40) throw new Error(`${w}px: ${k} is ${Math.round(r[k].w)}px wide, expected about ${r.iw - 32}`);
+          if (r[k].left < 0 || r[k].right > r.iw) throw new Error(`${w}px: ${k} leaves the screen`);
+        }
+      }
+    }
+  } finally { await setSize(page, ctx.width); }
+});
+
+// I26: iPhone safe areas (CDP inset override): nothing sits under the status bar or the notch.
+check('safe-area-insets', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width !== 1440 || ctx.theme !== 'light') return;
+  const cdp = await page.context().newCDPSession(page);
+  const goView = (v) => page.evaluate((view) => { const els = [...document.querySelectorAll(`[data-view="${view}"]`)]; (els.find((e) => e.offsetParent) || els[0]).click(); }, v);
+  try {
+    // Portrait: top 59, bottom 34.
+    await setSize(page, 390, 844);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 59, bottom: 34, left: 0, right: 0 } });
+    for (const v of ['settings', 'loans', 'budget']) {
+      await goView(v);
+      await page.waitForTimeout(300);
+      await page.evaluate(() => scrollTo(0, 0));
+      const top = await page.evaluate(() => {
+        const sec = [...document.querySelectorAll('main.layout, section.layout')].find((e) => !e.hidden);
+        const head = document.getElementById('page-head');
+        const els = [...(head && !head.hidden ? head.querySelectorAll('h1, button') : []), ...sec.querySelectorAll('h1, h2, h3, button, input, select, .card, .kpi')]
+          .filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; });
+        return Math.min(...els.map((e) => e.getBoundingClientRect().top));
+      });
+      if (top < 59) throw new Error(`${v}: first element at y=${Math.round(top)}, under the 59px status bar`);
+    }
+    await page.evaluate(() => document.querySelector('.bottom-nav [data-action="new-tx"]').click());
+    await page.waitForTimeout(500);
+    const head = await page.evaluate(() => { const d = document.querySelector('dialog[open]'); const b = d.querySelector('.drawer-head h2, h2').getBoundingClientRect(); const c = d.querySelector('.drawer-head button, .drawer-head .icon').getBoundingClientRect(); return { h: b.top, c: c.top }; });
+    if (head.h < 59 || head.c < 59) throw new Error(`drawer title y=${Math.round(head.h)}, close y=${Math.round(head.c)}, under the status bar`);
+    await page.keyboard.press('Escape');
+    // Landscape: left and right 59.
+    await setSize(page, 844, 390);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, bottom: 21, left: 59, right: 59 } });
+    for (const v of ['budget', 'settings']) {
+      await goView(v);
+      await page.waitForTimeout(300);
+      const edge = await page.evaluate(() => {
+        const nav = [...document.querySelectorAll('.bottom-nav button')].map((b) => b.getBoundingClientRect());
+        const sec = [...document.querySelectorAll('main.layout, section.layout')].find((e) => !e.hidden);
+        const inner = [...sec.querySelectorAll('.card, .group, h1, h2, .env, .env-row')].filter((e) => e.getBoundingClientRect().width > 0).map((e) => e.getBoundingClientRect());
+        const head = document.querySelector('#page-head:not([hidden]) h1');
+        return { navL: Math.min(...nav.map((r) => r.left)), navR: Math.max(...nav.map((r) => r.right)), l: Math.min(...inner.map((r) => r.left), head ? head.getBoundingClientRect().left : 999), r: Math.max(...inner.map((r) => r.right)), iw: innerWidth };
+      });
+      if (edge.navL < 59 || edge.navR > edge.iw - 59) throw new Error(`${v}: tab buttons span ${Math.round(edge.navL)}-${Math.round(edge.navR)}, inside the notch`);
+      if (edge.l < 59 || edge.r > edge.iw - 59) throw new Error(`${v}: content spans ${Math.round(edge.l)}-${Math.round(edge.r)}, inside the notch`);
+    }
+  } finally {
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, bottom: 0, left: 0, right: 0 } }).catch(() => {});
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    await setSize(page, ctx.width);
+    await goView('budget');
+  }
+});
+
+// I31: Tab never leaves the focused control under the fixed bottom tabs.
+check('focus-not-under-tabbar', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width !== 1440 || ctx.theme !== 'light') return;
+  const goView = (v) => page.evaluate((view) => { const els = [...document.querySelectorAll(`[data-view="${view}"]`)]; (els.find((e) => e.offsetParent) || els[0]).click(); }, v);
+  try {
+    await setSize(page, 390, 700);
+    for (const v of ['search', 'settings', 'budget']) {
+      await goView(v);
+      await page.waitForTimeout(300);
+      await page.evaluate(() => { scrollTo(0, 0); document.activeElement && document.activeElement.blur(); });
+      for (let i = 0; i < 70; i++) {
+        await page.keyboard.press('Tab');
+        const r = await page.evaluate(() => {
+          const a = document.activeElement; const nav = document.querySelector('.bottom-nav');
+          if (!a || a === document.body || nav.contains(a) || a.closest('dialog')) return null;
+          const b = a.getBoundingClientRect(); const n = nav.getBoundingClientRect();
+          return b.width && b.height && b.bottom > n.top + 1 && b.top < n.bottom ? `${a.tagName.toLowerCase()} "${(a.getAttribute('aria-label') || a.textContent || '').trim().slice(0, 24)}" y ${Math.round(b.top)}-${Math.round(b.bottom)} vs tabs at ${Math.round(n.top)}` : null;
+        });
+        if (r) throw new Error(`${v}: focused control sits under the tab bar: ${r}`);
+      }
+    }
+  } finally { await setSize(page, ctx.width); await goView('budget'); }
+});
+
+// I25: every view prints (not a blank sheet), with the app chrome hidden.
+check('print-any-view', async (page, ctx) => {
+  if (ctx.width !== 1440 || ctx.theme !== 'light') return;
+  await page.emulateMedia({ media: 'print' });
+  try {
+    const r = await page.evaluate((view) => {
+      const sec = document.getElementById(`view-${view}`);
+      const cs = getComputedStyle(sec);
+      const chrome = ['#sidebar', '.bottom-nav', '#page-head'].map((s) => [s, getComputedStyle(document.querySelector(s)).display]);
+      return { display: cs.display, h: sec.getBoundingClientRect().height, chrome };
+    }, ctx.view);
+    if (r.display === 'none' || r.h < 50) throw new Error(`#view-${ctx.view} prints blank (display ${r.display}, height ${Math.round(r.h)})`);
+    for (const [s, d] of r.chrome) if (d !== 'none') throw new Error(`${s} is display:${d} in print`);
+  } finally { await page.emulateMedia({ media: 'screen' }); }
+});
+
+// I29: Classic's keyboard ring reads on cream, yellow and dark surfaces (at least 3:1 for one of its two colours).
+check('classic-focus-ring', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.style !== 'classic' || ctx.width !== 1440) return;
+  const bad = await page.evaluate(() => {
+    const parse = (c) => { const m = c.match(/[\d.]+/g).map(Number); return { rgb: m.slice(0, 3), a: m.length > 3 ? m[3] : 1 }; };
+    const lum = ([r, g, b]) => [r, g, b].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+    const bgOf = (el) => { for (let e = el.parentElement; e; e = e.parentElement) { const c = parse(getComputedStyle(e).backgroundColor); if (c.a >= 1) return c.rgb; } return [255, 255, 255]; };
+    const out = [];
+    const targets = [...document.querySelectorAll('.btn, .link, .icon-text, .env-link, #side-accounts button, .recap-banner button, select, input.amt')].filter((e) => e.getClientRects().length);
+    const banner = document.querySelector('.recap-banner');
+    const extra = banner ? [...banner.querySelectorAll('button, a')].slice(0, 3) : [];
+    for (const el of targets.slice(0, 40).concat(extra)) {
+      el.focus({ focusVisible: true });
+      const cs = getComputedStyle(el);
+      const bg = bgOf(el);
+      const cols = [];
+      if (cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) >= 2) cols.push(parse(cs.outlineColor).rgb);
+      for (const m of cs.boxShadow.matchAll(/(rgba?\([^)]*\))\s+0px\s+0px\s+0px\s+([\d.]+)px/g)) cols.push(parse(m[1]).rgb);
+      const best = Math.max(0, ...cols.map((c) => ratio(c, bg)));
+      if (best < 3) out.push(`${el.tagName.toLowerCase()}.${String(el.className).split(' ')[0] || ''} "${(el.textContent || '').trim().slice(0, 14)}" ${best.toFixed(2)}`);
+      el.blur();
+    }
+    return out;
+  });
+  if (bad.length) throw new Error(`${bad.length} focus rings under 3:1: ${bad.slice(0, 5).join('; ')}`);
+});
+
 // ---- runner ----
 
 async function main() {

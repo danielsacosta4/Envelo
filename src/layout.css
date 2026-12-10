@@ -32,7 +32,7 @@
   margin: 0; padding: 0 10px 4px; font: 700 11px/1.2 var(--font-ui); letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
 }
 .side-sub { padding-top: 10px; }
-#side-accounts { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow: hidden; }
+#side-accounts { display: flex; flex-direction: column; gap: 2px; min-width: 0; } /* no overflow:hidden: it clipped the focus ring */
 .side-acct { justify-content: space-between; font-weight: 500; font-size: 13.5px; }
 .side-acct-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-acct-bal { flex: none; font-variant-numeric: tabular-nums; color: var(--muted); }
@@ -76,10 +76,14 @@
   .app-shell:not([hidden]) { display: block; }
   #sidebar { display: none; }
   .bottom-nav:not([hidden]) { display: grid; }
-  #page-head { padding: calc(16px + env(safe-area-inset-top)) 14px 0; }
+  #page-head { padding: calc(16px + env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 0 max(14px, env(safe-area-inset-left)); }
+  html { scroll-padding-bottom: calc(96px + env(safe-area-inset-bottom)); } /* a focused control scrolls clear of the fixed bottom tabs */
+  /* Pages with no month header (Settings, Loans, Company, Recap) start below the status bar. The doubled :root outranks Studio's page paddings. */
+  :root:root #page-head[hidden] ~ .layout { padding-top: calc(30px + env(safe-area-inset-top)); }
   #page-actions .btn.primary[data-action="new-tx"] { display: none; } /* the + tab adds a transaction */
 }
 @media (max-width: 700px) {
+  :root:root #page-head[hidden] ~ .layout { padding-top: calc(18px + env(safe-area-inset-top)); }
   #page-head { gap: 10px; }
   #page-head .month-nav { flex: 1 1 100%; }
   #page-head .month-nav h1 { flex: 1; text-align: center; font-size: 24px; }
@@ -94,17 +98,19 @@
 #kpis.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 16px 32px 0; max-width: 1320px; margin: 0 auto; }
 #kpis.kpis[hidden] { display: none; }
 #kpis .kpi {
-  position: relative; min-width: 0; padding: 14px 16px; background: var(--card); color: var(--ink);
+  position: relative; min-width: 0; container-type: inline-size; padding: 14px 16px; background: var(--card); color: var(--ink);
   border: var(--bw-thin) solid var(--edge); border-radius: var(--radius-lg); box-shadow: none; transition: background .3s;
 }
 #kpis .label { font: 700 11px/1.2 var(--font-ui); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
-#kpis .amount { margin: 6px 0 4px; font: var(--display-style) var(--display-weight) 28px/1.1 var(--font-num); letter-spacing: var(--display-track); font-variant-numeric: lining-nums; overflow-wrap: anywhere; }
+#kpis .amount { margin: 6px 0 4px; font: var(--display-style) var(--display-weight) 28px/1.1 var(--font-num); letter-spacing: var(--display-track); font-variant-numeric: lining-nums; overflow-wrap: normal; white-space: nowrap; }
+/* An amount stays on one line: the type scales with the card instead of breaking mid-number. */
+#kpis .amount { font-size: clamp(14px, calc(100cqw / 6.2), 28px); }
 #kpis .amount.neg { color: var(--bad); }
 #kpis small { color: var(--muted); font: 500 12px/1.3 var(--font-ui); }
 /* Ready to Assign: coral in Studio, the yellow poster card in Classic; red when negative, green at zero. */
 #kpis .kpi.rta { --on-coral: #161616; background: var(--coral); color: var(--on-coral); border-color: var(--coral); }
 #kpis .kpi.rta .label { color: inherit; }
-#kpis .kpi.rta .amount { font-size: 34px; }
+#kpis .kpi.rta .amount { font-size: clamp(14px, calc(100cqw / 6.2), 34px); }
 :root[data-style="classic"] #kpis .kpi.rta { background: var(--yellow); color: #161616; border-color: var(--edge); box-shadow: calc(var(--shadow-x) * 0.75) calc(var(--shadow-y) * 0.75) 0 var(--shadow); }
 #kpis .kpi.rta.neg, :root[data-style="classic"] #kpis .kpi.rta.neg { background: var(--card); color: var(--bad); border-color: var(--bad); }
 #kpis .kpi.rta.neg .label, #kpis .kpi.rta.neg .amount { color: var(--bad); opacity: 1; }
@@ -126,8 +132,8 @@
 
 @media (min-width: 900px) and (max-width: 1199px) { #kpis.kpis { padding: 16px 24px 0; } }
 @media (max-width: 899px) {
-  #kpis.kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 12px 14px 0; gap: 10px; }
-  #kpis .amount, #kpis .kpi.rta .amount { font-size: 22px; }
+  #kpis.kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 12px max(14px, env(safe-area-inset-right)) 0 max(14px, env(safe-area-inset-left)); gap: 10px; }
+  #kpis .amount, #kpis .kpi.rta .amount { font-size: clamp(13px, calc(100cqw / 6.2), 22px); }
 }
 
 /* Envelope table (both styles): a long name truncates instead of pushing the numbers out. */
@@ -158,7 +164,7 @@
 /* 1200-1399px: the inspector column takes 316px, so the table gets its tightest columns. */
 @media (min-width: 1200px) and (max-width: 1399px) {
   #view-budget.layout { padding-left: 16px; padding-right: 16px; }
-  #envelope-rows .gh, #envelope-rows .env { grid-template-columns: minmax(120px, 1fr) 88px 72px 100px 128px; gap: 8px; }
+  #envelope-rows .gh, #envelope-rows .env { grid-template-columns: minmax(120px, 1fr) 88px 84px 100px 116px; gap: 8px; }
   #envelope-rows .env, #envelope-rows .gh { padding-left: 12px; padding-right: 12px; }
   #envelope-rows .env-cell { gap: 8px; }
   :root #view-budget #envelope-rows input.amt { width: 100%; }
@@ -326,4 +332,4 @@
   :root[data-theme="dark"][data-style="classic"] .chip.neg, :root[data-style="classic"]:not([data-theme="light"]) .chip.neg { color: #fff; }
 }
 @media print { :root[data-style="classic"] #kpis .kpi.rta { transform: none; } }
-@media (min-width: 900px) and (max-width: 1199px) { :root[data-style="classic"] #kpis .kpi.rta .amount { font-size: 28px; } }
+@media (min-width: 900px) and (max-width: 1199px) { :root[data-style="classic"] #kpis .kpi.rta .amount { font-size: clamp(14px, calc(100cqw / 6.2), 28px); } }
