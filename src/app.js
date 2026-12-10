@@ -5891,8 +5891,8 @@
   });
 
   // What was spent from the IVA envelope. Finance counts a return as paid only when one of
-  // these (or all of them in its window) is exactly its payment, so other spending from the
-  // same envelope never makes IVA look paid. Null without an envelope.
+  // these, in its window, is exactly its payment, so other spending from the same envelope
+  // never makes IVA look paid. Null without an envelope.
   function ivaPayments(env, today) {
     if (!env) return null;
     return budget.transactions.filter((t) => t.envelopeId === env.id && t.amount < 0 && !t.transferId && t.date <= today)
@@ -5900,8 +5900,9 @@
   }
 
   // When the IVA tile's amount is to be paid. Each return keeps its own deadline, so
-  // "pay by 25 Feb" for one, or "€186.00 by 25 Feb · €500.00 by 25 May" for several;
-  // an overdue one "was due 25 Nov".
+  // "pay by 25 Feb" for one, or "€186.00 by 25 Feb" and "€500.00 by 25 May" on lines of
+  // their own for several; an overdue one "was due 25 Nov". In a narrow tile a line wraps
+  // after its amount or before an overdue date, indented, never inside an amount or a date.
   function ivaPayBy(iva, today) {
     const byDate = new Map();
     for (const p of Array.isArray(iva.toPay) ? iva.toPay : []) {
@@ -5909,13 +5910,13 @@
       byDate.set(p.paymentDeadline, (byDate.get(p.paymentDeadline) || 0) + Number(p.amount));
     }
     const dates = [...byDate.keys()].sort();
-    const by = (d) => `${d < today ? 'was due' : 'by'} ${fmtDate(d)}`;
+    const keep = (text) => esc(text).replace(/ /g, '\u00a0');
+    const by = (d) => (d < today ? `${keep('was due')} ${keep(fmtDate(d))}` : keep(`by ${fmtDate(d)}`));
     if (dates.length <= 1) {
       const d = dates[0] || iva.paymentDeadline || iva.deadline;
-      return esc(d < today ? by(d) : `pay by ${fmtDate(d)}`);
+      return d < today ? by(d) : `pay ${by(d)}`;
     }
-    // Each "€186.00 by 25 Feb" stays on one line.
-    return dates.map((d) => esc(`${eur(byDate.get(d))} ${by(d)}`.replace(/ /g, ' '))).join(' · ');
+    return dates.map((d) => `<span class="co-kpi-line">${keep(eur(byDate.get(d)))} ${by(d)}</span>`).join(' ');
   }
   function drawIva(iva, period, owing, env) {
     $('#co-iva-h').textContent = period === 'month' ? 'IVA this month' : 'IVA this quarter';
@@ -5941,8 +5942,9 @@
     // Earlier returns not yet past their payment date, each with its own deadline, and the
     // ones past it with no payment seen (for 60 days). A credit never reduces an earlier
     // payment: it goes into the next return. A payment counts as made once the IVA envelope
-    // has spent exactly that amount after the period ended; until then it reads "if not paid
-    // yet". The unpaid lines and this period's payment add up to the tile.
+    // has spent exactly that amount, in one payment, after the period ended; until then it
+    // reads "if not paid yet", or for an overdue one, which payment would clear it. The
+    // unpaid lines and this period's payment add up to the tile.
     const prev = (Array.isArray(iva.previous) ? iva.previous : []).filter((p) => p && (Number(p.due) || Number(p.carryIn)));
     const unpaid = prev.filter((p) => Number(p.payment) > 0 && !p.paid);
     const prevLine = (p) => {
@@ -5955,7 +5957,9 @@
         return `<p class="co-prev">${pname}: <b>${esc(eur(pay))}</b> paid from ${esc(env ? env.name : 'the IVA envelope')}${p.paidOn ? ` on ${esc(fmtDate(p.paidOn))}` : ''} ✓</p>`;
       }
       if (pay > 0 && p.overdue) {
-        return `<p class="co-prev co-prev-late">Overdue: <b>${esc(eur(pay))}</b> for ${pname} was due ${esc(fmtDate(p.paymentDeadline || p.filingDeadline))}, if not paid yet</p>`;
+        const seen = env ? `No payment of exactly ${esc(eur(pay))} from ${esc(env.name)} seen yet.` : 'Pick the envelope you keep IVA in to see if it was paid.';
+        const day = esc(fmtDate(p.paymentDeadline || p.filingDeadline)).replace(/ /g, ' '); // a date never splits
+        return `<p class="co-prev co-prev-late">Overdue: <b>${esc(eur(pay))}</b> for ${pname} was due ${day}. ${seen}</p>`;
       }
       if (pay > 0) {
         return `<p class="co-prev">plus <b>${esc(eur(pay))}</b> still due for ${pname} (${net ? `${net}; ` : ''}pay by ${esc(fmtDate(p.paymentDeadline || p.filingDeadline))}), if not paid yet</p>`;
@@ -5981,7 +5985,9 @@
     const aside = $('#co-iva-aside');
     // Earlier payments not seen leaving the envelope are counted, and said so.
     const unpaidSum = unpaid.reduce((s, p) => s + (Number(p.payment) || 0), 0);
-    const maybe = unpaidSum ? ` ${esc(eur(unpaidSum))} of it is for ${unpaid.map((p) => esc(periodName(p.start, p.end))).join(' and ')}, if not paid yet.` : '';
+    const names = unpaid.map((p) => esc(periodName(p.start, p.end)));
+    const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names.join('');
+    const maybe = unpaidSum ? ` ${esc(eur(unpaidSum))} of it is for ${list}, if not paid yet.` : '';
     if (owing <= 0) {
       aside.className = 'co-aside ok';
       aside.innerHTML = `<b>Nothing to set aside</b> <span>${prev.some((p) => p.paid) ? 'Earlier returns are paid. ' : ''}${due <= 0 ? 'The deductible IVA is at least the IVA charged.' : 'The credit from earlier returns covers it.'}</span>`;

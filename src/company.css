@@ -49,8 +49,10 @@
   font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
 }
 #view-company .co-kpi-value small, #view-company .co-big small { font: 500 14px/1 var(--font-ui); font-style: normal; color: var(--muted); letter-spacing: 0; }
-#view-company .co-kpi-sub { font: 500 12.5px/1.35 var(--font-ui); color: var(--muted); }
+#view-company .co-kpi-sub { font: 500 12.5px/1.35 var(--font-ui); color: var(--muted); overflow-wrap: anywhere; }
 #view-company .co-kpi-sub .co-bad { font-weight: 600; }
+/* One line per return in the IVA tile; a wrapped line is indented under its amount. */
+#view-company .co-kpi-line { display: block; padding-left: 10px; text-indent: -10px; }
 @media (max-width: 1099px) { #view-company .co-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* ---- Owed to you / Bills to pay ---- */
