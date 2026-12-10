@@ -11,7 +11,7 @@ const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
 const path = require('node:path');
-const { importActualZipJson, TEMP_PREFIX: IMPORT_TEMP_PREFIX } = require('./actual-import.js');
+const { importActualZipJson, reserveImportSlot, TEMP_PREFIX: IMPORT_TEMP_PREFIX } = require('./actual-import.js');
 const Budget = require('../src/budget.js');
 const store = require('./secure-store.js');
 const totp = require('./totp.js');
@@ -2376,17 +2376,38 @@ function createApp({
       if (!/application\/(zip|x-zip-compressed|octet-stream)/.test(String(req.headers['content-type'] || ''))) {
         throw new HttpError(415, 'Send the .zip file exported from Actual.');
       }
-      const zip = await readRaw(req, MAX_IMPORT_BYTES);
+      // A place is taken before the upload is read: a busy server says so at
+      // once instead of receiving up to 50 MB first.
+      let slot;
+      try { slot = reserveImportSlot(); } catch (err) { throw new HttpError(err.status || 503, err.message); }
+      // A client that goes away (closed tab, lost line) stops its import.
+      const gone = new AbortController();
+      let handedOver = false;
+      res.once('close', () => {
+        if (!res.writableEnded) gone.abort();
+        if (!handedOver) slot.release(); // an upload that never finished
+      });
+      let zip;
+      try {
+        zip = await readRaw(req, MAX_IMPORT_BYTES);
+      } catch (err) {
+        slot.release();
+        throw err;
+      }
       const current = db.budgets[user.email];
       let result;
       try {
         // Runs in a separate process with time and memory limits, so the
         // server keeps answering everyone else meanwhile.
+        handedOver = true;
         result = await importActualZipJson(zip, {
           currency: current && current.budget ? current.budget.currency : 'EUR',
           tmpDir: path.join(dataDir, 'tmp'),
+          slot,
+          signal: gone.signal,
         });
       } catch (err) {
+        if (err && err.code === 'ACTUAL_IMPORT_ABORTED') return; // nobody is listening
         // Messages written for people pass through; anything else (a database
         // or parser error) is logged and replaced, so internals do not leak.
         const friendly = err && err.constructor === Error && !err.code && err.message.length < 200;

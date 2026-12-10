@@ -6045,6 +6045,7 @@
     if (s.offBudgetSkipped) lines.push(`${s.offBudgetSkipped} transactions in off-budget accounts are left out.`);
     if (s.uncategorized) lines.push(`${s.uncategorized} uncategorized transactions go to an "Uncategorized" envelope.`);
     if (s.negativeBudgetsSkipped) lines.push(`${s.negativeBudgetsSkipped} negative budgeted amounts are left out.`);
+    if (s.held) lines.push(`Actual was holding ${B.formatMoney(s.held.amount, res.budget.currency)} for next month (${s.held.month}). Envelo has no holds: that money shows in Ready to Assign.`);
     lines.push('', 'This REPLACES everything currently in Envelo. Export a backup first if unsure.');
     if (!confirm(lines.join('\n'))) return;
     budget = B.fromJSON(res.budget, { trusted: true });

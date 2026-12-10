@@ -12,6 +12,15 @@
 // either is reached. Before reading, the worker checks that each table it
 // reads is a plain table (not a view, a virtual table or one with computed
 // columns) and not absurdly large.
+//
+// What the worker may read: with node:sqlite, SQLite runs inside the worker,
+// so Node's permission model (when this Node has it) lets the worker read only
+// the server's own code folder and its own temp folder, and write only that
+// temp folder: it cannot open secret.key or db.json. With the sqlite3 command
+// (what the installer's Node 18/20 uses) SQLite runs in the sqlite3 process
+// and the worker needs to start it, which the permission model would forbid
+// for everything else too, so there the worker is limited by time, memory
+// and a cleaned environment only; sqlite3 is started with fixed arguments.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -30,10 +39,11 @@ const MB = 1024 * 1024;
 // a margin.
 const IMPORT_TIMEOUT_MS = 60 * 1000;
 const IMPORT_MAX_MEMORY_MB = 640; // the worker process as a whole
-const SQLITE_MAX_HEAP = 128 * MB; // what SQLite itself may allocate
+const SQLITE_MAX_HEAP = 128 * MB; // what the sqlite3 command itself may allocate
 const MAX_ROWS = 1000000; // per table
 const MAX_RESULT_BYTES = 64 * MB; // the budget JSON the worker sends back
 const MAX_RUNNING = 2; // imports at the same time, server-wide
+const RESULT_START = '{"budget":'; // how the worker's answer begins when it worked
 const WORKER = path.join(__dirname, 'actual-import-worker.js');
 // Each import works in its own folder, made with mkdtemp from this prefix
 // (six letters and digits follow). The server removes the ones a stop left.
@@ -93,8 +103,8 @@ function readZipEntry(buf, wanted) {
 
 // Run queries against a SQLite file. Missing tables return no rows, so older
 // and newer Actual versions both work. Functions in the file's schema may only
-// be harmless ones (trusted_schema off) and SQLite's own memory is capped; a
-// sqlite3 command is killed when the deadline passes.
+// be harmless ones (trusted_schema off). The sqlite3 command's own memory is
+// capped (hard_heap_limit) and it is killed when the deadline passes.
 function openDatabase(file, engine, { deadline = Infinity } = {}) {
   let sqlite = null;
   if (engine !== 'cli') {
@@ -108,7 +118,10 @@ function openDatabase(file, engine, { deadline = Infinity } = {}) {
   if (sqlite && engine !== 'cli') {
     const db = new sqlite.DatabaseSync(file, { readOnly: true });
     db.exec('PRAGMA trusted_schema = OFF');
-    db.exec(`PRAGMA hard_heap_limit = ${SQLITE_MAX_HEAP}`);
+    // No heap limit here: the SQLite built into Node is compiled without
+    // memory statistics, so PRAGMA hard_heap_limit does nothing. The memory
+    // of this process is capped by the server (resident size, and the
+    // out-of-memory preference) and the database is at most MAX_UNPACKED.
     return {
       all(sql) {
         try {
@@ -160,6 +173,7 @@ const TABLES = {
   payeeMapping: 'payee_mapping',
   transactions: 'transactions',
   budgets: 'zero_budgets',
+  budgetMonths: 'zero_budget_months',
 };
 
 // Refuse a crafted file before reading it: a view, virtual table or computed
@@ -331,7 +345,10 @@ function actualToEnvelo(rows, { currency = 'EUR' } = {}) {
   for (const t of budget.transactions) if (!lastMonth || t.date.slice(0, 7) > lastMonth) lastMonth = t.date.slice(0, 7);
   for (const z of rows.budgets) {
     const month = intMonth(z.month);
-    const envId = envelopeIds.get(resolveCategory(z.category));
+    // A merged category's own rows are not counted: Actual's sheet reads only
+    // a live category's own row (the merge already moved the balance into the
+    // target's row), so adding the old rows would count that money twice.
+    const envId = envelopeIds.get(z.category);
     const amount = Number(z.amount);
     if (month && MONTH_RE.test(month) && (!lastMonth || month > lastMonth)) lastMonth = month;
     // Actual's "rollover overspending" is a flag on each month's row: that
@@ -364,6 +381,19 @@ function actualToEnvelo(rows, { currency = 'EUR' } = {}) {
   }
   summary.months = months.size;
   summary.envelopes = budget.envelopes.length;
+
+  // "Hold for next month": Actual keeps the held amount out of To Budget.
+  // Envelo has no holds, so that money shows in Ready to Assign; the summary
+  // tells the user how much was held, in the latest month that has a hold.
+  let held = null;
+  for (const m of rows.budgetMonths || []) {
+    const raw = String(m.id);
+    const month = MONTH_RE.test(raw) ? raw : intMonth(raw);
+    const amount = Number(m.buffered);
+    if (!month || !MONTH_RE.test(month) || !Number.isInteger(amount) || amount === 0) continue;
+    if (!held || month > held.month) held = { month, amount };
+  }
+  if (held) summary.held = held;
   return { budget, summary };
 }
 
@@ -401,6 +431,7 @@ function readActualExport(zipFile, { currency, engine, deadline, maxRows = MAX_R
       payeeMapping: db.all('SELECT * FROM payee_mapping'),
       transactions: db.all('SELECT * FROM transactions'),
       budgets: db.all('SELECT * FROM zero_budgets'),
+      budgetMonths: db.all('SELECT * FROM zero_budget_months'),
     };
     const result = actualToEnvelo(rows, { currency });
     result.summary.name = name;
@@ -431,10 +462,30 @@ function runJob(job) {
   }
 }
 
+// Node's permission model for the worker, when the worker reads with
+// node:sqlite (SQLite then runs inside it) and this Node has the model: it may
+// read the server's code folder and its own folder, write its own folder, and
+// start threads (its watchdog), nothing else. Not used with the sqlite3
+// command: the worker must start that, and a process-start permission would
+// leave nothing to restrict. Returns the flags (none when not available).
+function permissionFlags(engine, dir) {
+  if (engine === 'cli') return [];
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  if (major < 22 || (major === 22 && minor < 5)) return []; // no node:sqlite
+  const flags = process.allowedNodeEnvironmentFlags;
+  const switchOn = ['--permission', '--experimental-permission'].find((f) => flags.has(f));
+  if (!switchOn || !flags.has('--allow-fs-read') || !flags.has('--allow-fs-write') || !flags.has('--allow-worker')) return [];
+  // A comma ends a path in these flags, so a folder with one is not sandboxed.
+  if ([__dirname, dir].some((d) => d.includes(','))) return [];
+  return [switchOn, `--allow-fs-read=${__dirname}`, `--allow-fs-read=${dir}`, `--allow-fs-write=${dir}`,
+    '--allow-fs-write=/proc/self/oom_score_adj', '--allow-worker'];
+}
+
 // Start the worker and collect its answer, killing it when it runs out of time
 // or memory or sends too much.
-function runWorker(job, { dir, timeoutMs, maxMemoryMb }) {
+function runWorker(job, { dir, timeoutMs, maxMemoryMb, signal }) {
   return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) return reject(aborted());
     const started = Date.now();
     // Its own process group (not on Windows), so one kill also stops any
     // sqlite3 it started.
@@ -442,7 +493,7 @@ function runWorker(job, { dir, timeoutMs, maxMemoryMb }) {
     // Only what it needs from the environment: none of the server's secrets.
     const env = { PATH: process.env.PATH || '/usr/bin:/bin', SQLITE_TMPDIR: dir, TMPDIR: dir };
     if (process.env.NODE_OPTIONS) env.NODE_OPTIONS = process.env.NODE_OPTIONS;
-    const child = spawn(process.execPath, [`--max-old-space-size=${maxMemoryMb}`, WORKER, JSON.stringify({ ...job, group })], {
+    const child = spawn(process.execPath, [`--max-old-space-size=${maxMemoryMb}`, ...permissionFlags(job.engine, dir), WORKER, JSON.stringify({ ...job, group })], {
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: group,
       env,
@@ -458,6 +509,10 @@ function runWorker(job, { dir, timeoutMs, maxMemoryMb }) {
       try { process.kill(group ? -child.pid : child.pid, 'SIGKILL'); } catch { /* already gone */ }
     };
     const timer = setTimeout(() => stop('time'), timeoutMs);
+    // The person who asked has gone away (closed the tab, lost the line): stop
+    // at once instead of holding the place until the time limit.
+    const onAbort = () => stop('aborted');
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
     // On Linux, also watch the resident memory, which counts SQLite and
     // buffers, not only the JavaScript heap that --max-old-space-size caps.
     const memory = setInterval(() => {
@@ -471,6 +526,7 @@ function runWorker(job, { dir, timeoutMs, maxMemoryMb }) {
       settled = true;
       clearTimeout(timer);
       clearInterval(memory);
+      if (signal) signal.removeEventListener('abort', onAbort);
       settle();
     };
     const failed = (message) => Object.assign(new Error(message), { code: 'ACTUAL_IMPORT_FAILED' });
@@ -483,11 +539,17 @@ function runWorker(job, { dir, timeoutMs, maxMemoryMb }) {
     child.stderr.on('data', (chunk) => { if (errText.length < 65536) errText += chunk; });
     child.on('error', (err) => finish(() => reject(failed(`Could not start the Actual import: ${err.message}`))));
     child.on('close', (code, signal) => finish(() => {
+      if (stopped === 'aborted') return reject(aborted());
       if (stopped === 'time') return reject(new Error(TOO_LONG));
       if (stopped === 'memory') return reject(new Error(TOO_MUCH_MEMORY));
       if (stopped === 'size') return reject(new Error(TOO_LARGE));
       const body = Buffer.concat(out);
-      if (code === 0) return resolve(body);
+      // Anything but the result JSON on stdout (something preloaded through
+      // NODE_OPTIONS wrote there too) is a failed import, not a 200.
+      if (code === 0) {
+        if (body.subarray(0, RESULT_START.length).toString('utf8') === RESULT_START) return resolve(body);
+        return reject(failed(`Actual import worker gave an unexpected answer: ${body.subarray(0, 200).toString('utf8')}`));
+      }
       if (code === WORKER_FAILED) {
         let report = null;
         try { report = JSON.parse(body.toString('utf8')); } catch { /* logged below */ }
@@ -505,15 +567,28 @@ function runWorker(job, { dir, timeoutMs, maxMemoryMb }) {
 
 let running = 0;
 
+// Take one of the import places, or throw the "busy" answer. The server takes
+// it before it reads the upload, so a third import is turned away without
+// being uploaded. release() is safe to call more than once.
+function reserveImportSlot() {
+  if (running >= MAX_RUNNING) throw Object.assign(new Error(BUSY), { status: 503 });
+  running++;
+  let held = true;
+  return { release() { if (held) { held = false; running--; } } };
+}
+
+const aborted = () => Object.assign(new Error('The import was cancelled.'), { code: 'ACTUAL_IMPORT_ABORTED' });
+
 // Import an Actual export in a worker process and return its result, the JSON
 // text of { budget, summary }, as a Buffer ready to send. Errors with a
 // message for people are plain Errors (with `status` 503 when the server is
 // busy); others carry a code and belong in the log.
 async function importActualZipJson(zipBuffer, {
   currency = 'EUR', engine, tmpDir, timeoutMs = IMPORT_TIMEOUT_MS, maxMemoryMb = IMPORT_MAX_MEMORY_MB, maxRows = MAX_ROWS,
+  signal, slot,
 } = {}) {
-  if (running >= MAX_RUNNING) throw Object.assign(new Error(BUSY), { status: 503 });
-  running++;
+  // `slot` is one reserved earlier (reserveImportSlot); it is released here.
+  const place = slot || reserveImportSlot();
   let dir = null;
   try {
     // tmpDir lets the server use a folder it can write to; under systemd's
@@ -523,9 +598,9 @@ async function importActualZipJson(zipBuffer, {
     dir = await fsp.mkdtemp(path.join(base, TEMP_PREFIX));
     const zipFile = path.join(dir, 'export.zip');
     await fsp.writeFile(zipFile, zipBuffer, { mode: 0o600 });
-    return await runWorker({ zipFile, currency, engine, maxRows, timeoutMs }, { dir, timeoutMs, maxMemoryMb });
+    return await runWorker({ zipFile, currency, engine, maxRows, timeoutMs }, { dir, timeoutMs, maxMemoryMb, signal });
   } finally {
-    running--;
+    place.release();
     if (dir) {
       await fsp.rm(dir, { recursive: true, force: true })
         .catch((err) => console.error('Could not remove the Actual import folder:', err.message));
@@ -539,5 +614,5 @@ async function importActualZip(zipBuffer, options) {
 }
 
 module.exports = {
-  readZipEntry, actualToEnvelo, readActualExport, runJob, importActualZip, importActualZipJson, TEMP_PREFIX,
+  readZipEntry, actualToEnvelo, readActualExport, runJob, importActualZip, importActualZipJson, reserveImportSlot, TEMP_PREFIX,
 };

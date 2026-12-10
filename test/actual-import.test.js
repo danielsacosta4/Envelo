@@ -11,9 +11,18 @@ const hasPython = (() => { try { execFileSync('python3', ['--version']); return 
 const hasSqliteCli = (() => { try { execFileSync('sqlite3', ['--version']); return true; } catch { return false; } })();
 const hasNodeSqlite = (() => { try { require('node:sqlite'); return true; } catch { return false; } })();
 
+// Every folder these tests make lives under one root that is removed when the
+// file's tests are done (also when one fails), so nothing stays in the system tmp.
+let tmpRoot = null;
+function mkTmp(prefix) {
+  if (!tmpRoot) tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-import-test-'));
+  return fs.mkdtempSync(path.join(tmpRoot, prefix));
+}
+test.after(() => { if (tmpRoot) fs.rmSync(tmpRoot, { recursive: true, force: true }); });
+
 function fixture() {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-fx-')), 'actual.zip');
-  execFileSync('python3', [path.join(__dirname, 'fixtures', 'make-actual-zip.py'), file]);
+  const file = path.join(mkTmp('fx-'), 'actual.zip');
+  execFileSync('python3', [path.join(__dirname, 'fixtures', 'make-actual-zip.py'), file], { env: { ...process.env, TMPDIR: tmpRoot } });
   return fs.readFileSync(file);
 }
 
@@ -30,12 +39,13 @@ async function check(engine) {
   const b = B.fromJSON(budget);
   const env = (n) => b.envelopes.find((e) => e.name === n).id;
   const acct = (n) => b.accounts.find((a) => a.name === n).id;
-  // Income 2500 + starting balance 1000, minus 900 + 300 - 1 assigned. The
-  // mortgage (off budget) and its starting balance do not count.
-  assert.equal(B.readyToAssign(b, '2026-10'), 230100);
+  // Income 2500 + starting balance 1000, minus 900 assigned, plus 1 taken back.
+  // The mortgage (off budget) and its starting balance do not count, nor do
+  // the 300 budgeted in the merged category (Actual reads only live rows).
+  assert.equal(B.readyToAssign(b, '2026-10'), 260100);
   assert.equal(B.assignedIn(b, '2026-10', env('Rent')), 90000);
-  // 300 from the merged category plus a negative -1.
-  assert.equal(B.assignedIn(b, '2026-10', env('Groceries')), 29900);
+  // Only its own negative -1: the merged category's 300 is not added.
+  assert.equal(B.assignedIn(b, '2026-10', env('Groceries')), -100);
   // Merged category + split child land in Groceries; the other split child in Rent.
   assert.equal(B.envelopeStatus(b, env('Groceries'), '2026-10').activity, -7000);
   // Rent: 900 + split 20 + the 500 mortgage payment categorized as Rent.
@@ -80,7 +90,7 @@ const ENDLESS = 'WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c)';
 
 // A zip holding a db.sqlite built from the given SQL (fictional data).
 function zipFromSql(sql) {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-fx-')), 'actual.zip');
+  const file = path.join(mkTmp('fx-'), 'actual.zip');
   const py = [
     'import json, os, sqlite3, sys, tempfile, zipfile',
     'out, sql = sys.argv[1], sys.argv[2]',
@@ -89,7 +99,7 @@ function zipFromSql(sql) {
     "z = zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED); z.write(p, 'db.sqlite')",
     "z.writestr('metadata.json', json.dumps({'budgetName': 'Crafted'})); z.close()",
   ].join('\n');
-  execFileSync('python3', ['-I', '-c', py, file, sql]);
+  execFileSync('python3', ['-I', '-c', py, file, sql], { env: { ...process.env, TMPDIR: tmpRoot } });
   return fs.readFileSync(file);
 }
 
@@ -158,7 +168,7 @@ test('a table with an absurd number of rows is refused', { skip: !hasPython || !
 });
 
 test('a hanging sqlite3 query is killed at the time limit, sqlite3 included', { skip: process.platform === 'win32' || !hasPython }, async () => {
-  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-fake-sqlite-'));
+  const bin = mkTmp('fake-sqlite-');
   const pidFile = path.join(bin, 'pid');
   fs.writeFileSync(path.join(bin, 'sqlite3'), `#!/bin/sh\necho $$ > '${pidFile}'\nexec sleep 300\n`, { mode: 0o755 });
   const zip = fixture();
@@ -175,13 +185,12 @@ test('a hanging sqlite3 query is killed at the time limit, sqlite3 included', { 
   assert.ok(took >= 1400 && took < 5000, `stopped after ${took} ms`);
   assert.ok(lag < 200, `event loop blocked ${lag} ms`);
   assert.ok(await gone(Number(fs.readFileSync(pidFile, 'utf8'))), 'the hanging sqlite3 was killed');
-  fs.rmSync(bin, { recursive: true, force: true });
 });
 
 test('a hanging node:sqlite query is killed at the time limit or the memory limit; the event loop stays free', { skip: !hasNodeSqlite || !hasPython }, async () => {
   // Every query the worker prepares becomes an endless recursive one, which
   // runs inside SQLite's C code where only killing the process stops it.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-hang-'));
+  const dir = mkTmp('hang-');
   const preload = path.join(dir, 'hang.js');
   fs.writeFileSync(preload, `const { DatabaseSync } = require('node:sqlite');
 const prepare = DatabaseSync.prototype.prepare;
@@ -206,7 +215,6 @@ DatabaseSync.prototype.prepare = function () { return prepare.call(this, ${JSON.
     }
   } finally {
     if (saved === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = saved;
-    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -377,4 +385,236 @@ test('Actual import: a rollover run that ends before the file does stops there; 
   const by = (n) => budget.envelopes.find((e) => e.name === n);
   assert.deepEqual(by('Card').carryRanges, [{ from: '2026-01', until: '2026-02' }, { from: '2026-05', until: '2026-06' }, { from: '2026-09', until: '2026-09' }]);
   assert.deepEqual(by('Gifts').carryRanges, [{ from: '2026-11' }]);
+});
+
+// ---- 0.4.2: import minors ----
+
+// M-1: the receiving account of an imported, categorised off -> on transfer
+// is changed in the form: the envelope must stay with the money.
+test('Actual import: changing the receiving account of a categorised loan transfer keeps its envelope (M-1)', () => {
+  const b = B.create();
+  const chk = B.addAccount(b, { name: 'Checking', balance: 0, date: '2026-01-01' });
+  const sav = B.addAccount(b, { name: 'Savings', balance: 0, date: '2026-01-01' });
+  const loan = B.addAccount(b, { name: 'Car loan', balance: 0, date: '2026-01-01', offBudget: true });
+  const car = B.addEnvelope(b, { name: 'Car', group: 'Bills' });
+  b.transactions.push({ id: 'o', date: '2026-03-01', payee: 'Transfer to Checking', note: '', amount: -500000, envelopeId: null, accountId: loan.id, transferId: 'tr1', toAccountId: chk.id });
+  b.transactions.push({ id: 'i', date: '2026-03-01', payee: 'Transfer from Car loan', note: '', amount: 500000, envelopeId: car.id, accountId: chk.id, transferId: 'tr1', toAccountId: loan.id });
+  const before = [B.envelopeStatus(b, car.id, '2026-03').available, B.readyToAssign(b, '2026-03')];
+  B.updateTransaction(b, 'o', { kind: 'transfer', date: '2026-03-01', payee: 'Transfer to Checking', note: '', amount: 500000, envelopeId: null, accountId: loan.id, toAccountId: sav.id });
+  assert.deepEqual([B.envelopeStatus(b, car.id, '2026-03').available, B.readyToAssign(b, '2026-03')], before);
+});
+
+// ---- 0.4.2: what Actual's sheet reads, and what it holds back ----
+
+test('Actual import: the budgeted amounts of a merged category are not counted again (Actual reads only a live category\'s own row)', () => {
+  const rows = carryRows({
+    categories: [
+      { id: 'c1', name: 'Food', cat_group: 'g1', is_income: 0, tombstone: 0 },
+      { id: 'c2', name: 'Old food', cat_group: 'g1', is_income: 0, tombstone: 1 },
+      { id: 'ci', name: 'Salary', cat_group: 'gi', is_income: 1, tombstone: 0 },
+    ],
+    categoryMapping: [{ id: 'c1', transferId: 'c1' }, { id: 'c2', transferId: 'c1' }],
+    transactions: [
+      { id: 't1', acct: 'a1', category: 'ci', amount: 100000, date: 20260105, tombstone: 0 },
+      { id: 't2', acct: 'a1', category: 'c1', amount: -3000, date: 20260106, tombstone: 0 },
+    ],
+    budgets: [
+      // Food's own row, and the merged category's (the merge moved its
+      // balance into Food's January row; the old rows stay in the file).
+      { month: 202601, category: 'c1', amount: 25000, carryover: 0 },
+      { month: 202601, category: 'c2', amount: 5000, carryover: 0 },
+      { month: 202512, category: 'c2', amount: 7000, carryover: 0 },
+    ],
+  });
+  const { budget, summary } = actualToEnvelo(rows);
+  const b = B.fromJSON(budget);
+  const food = b.envelopes.find((e) => e.name === 'Food');
+  assert.equal(B.assignedIn(b, '2026-01', food.id), 25000);
+  assert.equal(B.readyToAssign(b, '2026-01'), 75000);
+  assert.equal(budget.assignments['2025-12'], undefined);
+  assert.equal(summary.months, 1);
+});
+
+test('Actual import: money held for next month is reported, not silently dropped', () => {
+  const rows = carryRows({
+    transactions: [{ id: 't1', acct: 'a1', category: 'ci', amount: 100000, date: 20260105, tombstone: 0 }],
+    budgets: [{ month: 202601, category: 'c1', amount: 10000, carryover: 0 }],
+    budgetMonths: [
+      { id: '2025-12', buffered: 2500 },
+      { id: '2026-01', buffered: 30000 },
+      { id: '2026-02', buffered: 0 },
+    ],
+  });
+  const { budget, summary } = actualToEnvelo(rows);
+  // Envelo has no holds: the money stays in Ready to Assign, and the summary says what was held.
+  assert.deepEqual(summary.held, { month: '2026-01', amount: 30000 });
+  assert.equal(B.readyToAssign(B.fromJSON(budget), '2026-01'), 90000);
+  assert.equal(actualToEnvelo(carryRows()).summary.held, undefined);
+});
+
+test('Actual import: a file with a zero_budget_months table reports the hold end to end', { skip: !hasPython || !engines.length }, async () => {
+  for (const engine of engines) {
+    const sql = `CREATE TABLE accounts (id TEXT, name TEXT, offbudget INTEGER, tombstone INTEGER);
+      CREATE TABLE zero_budget_months (id TEXT PRIMARY KEY, buffered INTEGER);
+      INSERT INTO zero_budget_months VALUES ('2026-03', 12345), ('2026-02', 0);`;
+    const { summary } = await importActualZip(zipFromSql(sql), { engine });
+    assert.deepEqual(summary.held, { month: '2026-03', amount: 12345 }, engine);
+  }
+});
+
+// ---- 0.4.2: the worker's answer, its sandbox, and who may start one ----
+
+test('the worker\'s answer must be the result JSON: anything else is a failed import', { skip: !hasPython || !engines.length }, async () => {
+  const dir = mkTmp('envelo-noise-');
+  const preload = path.join(dir, 'noise.js');
+  fs.writeFileSync(preload, "process.stdout.write('garbage-before-json ');\n");
+  const saved = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = `${saved ? `${saved} ` : ''}--require ${preload}`;
+  try {
+    await assert.rejects(importActualZip(fixture(), { engine: engines.includes('cli') ? 'cli' : 'node' }), (err) => err.code === 'ACTUAL_IMPORT_FAILED' && /unexpected answer/.test(err.message));
+  } finally {
+    if (saved === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = saved;
+  }
+});
+
+test('the node:sqlite worker cannot read the server\'s own files (permission model)', { skip: !hasNodeSqlite || !hasPython || process.platform === 'win32' }, async () => {
+  const dir = mkTmp('envelo-perm-');
+  const secret = path.join(dir, 'secret.key');
+  fs.writeFileSync(secret, 'fictional secret');
+  const preload = path.join(dir, 'peek.js');
+  // If the worker can read the secret the import is made to fail.
+  fs.writeFileSync(preload, `try { require('node:fs').readFileSync(${JSON.stringify(secret)}); process.stderr.write('LEAKED'); process.exit(9); } catch (err) { if (err.code !== 'ERR_ACCESS_DENIED') { process.stderr.write('odd ' + err.code); process.exit(9); } }\n`);
+  const saved = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = `${saved ? `${saved} ` : ''}--require ${preload}`;
+  try {
+    const { summary } = await importActualZip(fixture(), { engine: 'node' });
+    assert.equal(summary.transactions, 13);
+  } finally {
+    if (saved === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = saved;
+  }
+});
+
+test('a client that goes away stops its import and frees the slot at once', { skip: !hasNodeSqlite || !hasPython }, async () => {
+  const dir = mkTmp('envelo-abort-');
+  const preload = path.join(dir, 'hang.js');
+  fs.writeFileSync(preload, `const { DatabaseSync } = require('node:sqlite');
+const prepare = DatabaseSync.prototype.prepare;
+DatabaseSync.prototype.prepare = function () { return prepare.call(this, ${JSON.stringify(`${ENDLESS} SELECT x FROM c WHERE x < 0`)}); };\n`);
+  const saved = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = `${saved ? `${saved} ` : ''}--require ${preload}`;
+  try {
+    const zip = fixture();
+    const ctl = new AbortController();
+    const t0 = Date.now();
+    const run = importActualZip(zip, { engine: 'node', timeoutMs: 30000, signal: ctl.signal });
+    const seen = assert.rejects(run, (err) => err.code === 'ACTUAL_IMPORT_ABORTED');
+    setTimeout(() => ctl.abort(), 400);
+    await seen;
+    assert.ok(Date.now() - t0 < 5000, `stopped after ${Date.now() - t0} ms`);
+    // The slot is free again: two more may start.
+    const again = [1, 2].map(() => importActualZip(zip, { engine: 'node', timeoutMs: 800 }).catch((err) => err));
+    for (const err of await Promise.all(again)) assert.match(err.message, /took too long/);
+    // An already-aborted signal never starts a worker.
+    await assert.rejects(importActualZip(zip, { engine: 'node', signal: AbortSignal.abort() }), (err) => err.code === 'ACTUAL_IMPORT_ABORTED');
+  } finally {
+    if (saved === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = saved;
+  }
+});
+
+test('a slot can be reserved before the upload is read; a full server says so at once', () => {
+  const { reserveImportSlot } = require('../server/actual-import.js');
+  const a = reserveImportSlot();
+  const b2 = reserveImportSlot();
+  assert.throws(() => reserveImportSlot(), (err) => err.status === 503 && /Another Actual import is running/.test(err.message));
+  a.release(); a.release(); // releasing twice frees one place only
+  const c = reserveImportSlot();
+  assert.throws(() => reserveImportSlot(), (err) => err.status === 503);
+  b2.release(); c.release();
+  reserveImportSlot().release();
+});
+
+// ---- 0.4.2: the import route (refuse before reading, stop when the client goes) ----
+
+async function importServer() {
+  const { createApp } = require('../server/server.js');
+  const dataDir = mkTmp('data-');
+  const server = createApp({ dataDir, publicDir: path.join(__dirname, '..'), registration: 'open' });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const base = `http://127.0.0.1:${port}`;
+  const post = (url, body) => fetch(base + url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  await post('/api/register', { email: 'imp@example.com', password: 'longenough1' });
+  const cookie = (await post('/api/login', { email: 'imp@example.com', password: 'longenough1' })).headers.get('set-cookie').split(';')[0];
+  return { base, port, cookie, close: () => new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); }) };
+}
+
+// How many import places are free right now.
+function freePlaces() {
+  const { reserveImportSlot } = require('../server/actual-import.js');
+  const taken = [];
+  try { for (;;) taken.push(reserveImportSlot()); } catch { /* full */ }
+  const free = taken.length;
+  for (const slot of taken) slot.release();
+  return free;
+}
+
+test('a busy server refuses an import before the upload is read', async () => {
+  const { reserveImportSlot } = require('../server/actual-import.js');
+  const s = await importServer();
+  const slots = [reserveImportSlot(), reserveImportSlot()];
+  const http = require('node:http');
+  try {
+    // Declares 40 MB, sends 1 MB, and keeps the rest back: an answer that
+    // arrives now was not waiting for the body.
+    const answer = await new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: s.port, method: 'POST', path: '/api/import/actual',
+        headers: { Cookie: s.cookie, 'Content-Type': 'application/zip', 'Content-Length': String(40 * 1024 * 1024) } });
+      req.on('response', (res) => {
+        let text = '';
+        res.on('data', (c) => { text += c; });
+        res.on('end', () => { resolve({ status: res.statusCode, text }); req.destroy(); });
+      });
+      req.on('error', (err) => reject(err));
+      req.write(Buffer.alloc(1024 * 1024));
+      setTimeout(() => reject(new Error('no answer while the body was still unsent')), 8000).unref();
+    });
+    assert.equal(answer.status, 503);
+    assert.match(answer.text, /Another Actual import is running/);
+  } finally {
+    for (const slot of slots) slot.release();
+    await s.close();
+  }
+});
+
+test('a browser that closes the tab stops the import and the place is free again', { skip: !hasNodeSqlite || !hasPython }, async () => {
+  const dir = mkTmp('hang-');
+  const preload = path.join(dir, 'hang.js');
+  fs.writeFileSync(preload, `const { DatabaseSync } = require('node:sqlite');
+const prepare = DatabaseSync.prototype.prepare;
+DatabaseSync.prototype.prepare = function () { return prepare.call(this, ${JSON.stringify(`${ENDLESS} SELECT x FROM c WHERE x < 0`)}); };\n`);
+  const saved = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = `${saved ? `${saved} ` : ''}--require ${preload}`;
+  const s = await importServer();
+  try {
+    assert.equal(freePlaces(), 2);
+    const ctl = new AbortController();
+    const sent = fetch(`${s.base}/api/import/actual`, { method: 'POST', headers: { Cookie: s.cookie, 'Content-Type': 'application/zip' }, body: fixture(), signal: ctl.signal }).catch(() => null);
+    let taken = false;
+    for (let i = 0; i < 40 && !taken; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      taken = freePlaces() === 1;
+    }
+    assert.ok(taken, 'the import started and took a place');
+    ctl.abort();
+    await sent;
+    let freed = false;
+    for (let i = 0; i < 60 && !freed; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      freed = freePlaces() === 2;
+    }
+    assert.ok(freed, 'the place was freed within 6 s, long before the 60 s limit');
+  } finally {
+    if (saved === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = saved;
+    await s.close();
+  }
 });
