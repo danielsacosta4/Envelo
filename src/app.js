@@ -1692,6 +1692,7 @@
     shares = { outgoing: [], incoming: [] };
     document.querySelectorAll('.nav-shared').forEach((el) => { el.hidden = true; });
     forgetCrm();
+    currentView = 'budget';
     budget = B.create();
     $('#app').hidden = true;
     $('.bottom-nav').hidden = true;
@@ -1712,7 +1713,8 @@
     render();
     startLive();
     loadShares();
-    loadCrm();
+    // Back on the Company page (a reload, or signed in again): load its documents.
+    loadCrm().then(() => { if (currentView === 'company' && crm.configured) refreshCompany(); });
     celebrateZeroArmed = true;
     // A brand-new budget gets the setup guide.
     if (!budget.envelopes.length && !budget.accounts.length && !budget.transactions.length) openWelcome();
@@ -3152,16 +3154,16 @@
   // Finance documents come from the company server, only when the CRM
   // connection is set up. One shared cache for invoice matching and the
   // Company page: documents are kept 5 minutes; "not configured" is kept a
-  // minute, so setting it up shows soon. loadFinanceDocs({ force }) resolves to
-  // the documents (those whose id can be saved on a transaction), to null when
-  // no CRM is connected, and rejects when a request fails.
+  // minute, so setting it up shows soon. loadFinanceDocs({ force, status })
+  // resolves to the documents (those whose id can be saved on a transaction), to
+  // null when no CRM is connected, and rejects when a request fails. `status` is a
+  // GET /api/crm answer the caller has just had (the Company page): it is not
+  // asked for again.
   const FINANCE_TTL = 5 * 60 * 1000; // loaded documents are refetched after this
   const FINANCE_OFF_TTL = 60 * 1000; // "not configured" is asked again after this
   let financeCache = null; // { at, docs: array | null }
   let financeLoading = null;
   let financeGen = 0; // bumped on sign-out and invalidation: a late answer must not fill the cache
-  // The last GET /api/crm answer, so the loader need not ask again right after (set by the CRM settings code).
-  let crmSeen = null; // { at, status }
   // Forget what was loaded (after the CRM settings change, a sync, or signing out).
   function invalidateFinance() {
     financeGen++;
@@ -3170,9 +3172,11 @@
   }
   // Documents whose id could not be saved on a transaction are never offered.
   const usableDoc = (d) => d && typeof d.id === 'string' && B.DOC_ID_RE.test(d.id);
-  function loadFinanceDocs({ force = false } = {}) {
+  function loadFinanceDocs({ force = false, status } = {}) {
     if (!F) return Promise.resolve(null);
     if (force) invalidateFinance();
+    // A remembered "not configured" does not count once the caller knows the CRM is connected.
+    if (financeCache && !financeCache.docs && status && status.configured) invalidateFinance();
     if (financeCache) {
       const age = Date.now() - financeCache.at;
       if (age < (financeCache.docs ? FINANCE_TTL : FINANCE_OFF_TTL)) return Promise.resolve(financeCache.docs);
@@ -3180,7 +3184,7 @@
     if (!financeLoading) {
       const gen = financeGen;
       const job = (async () => {
-        let st = crmSeen && Date.now() - crmSeen.at < 30000 ? crmSeen.status : undefined;
+        let st = status;
         if (st === undefined) {
           try {
             st = await api('GET', '/api/crm');
@@ -4662,7 +4666,14 @@
   let crmKnown = false; // GET /api/crm has answered since signing in
   let crmBusy = ''; // 'save', 'sync' or 'disconnect' while that request runs
   let crmNote = ''; // a CRM request that failed (failed syncs are crm.lastError)
-  let crmPoll = null;
+  let crmPoll = null; // the next status check while a sync runs on the server
+  let crmPollSince = 0; // when this round of checks started
+  let crmPollParked = false; // the tab was hidden: checks wait until it is visible again
+  let crmGaveUp = false; // checked for 10 minutes; the sync goes on in the background
+  let crmEpoch = 0; // bumped on sign-out: an answer meant for the previous session is dropped
+  const CRM_POLL_MS = 3000;
+  const CRM_POLL_LIMIT = 10 * 60 * 1000;
+  const CRM_STILL = 'Still syncing in the background — check back in a few minutes.';
   let co = { docs: null, error: '', loading: false }; // what the Company page shows
   let coSeq = 0;
   let coAlertText = '';
@@ -4720,7 +4731,6 @@
   function applyCrm(status) {
     crm = status && typeof status === 'object' ? { ...CRM_OFF, ...status } : { ...CRM_OFF };
     crmKnown = true;
-    crmSeen = { at: Date.now(), status: crm }; // the documents loader reuses it instead of asking again
     document.querySelectorAll('.nav-company').forEach((el) => { el.hidden = !crm.configured; });
     const field = $('#crm-url');
     if (crm.url && document.activeElement !== field) field.value = String(crm.url).replace(/\/$/, '');
@@ -4728,17 +4738,23 @@
       invalidateFinance();
       co = { docs: null, error: '', loading: false };
     }
-    if (crm.running && crm.configured && !crmPoll) pollCrm();
+    if (!crm.running) crmGaveUp = false;
+    if (crm.running && crm.configured && !crmPoll && !crmPollParked && !crmGaveUp) pollCrm();
   }
   function forgetCrm() {
+    crmEpoch++;
     clearTimeout(crmPoll);
     crmPoll = null;
+    crmPollSince = 0;
+    crmPollParked = false;
+    crmGaveUp = false;
     crm = { ...CRM_OFF };
     crmKnown = false;
-    crmSeen = null;
     crmBusy = '';
     crmNote = '';
     invalidateFinance();
+    // A Company page load still on its way belongs to the previous session: drop it.
+    coSeq++;
     co = { docs: null, error: '', loading: false };
     document.querySelectorAll('.nav-company').forEach((el) => { el.hidden = true; });
     $('#crm-form').reset();
@@ -4746,56 +4762,91 @@
   }
   async function loadCrm() {
     if (!account) return;
+    const epoch = crmEpoch;
     try {
-      applyCrm(await api('GET', '/api/crm'));
+      const status = await api('GET', '/api/crm');
+      if (epoch !== crmEpoch) return;
+      applyCrm(status);
     } catch (err) {
-      if (err.status !== 404) return; // offline: keep what is shown
+      if (epoch !== crmEpoch || err.status !== 404) return; // offline: keep what is shown
       applyCrm(null); // a server without the CRM connection
     }
-    render();
+    renderCrm();
   }
-  const crmSyncing = () => crmBusy === 'sync' || !!crm.running;
+  const crmSyncing = () => crmBusy === 'sync' || (!!crm.running && !crmGaveUp);
 
-  // A long sync answers 202 and goes on in the background: ask every 3 seconds until it is done.
-  function pollCrm() {
-    clearTimeout(crmPoll);
-    crmPoll = setTimeout(async () => {
-      crmPoll = null;
-      if (!account) return;
-      try {
-        applyCrm(await api('GET', '/api/crm'));
-      } catch (err) {
-        if (err.status === 401) return;
-      }
-      if (crm.running && crm.configured) {
-        if (!crmPoll) pollCrm();
-        render();
-        return;
-      }
-      await syncFinished();
-    }, 3000);
+  // Redraw only what shows the CRM: the Settings card and the Company page (applyCrm sets the
+  // menu item). Never the whole app: an answer that arrives while someone types must not wipe it.
+  function renderCrm() {
+    renderCrmSettings();
+    if (currentView === 'company') renderCompany();
   }
+
+  // A long sync answers 202 and goes on in the background: ask every 3 seconds until it is
+  // done, not while the tab is hidden, and for 10 minutes at most.
+  function pollCrm(delay = CRM_POLL_MS) {
+    clearTimeout(crmPoll);
+    if (!crmPollSince) crmPollSince = Date.now();
+    crmPoll = setTimeout(pollCrmNow, delay);
+  }
+  async function pollCrmNow() {
+    crmPoll = null;
+    if (!account) return;
+    if (document.hidden) { crmPollParked = true; return; }
+    if (Date.now() - crmPollSince >= CRM_POLL_LIMIT) {
+      crmGaveUp = true;
+      crmPollSince = 0;
+      renderCrm();
+      return;
+    }
+    const epoch = crmEpoch;
+    let status = null;
+    try {
+      status = await api('GET', '/api/crm');
+    } catch {
+      // Offline for a moment: ask again next time.
+    }
+    if (epoch !== crmEpoch || !account) return;
+    if (status) applyCrm(status);
+    if (crm.running && crm.configured) {
+      if (!crmPoll && !crmGaveUp) pollCrm();
+      renderCrm();
+      return;
+    }
+    crmPollSince = 0;
+    await syncFinished();
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || !crmPollParked) return;
+    crmPollParked = false;
+    if (account) pollCrm(0);
+  });
   async function syncFinished() {
     invalidateFinance();
-    render();
+    renderCrm();
     if (currentView === 'company') await refreshCompany({ force: true });
   }
   async function crmSync() {
-    if (crmBusy || crm.running || !crm.configured) return;
+    if (crmBusy || crmSyncing() || !crm.configured) return;
+    const epoch = crmEpoch;
     crmBusy = 'sync';
     crmNote = '';
-    render();
+    crmGaveUp = false;
+    crmPollSince = 0;
+    renderCrm();
     try {
       const res = await api('POST', '/api/crm/sync', {});
+      if (epoch !== crmEpoch) return;
       if (res && res.running && res.configured === undefined) crm = { ...crm, running: true };
       else applyCrm(res);
     } catch (err) {
+      if (epoch !== crmEpoch) return;
       crmNote = err.message;
     }
     crmBusy = '';
     if (crm.running && crm.configured) {
       if (!crmPoll) pollCrm();
-      render();
+      renderCrm();
       return;
     }
     await syncFinished();
@@ -4837,17 +4888,21 @@
     tokenField.value = '';
     crmBusy = 'save';
     crmNote = '';
-    render();
+    renderCrm();
+    const epoch = crmEpoch;
     let ok = false;
     try {
-      applyCrm(await api('PUT', '/api/crm', { url, token }));
+      const status = await api('PUT', '/api/crm', { url, token });
+      if (epoch !== crmEpoch) return;
+      applyCrm(status);
       ok = true;
     } catch (err) {
+      if (epoch !== crmEpoch) return;
       crmFormError(`${err.message} Paste the token again to retry.`);
     }
     crmBusy = '';
     invalidateFinance();
-    render();
+    renderCrm();
     if (ok) {
       toast('Saved. Fetching documents from the CRM…');
       crmSync();
@@ -4870,23 +4925,29 @@
     $('#crm-dialog').close();
     if (crmBusy) return;
     crmBusy = 'disconnect';
-    render();
+    renderCrm();
+    const epoch = crmEpoch;
     try {
-      applyCrm(await api('DELETE', `/api/crm${purge ? '?purge=1' : ''}`));
+      const status = await api('DELETE', `/api/crm${purge ? '?purge=1' : ''}`);
+      if (epoch !== crmEpoch) return;
+      applyCrm(status);
+      invalidateFinance();
       crmNote = '';
       crmFormError('');
       $('#crm-token').value = '';
       toast(`Disconnected${purge ? ', and the downloaded invoices deleted' : ''}. Revoke the token in the CRM's Settings too.`);
     } catch (err) {
+      if (epoch !== crmEpoch) return;
       crmNote = err.message;
     }
     crmBusy = '';
-    render();
+    renderCrm();
   }
   function crmStatusText() {
     if (!crmKnown) return '';
     const n = Number(crm.documentCount) || 0;
     if (!crm.configured) return n ? `Not connected. ${plural(n, 'document')} from before ${n === 1 ? 'is' : 'are'} still stored here.` : 'Not connected.';
+    if (crmGaveUp && crm.running) return `Connected to ${String(crm.url || 'the CRM').replace(/\/$/, '')} · ${plural(n, 'document')}. ${CRM_STILL}`;
     const when = crmSyncing() ? 'syncing…' : crm.lastSyncAt ? `last sync ${ago(crm.lastSyncAt)}` : 'not synced yet';
     // The server normalises the address ("http://host:8080/"); shown without the trailing slash.
     const where = crm.url ? String(crm.url).replace(/\/$/, '') : 'the CRM';
@@ -4949,7 +5010,8 @@
     if (currentView === 'company') renderCompany();
     let next;
     try {
-      const docs = await loadFinanceDocs({ force });
+      // The status loadCrm has just fetched: no second GET /api/crm.
+      const docs = await loadFinanceDocs({ force, status: crmKnown ? crm : undefined });
       next = { docs: docs || [], error: '', loading: false };
     } catch (err) {
       next = { docs: co.docs, error: err.message || 'The documents could not be loaded.', loading: false };
@@ -4977,6 +5039,7 @@
     const n = Number(crm.documentCount) || 0;
     $('#co-sync-line').textContent = !crm.configured ? ''
       : syncing ? 'Syncing with the CRM…'
+      : crmGaveUp && crm.running ? CRM_STILL
       : `${crm.lastSyncAt ? `Last sync ${ago(crm.lastSyncAt)}` : 'Not synced yet'} · ${plural(n, 'document')}`;
     const btn = $('#co-sync-btn');
     btn.hidden = !crm.configured;
@@ -5054,7 +5117,8 @@
     $('#co-kpis').innerHTML = [
       kpi('Owed to you', esc(eur(owed.total)), late(owed)),
       kpi('Bills to pay', esc(eur(bills.total)), late(bills)),
-      kpi(period === 'month' ? 'IVA this month' : 'IVA this quarter', esc(eur(Math.max(0, ivaOwing))), `pay by ${esc(fmtDate(iva.paymentDeadline || iva.deadline))}`),
+      kpi('IVA to pay', esc(eur(Math.max(0, ivaOwing))), ivaOwing > 0 ? `pay by ${esc(fmtDate(ivaPayBy(iva)))}`
+        : ivaOwing < 0 ? `${esc(eur(-ivaOwing))} to recover` : 'Nothing to pay'),
       kpi('Runway', run.months === null ? '—' : `${esc(fmtNum(run.months))} <small>${run.months === 1 ? 'month' : 'months'}</small>`, `cash ${esc(money(run.cash))}`),
     ].join('');
 
@@ -5119,6 +5183,13 @@
     renderCompany();
   });
 
+  // When the IVA tile's amount must be paid: the earliest earlier period with IVA
+  // still due, or else this period.
+  function ivaPayBy(iva) {
+    const earlier = (Array.isArray(iva.previous) ? iva.previous : [])
+      .filter((p) => p && Number(p.due) > 0 && p.paymentDeadline).map((p) => p.paymentDeadline).sort();
+    return earlier[0] || iva.paymentDeadline || iva.deadline;
+  }
   function drawIva(iva, period, owing) {
     $('#co-iva-h').textContent = period === 'month' ? 'IVA this month' : 'IVA this quarter';
     document.querySelectorAll('#co-iva [data-period]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.period === period)));
@@ -5134,9 +5205,15 @@
       <div class="co-dl-total"><dt>${due >= 0 ? 'IVA due' : 'IVA to recover'}</dt><dd data-k="due">${esc(eur(Math.abs(due)))}</dd></div>
       <div><dt>Return due</dt><dd>${when(filing)}</dd></div>
       ${paying ? `<div><dt>Payment due</dt><dd>${when(paying)}</dd></div>` : ''}`;
-    const prev = (Array.isArray(iva.previous) ? iva.previous : []).filter((p) => p && Number(p.due) > 0);
+    // Earlier periods not yet past their payment date: what is still due, or a credit to
+    // recover, so these lines and this period's add up to the tile.
+    const prev = (Array.isArray(iva.previous) ? iva.previous : []).filter((p) => p && Number(p.due));
+    const prevLine = (p) => (Number(p.due) > 0
+      ? `<p class="co-prev">plus <b>${esc(eur(p.due))}</b> still due for ${esc(periodName(p.start, p.end))} (pay by ${esc(fmtDate(p.paymentDeadline || p.deadline || p.filingDeadline))})</p>`
+      : `<p class="co-prev">less <b>${esc(eur(-p.due))}</b> to recover from ${esc(periodName(p.start, p.end))}</p>`);
     const rates = (Array.isArray(iva.byRate) ? iva.byRate : []).filter((r) => r && (r.charged || r.deductible));
-    $('#co-iva-more').innerHTML = prev.map((p) => `<p class="co-prev">plus <b>${esc(eur(p.due))}</b> still due for ${esc(periodName(p.start, p.end))} (pay by ${esc(fmtDate(p.paymentDeadline || p.deadline || p.filingDeadline))})</p>`).join('')
+    $('#co-iva-more').innerHTML = prev.map(prevLine).join('')
+      + (prev.length ? `<p class="co-prev co-prev-total" data-k="total">${owing >= 0 ? `<b>${esc(eur(owing))}</b> to pay in all` : `<b>${esc(eur(-owing))}</b> to recover in all`}</p>` : '')
       + (rates.length > 1 ? `<p class="co-period">By rate: ${rates.map((r) => esc(`${r.rate}%: ${eur(r.charged)} charged, ${eur(r.deductible)} deductible`)).join(' · ')}</p>` : '');
 
     const env = ivaEnvelope();
@@ -5154,7 +5231,7 @@
     const aside = $('#co-iva-aside');
     if (owing <= 0) {
       aside.className = 'co-aside ok';
-      aside.innerHTML = '<b>Nothing to set aside</b> <span>The deductible IVA is at least the IVA charged.</span>';
+      aside.innerHTML = `<b>Nothing to set aside</b> <span>${due <= 0 ? 'The deductible IVA is at least the IVA charged.' : 'The credit from earlier periods covers it.'}</span>`;
     } else if (!env) {
       aside.className = 'co-aside';
       aside.innerHTML = `<b>${esc(eur(owing))} to pay</b> <span>Pick the envelope you keep IVA in to see how much more to set aside.</span>`;

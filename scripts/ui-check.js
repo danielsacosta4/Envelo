@@ -1443,7 +1443,7 @@ const coStatus = (extra = {}) => ({
 });
 const CO_OFF = { configured: false, url: null, running: false, lastSyncAt: null, lastError: null, documentCount: 0, health: null, healthAt: null, healthError: null };
 
-function coDocs({ bigBill = true } = {}) {
+function coDocs({ bigBill = true, earlier = false } = {}) {
   const T = coDay(0);
   const doc = (id, kind, number, name, nif, date, due, net, vat, total, status = 'open', extra = {}) => ({
     id, source: 'moloni', kind, number, date, due_date: due, party: name ? { name, nif, country: 'PT' } : null, currency: 'EUR',
@@ -1476,6 +1476,17 @@ function coDocs({ bigBill = true } = {}) {
     shop('shopify:refund-88', 'refund', T, 6000),
     shop('shopify:payout-87', 'payout', coDay(-35), 120000),
   ];
+  if (earlier) {
+    // Last month: 92.00 IVA charged and not paid yet (it is due by the 25th of next month).
+    // The month before: 23.00 deductible, a credit to recover while that period is still open.
+    const B = require('../src/budget.js');
+    const m1 = `${B.shiftMonth(T.slice(0, 7), -1)}-15`;
+    const m2 = `${B.shiftMonth(T.slice(0, 7), -2)}-15`;
+    docs.push(
+      doc('moloni:FT 26/290', 'sale_invoice', 'FT 26/290', 'Cliente Anterior Lda', '500000006', m1, m1, 40000, 9200, 49200, 'paid', { paid_amount: 49200, paid_at: m1 }),
+      doc('moloni:FC 2026/090', 'purchase_invoice', 'FC 2026/090', 'Fornecedor Delta Lda', '500000014', m2, m2, 10000, 2300, 12300, 'paid', { paid_amount: 12300, paid_at: m2 }),
+    );
+  }
   return bigBill ? docs : docs.filter((d) => d.id !== 'moloni:FC 2026/118');
 }
 // IVA this period (everything dated today; the rest is from an earlier period and nets to zero; void never counts):
@@ -1511,6 +1522,8 @@ function coBudget() {
   B.setAssigned(b, month, iva.id, CO_IVA.envelope);
   B.setAssigned(b, month, reserve.id, 100000);
   B.addRecurring(b, { kind: 'spend', payee: 'Escritório Partilhado', amount: 80000, envelopeId: office.id, accountId: acct.id, freq: 'monthly', every: 1, next: coDay(5) });
+  // As the app would set them, so opening the budget changes nothing and saves nothing.
+  if (B.ensureGroupColors) B.ensureGroupColors(b);
   return JSON.parse(JSON.stringify(b));
 }
 
@@ -1550,10 +1563,12 @@ async function withCompany(page, ctx, opts, fn) {
         const body = JSON.parse(req.postData() || '{}');
         st.crm = { ...coStatus(), url: new URL(body.url).href, lastSyncAt: null, documentCount: 0, health: null }; // the server normalises the address
       } else if (req.method() === 'DELETE') {
-        st.crm = { ...CO_OFF, documentCount: u.searchParams.get('purge') === '1' ? 0 : st.crm.documentCount };
+        const purge = u.searchParams.get('purge') === '1';
+        if (purge) st.docs = []; // the stored documents go too
+        st.crm = { ...CO_OFF, documentCount: purge ? 0 : st.crm.documentCount };
       } else if (u.pathname === '/api/crm/sync') {
         if (st.slowSync) {
-          st.runningUntil = Date.now() + 2500;
+          st.runningUntil = Date.now() + (st.syncMs || 2500);
           st.crm = { ...st.crm, running: true };
           return coJson(route, { ...st.crm, running: true }, 202);
         }
@@ -1563,9 +1578,16 @@ async function withCompany(page, ctx, opts, fn) {
       }
       return coJson(route, st.crm);
     }],
-    [(u) => u.pathname === '/api/finance', (route) => {
+    [(u) => u.pathname === '/api/finance', async (route) => {
       st.requests.push({ method: 'GET', path: '/api/finance' });
-      return st.financeStatus === 200 ? coJson(route, { documents: st.docs }) : coJson(route, { error: 'The documents could not be read.' }, st.financeStatus);
+      // What this request gets is fixed when it arrives; st.financeDelay makes it answer late.
+      const docs = st.docs;
+      const status = st.financeStatus;
+      if (st.financeDelay) await new Promise((r) => setTimeout(r, st.financeDelay));
+      st.financeServed = docs.length;
+      try {
+        return await (status === 200 ? coJson(route, { documents: docs }) : coJson(route, { error: 'The documents could not be read.' }, status));
+      } catch { /* the page went away meanwhile */ }
     }],
     [(u) => u.pathname === '/api/budget', (route) => (route.request().method() === 'GET'
       ? coJson(route, { budget, revision: 424242, savedAt: new Date().toISOString() })
@@ -1582,11 +1604,19 @@ async function withCompany(page, ctx, opts, fn) {
     await reload();
     await fn(st);
   } finally {
+    // A save of the fictional budget still on its way must never reach the server: budget
+    // writes are swallowed until the page has loaded the real budget again.
+    const isBudget = (u) => u.pathname === '/api/budget';
+    const swallow = (route) => (route.request().method() === 'GET' ? route.continue()
+      : coJson(route, { revision: 424242, savedAt: new Date().toISOString() }));
+    await page.route(isBudget, swallow);
     for (const [match, handler] of routes) await page.unroute(match, handler);
+    await page.waitForTimeout(400); // longer than the app's 300 ms save delay
     await page.evaluate(() => {
       try { for (const k of Object.keys(localStorage)) if (/^envelo\.(pending\.|iva|profit)/.test(k)) localStorage.removeItem(k); } catch { /* ignore */ }
     });
     await reload();
+    await page.unroute(isBudget, swallow);
     await coOpen(page, ctx.view);
   }
 }
@@ -1915,6 +1945,279 @@ check('company-dark-contrast', async (page, ctx) => {
     await coCrmShown(page, /Connected/);
     bad.push(...await measure('#crm-card'));
     if (bad.length) throw new Error(`low contrast: ${bad.slice(0, 5).join('; ')}`);
+  });
+});
+
+// Sign out while a Company page load is on its way, sign in again: the page loads (it is not left on
+// "Loading…") and the previous session's late answer never shows. Signing out and in are mocked, so
+// the real session the other checks use stays signed in.
+check('company-sign-out-and-in', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  const me = await page.evaluate(async () => (await (await fetch('/api/me')).json()).user);
+  await withCompany(page, ctx, {}, async (st) => {
+    const auth = [
+      [(u) => u.pathname === '/api/logout', (route) => coJson(route, { ok: true })],
+      [(u) => u.pathname === '/api/login', (route) => coJson(route, { user: me })],
+    ];
+    for (const [m, h] of auth) await page.route(m, h);
+    try {
+      await coOpen(page, 'company');
+      await coState(page, 'ready');
+      const OLD = 'Sessão Anterior Lda';
+      st.docs = [{ ...coDocs()[0], id: 'moloni:FT 26/999', number: 'FT 26/999', party: { name: OLD, nif: '500000099', country: 'PT' } }];
+      st.financeDelay = 2500;
+      const asked = st.requests.length;
+      await page.click('#co-sync-btn');
+      const t0 = Date.now();
+      while (!st.requests.slice(asked).some((q) => q.path === '/api/finance') && Date.now() - t0 < 4000) await page.waitForTimeout(50);
+      if (!st.requests.slice(asked).some((q) => q.path === '/api/finance')) throw new Error('Sync now did not reload the documents');
+      await page.evaluate(() => document.querySelector('[data-action="logout"]').click());
+      await page.waitForSelector('#auth:not([hidden])', { timeout: 4000 });
+      st.docs = coDocs();
+      st.financeDelay = 0;
+      await page.fill('#auth-form input[name="email"]', me.email);
+      await page.fill('#auth-password', 'fictional-password-1');
+      await page.click('#auth-submit');
+      await page.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+      const shown = await page.evaluate(() => [...document.querySelectorAll('[id^="view-"]')].filter((v) => /^(MAIN|SECTION)$/.test(v.tagName) && !v.hidden).map((v) => v.id));
+      if (shown.join() !== 'view-budget') throw new Error(`after signing in again the page shows ${shown.join(', ') || 'nothing'}, not the budget`);
+      await coOpen(page, 'company');
+      await coState(page, 'ready');
+      for (const wait of [0, 3000]) {
+        await page.waitForTimeout(wait); // the previous session's answer arrives meanwhile
+        const r = await page.evaluate(() => ({ text: document.getElementById('view-company').textContent, rows: document.querySelectorAll('#co-owed tbody tr').length, state: document.getElementById('view-company').dataset.state }));
+        if (r.text.includes(OLD)) throw new Error(`a document from before signing out is shown (${wait} ms)`);
+        if (r.state !== 'ready' || r.rows !== 5) throw new Error(`after signing in again: state ${r.state}, ${r.rows} rows owed (${wait} ms)`);
+      }
+    } finally {
+      for (const [m, h] of auth) await page.unroute(m, h);
+    }
+  });
+});
+
+// A sync that goes on in the background is polled; the polls must never redraw the page under
+// someone typing in a budget amount.
+check('company-sync-keeps-typing', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  await withCompany(page, ctx, {}, async (st) => {
+    st.slowSync = true;
+    st.syncMs = 7000;
+    await coOpen(page, 'settings');
+    await coCrmShown(page, /Connected/);
+    await page.click('#crm-sync');
+    await page.waitForFunction(() => /Syncing/.test(document.getElementById('crm-sync').textContent), null, { timeout: 4000 });
+    await coOpen(page, 'budget');
+    const input = page.locator('#envelope-rows input[data-env]').first();
+    await input.fill('123.45');
+    const polls = () => st.requests.filter((q) => q.method === 'GET' && q.path === '/api/crm').length;
+    const typed = () => page.evaluate(() => { const a = document.activeElement; return { value: a && a.value, env: a && a.dataset && a.dataset.env, attached: !!(a && a.isConnected) }; });
+    const before = await typed();
+    if (before.value !== '123.45') throw new Error(`could not type into a budget amount: ${JSON.stringify(before)}`);
+    // Past a poll while the sync still runs, then past the poll that sees it finish.
+    const p0 = polls();
+    let t0 = Date.now();
+    while (polls() === p0 && Date.now() - t0 < 5000) await page.waitForTimeout(100);
+    if (polls() === p0) throw new Error('no poll of GET /api/crm within 5 s');
+    await page.waitForTimeout(200);
+    const mid = await typed();
+    if (mid.value !== '123.45' || mid.env !== before.env || !mid.attached) throw new Error(`a poll wiped the typing: ${JSON.stringify(mid)}`);
+    t0 = Date.now();
+    while (Date.now() - t0 < 12000 && !await page.evaluate(() => document.getElementById('crm-sync').textContent === 'Sync now')) await page.waitForTimeout(200);
+    if (!await page.evaluate(() => document.getElementById('crm-sync').textContent === 'Sync now')) throw new Error('the sync never finished');
+    const after = await typed();
+    if (after.value !== '123.45' || after.env !== before.env || !after.attached) throw new Error(`the end of the sync wiped the typing: ${JSON.stringify(after)}`);
+    await page.keyboard.press('Escape');
+  });
+});
+
+// IVA from an earlier period that is not paid yet (and one with a credit) adds up to the tile.
+check('company-iva-earlier-period', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  const docs = coDocs({ earlier: true });
+  await withCompany(page, ctx, { docs }, async () => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    await page.click('#co-iva [data-action="co-iva-period"][data-period="month"]');
+    await page.waitForFunction(() => /this month/.test(document.getElementById('co-iva-h').textContent), null, { timeout: 3000 });
+    const r = await page.evaluate(([list, today]) => {
+      const iva = Finance.ivaPeriod(list, { period: 'month', today });
+      const eur = (c) => Budget.formatMoney(c, 'EUR');
+      const fmtDate = (d) => { const [y, mo, day] = d.split('-').map(Number); const o = { day: 'numeric', month: 'short' }; if (y !== new Date().getFullYear()) o.year = 'numeric'; return new Date(y, mo - 1, day).toLocaleDateString(undefined, o); };
+      const name = (start) => { const [y, m] = start.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleString(undefined, { month: 'long', year: 'numeric' }); };
+      const due = iva.previous.filter((p) => p.due > 0);
+      const credit = iva.previous.filter((p) => p.due < 0);
+      const tile = [...document.querySelectorAll('#co-kpis .co-kpi')].find((k) => /IVA/.test(k.querySelector('.co-kpi-label').textContent));
+      const t = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : '');
+      return {
+        dueCount: due.length,
+        want: {
+          label: 'IVA to pay',
+          value: eur(iva.totalDue),
+          sub: `pay by ${fmtDate(due.map((p) => p.paymentDeadline).sort()[0] || iva.paymentDeadline)}`,
+          lines: [
+            ...due.map((p) => `plus ${eur(p.due)} still due for ${name(p.start)} (pay by ${fmtDate(p.paymentDeadline)})`),
+            ...credit.map((p) => `less ${eur(-p.due)} to recover from ${name(p.start)}`),
+            `${eur(iva.totalDue)} to pay in all`,
+          ],
+          aside: `Set aside ${eur(iva.totalDue - 30000)} more`,
+        },
+        got: {
+          label: t(tile && tile.querySelector('.co-kpi-label')), value: t(tile && tile.querySelector('.co-kpi-value')), sub: t(tile && tile.querySelector('.co-kpi-sub')),
+          more: t(document.getElementById('co-iva-more')), figures: t(document.getElementById('co-iva-figures')), aside: t(document.getElementById('co-iva-aside')),
+        },
+      };
+    }, [docs, coDay(0)]);
+    if (!r.dueCount) throw new Error('fixture: no earlier period with IVA due');
+    if (r.got.label !== r.want.label) throw new Error(`tile label "${r.got.label}"`);
+    if (r.got.value !== r.want.value) throw new Error(`tile shows ${r.got.value}, expected ${r.want.value}`);
+    if (r.got.sub !== r.want.sub) throw new Error(`tile says "${r.got.sub}", expected "${r.want.sub}"`);
+    for (const line of r.want.lines) if (!r.got.more.includes(line)) throw new Error(`missing "${line}" in "${r.got.more}"`);
+    if (!/Payment due/.test(r.got.figures)) throw new Error(`no "Payment due": "${r.got.figures}"`);
+    if (!r.got.aside.startsWith(r.want.aside)) throw new Error(`aside "${r.got.aside}", expected "${r.want.aside}"`);
+    await page.locator('#co-iva').screenshot({ path: path.join(SHOTS, 'company-iva-earlier.png') });
+    await page.locator('#co-kpis').screenshot({ path: path.join(SHOTS, 'company-kpis-earlier.png') });
+  });
+});
+
+// Profit by month and by quarter from the Moloni documents only; Shopify is its own cash breakdown.
+check('company-profit-and-shopify', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  const docs = coDocs();
+  const B = require('../src/budget.js');
+  const month = coDay(0).slice(0, 7);
+  const sums = new Map();
+  const shop = { sales: 0, fees: 0, refunds: 0 };
+  const first = B.shiftMonth(month, -5);
+  for (const d of docs) {
+    if (d.status === 'void' || !d.date) continue;
+    const m = d.date.slice(0, 7);
+    if (d.source === 'shopify') {
+      if (m < first) continue;
+      if (d.kind === 'payout') shop.sales += d.net;
+      if (d.kind === 'fee') shop.fees += d.net;
+      if (d.kind === 'refund') shop.refunds += d.net;
+      continue;
+    }
+    const row = sums.get(m) || { revenue: 0, costs: 0 };
+    if (d.kind === 'sale_invoice') row.revenue += d.net;
+    if (d.kind === 'sale_credit_note') row.revenue -= d.net;
+    if (d.kind === 'purchase_invoice') row.costs += d.net;
+    if (d.kind === 'purchase_credit_note') row.costs -= d.net;
+    sums.set(m, row);
+  }
+  const months = [0, -1, -2, -3, -4, -5].map((k) => B.shiftMonth(month, k));
+  const quarterOf = (m) => `${m.slice(0, 4)}-Q${Math.floor((Number(m.slice(5, 7)) - 1) / 3) + 1}`;
+  const qMonths = [];
+  for (let k = 0; k < 9 + ((Number(month.slice(5, 7)) - 1) % 3) + 1; k++) qMonths.push(B.shiftMonth(month, -k));
+  const quarters = new Map();
+  for (const m of qMonths) {
+    const q = quarters.get(quarterOf(m)) || { revenue: 0, costs: 0 };
+    const v = sums.get(m) || { revenue: 0, costs: 0 };
+    q.revenue += v.revenue;
+    q.costs += v.costs;
+    quarters.set(quarterOf(m), q);
+  }
+  const thisMonth = sums.get(month);
+  if (!thisMonth || thisMonth.revenue !== 290000 || thisMonth.costs !== 20000) throw new Error(`fixture: this month ${JSON.stringify(thisMonth)}`);
+  await withCompany(page, ctx, { docs }, async () => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    const table = () => page.evaluate(() => [...document.querySelectorAll('#co-profit-table tbody tr')].map((tr) => [...tr.children].map((c) => c.textContent.trim())));
+    const fmt = (rows) => page.evaluate((list) => list.map(([label, v]) => [label, ...[v.revenue, v.costs, v.revenue - v.costs].map((c) => Budget.formatMoney(c, 'EUR'))]), rows);
+    await page.click('#co-profit [data-action="co-profit-by"][data-by="month"]');
+    const wantMonths = await fmt(await page.evaluate((list) => list.map(([m, v]) => { const [y, mo] = m.split('-').map(Number); return [new Date(y, mo - 1, 1).toLocaleString(undefined, { month: 'short', year: 'numeric' }), v]; }),
+      months.map((m) => [m, sums.get(m) || { revenue: 0, costs: 0 }])));
+    const gotMonths = await table();
+    if (JSON.stringify(gotMonths) !== JSON.stringify(wantMonths)) throw new Error(`months:\n got  ${JSON.stringify(gotMonths)}\n want ${JSON.stringify(wantMonths)}`);
+    // Shopify is not revenue: this month would show 4,295.00 more if the payout counted.
+    const withShopify = await coMoney(page, 290000 + 150000);
+    if (gotMonths[0][1] === withShopify) throw new Error('a Shopify payout is counted as revenue');
+    await page.click('#co-profit [data-action="co-profit-by"][data-by="quarter"]');
+    await page.waitForFunction(() => /Quarter/.test(document.querySelector('#co-profit-table thead th').textContent), null, { timeout: 3000 });
+    const wantQuarters = await fmt([...quarters].map(([q, v]) => [`Q${q.slice(-1)} ${q.slice(0, 4)}`, v]));
+    const gotQuarters = await table();
+    if (JSON.stringify(gotQuarters) !== JSON.stringify(wantQuarters)) throw new Error(`quarters:\n got  ${JSON.stringify(gotQuarters)}\n want ${JSON.stringify(wantQuarters)}`);
+    const cash = await page.evaluate(() => [...document.querySelectorAll('#co-shopify dl > div')].map((d) => [d.querySelector('dt').textContent.trim(), d.querySelector('dd').textContent.trim()]));
+    const wantCash = [['Sales paid out', await coMoney(page, shop.sales)], ['Fees', await coMoney(page, -shop.fees)], ['Refunds', await coMoney(page, -shop.refunds)],
+      ['Net cash', await coMoney(page, shop.sales - shop.fees - shop.refunds)]];
+    if (JSON.stringify(cash) !== JSON.stringify(wantCash)) throw new Error(`Shopify cash ${JSON.stringify(cash)}, expected ${JSON.stringify(wantCash)}`);
+    if (shop.sales - shop.fees - shop.refunds !== 259500) throw new Error('fixture: Shopify net');
+    const heading = await coText(page, '#co-profit .co-sub');
+    if (!/Shopify cash/.test(heading)) throw new Error(`Shopify heading "${heading}"`);
+    await page.click('#co-profit [data-action="co-profit-by"][data-by="month"]');
+  });
+});
+
+// Whatever the CRM sends is shown as text: party names, numbers, the last error, the health check.
+check('company-crm-text-is-text', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  const H = {
+    party: '<img src="/x-co-1" onerror="window.__coXss=1">Bad <b>Lda</b>',
+    number: '<script>window.__coXss=2</script>FT 9/1',
+    lastError: '<img src="/x-co-3" onerror="window.__coXss=3">sync failed',
+    healthError: '<svg onload="window.__coXss=4"></svg>health check failed',
+    moloni: '<b id="co-xss-moloni">Moloni</b> is down',
+  };
+  const docs = [...coDocs(), { ...coDocs()[1], id: 'moloni:FT 9/1', number: H.number, party: { name: H.party, nif: '500000098', country: 'PT' }, url: 'https://crm.example.test/invoices/9' }];
+  const crm = coStatus({ lastError: H.lastError, healthError: H.healthError, health: { ...coHealth(), moloni: { ok: false, last_sync: coAgo(60), error: H.moloni } } });
+  await withCompany(page, ctx, { docs, crm }, async () => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    await page.waitForTimeout(200);
+    const company = await page.evaluate(() => ({ owed: document.getElementById('co-owed').textContent, alert: document.getElementById('co-alert').textContent }));
+    for (const s of [H.party, H.number]) if (!company.owed.includes(s)) throw new Error(`"${s}" not shown as text in Owed to you`);
+    if (!company.alert.includes(H.lastError)) throw new Error(`the last error is not shown as text: "${company.alert}"`);
+    await coOpen(page, 'settings');
+    await coCrmShown(page, /Connected/);
+    const settings = await page.evaluate(() => ({ error: document.getElementById('crm-error').textContent, health: document.getElementById('crm-health').textContent }));
+    if (!settings.error.includes(H.lastError)) throw new Error(`#crm-error: "${settings.error}"`);
+    for (const s of [H.healthError, H.moloni]) if (!settings.health.includes(s)) throw new Error(`"${s}" not shown as text in #crm-health`);
+    const injected = await page.evaluate(() => ({
+      flag: window.__coXss || null,
+      els: [...document.querySelectorAll('#app [onerror], #app [onload], #app script, #co-xss-moloni, #app img[src^="/x-co"]')].map((e) => e.outerHTML.slice(0, 60)),
+    }));
+    if (injected.flag || injected.els.length) throw new Error(`markup from the CRM was injected: ${JSON.stringify(injected)}`);
+  });
+});
+
+// Disconnect keeps the downloaded documents unless the purge box is ticked.
+check('crm-disconnect-keeps-or-purges', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  await withCompany(page, ctx, {}, async (st) => {
+    const disconnect = async (purge) => {
+      await coOpen(page, 'settings');
+      await coCrmShown(page, /Connected/);
+      await page.click('#crm-disconnect');
+      await page.waitForSelector('#crm-dialog[open]', { timeout: 3000 });
+      if (await page.isChecked('#crm-purge') !== false) throw new Error('the purge box starts ticked');
+      if (purge) await page.check('#crm-purge');
+      await page.click('#crm-dialog [data-action="crm-disconnect-confirm"]');
+      await coCrmShown(page, /Not connected/);
+      const want = purge ? '/api/crm?purge=1' : '/api/crm';
+      if (!st.requests.some((q) => q.method === 'DELETE' && q.path === want)) throw new Error(`Disconnect did not send DELETE ${want}`);
+    };
+    const reconnect = async () => {
+      await page.fill('#crm-url', CO_URL);
+      await page.fill('#crm-token', 'fict-Tok3n-keep-4Lq');
+      await page.click('#crm-save');
+      await coCrmShown(page, /Connected/);
+      await page.waitForFunction(() => document.getElementById('crm-sync').textContent === 'Sync now', null, { timeout: 5000 });
+    };
+    await disconnect(false);
+    const kept = await coText(page, '#crm-status');
+    if (!/15 documents from before are still stored here/.test(kept)) throw new Error(`after Disconnect: "${kept}"`);
+    await reconnect();
+    let asked = st.requests.length;
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    if (!st.requests.slice(asked).some((q) => q.path === '/api/finance')) throw new Error('no GET /api/finance after reconnecting');
+    if (st.financeServed !== 15 || await page.locator('#co-owed tbody tr').count() !== 5) throw new Error(`documents not kept: ${st.financeServed} served`);
+    await disconnect(true);
+    await reconnect();
+    asked = st.requests.length;
+    await coOpen(page, 'company');
+    await coState(page, 'empty');
+    if (!st.requests.slice(asked).some((q) => q.path === '/api/finance') || st.financeServed !== 0) throw new Error(`documents not deleted: ${st.financeServed} served`);
   });
 });
 
