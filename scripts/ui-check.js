@@ -6046,10 +6046,110 @@ check('reload-after-failed-save-leaves-no-copy', async (page, ctx, mode = {}) =>
   }
 });
 
+// Keeps a page busy for `ms` (a long task), as a tab that cannot answer the others in time.
+const busy = (p, ms) => p.evaluate((n) => { setTimeout(() => { const t0 = performance.now(); while (performance.now() - t0 < n); }, 0); }, ms);
+
+// Re-review of I7 (plain http): "Duplicate tab" while the original is busy, so it cannot answer
+// in time and for a moment both tabs have one id. Both keep editing while their saves fail: the
+// original's edit must still be on the device once it is closed, and be offered next.
+check('duplicate-tab-keeps-originals-edit', async (page, ctx, mode = {}) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const t = await ownTabs(page, 'dup', mode);
+  try {
+    const A = await t.open({ failing: true });
+    await t.set(A, 'Groceries', '111');
+    await A.waitForTimeout(1200);
+    const id = await A.evaluate(() => sessionStorage.getItem('envelo.tab'));
+    await busy(A, 3000);
+    const D = await t.open({ failing: true, init: `try { sessionStorage.setItem('envelo.tab', ${JSON.stringify(id)}); } catch (e) { /* blocked */ }` });
+    await D.waitForTimeout(3000);
+    await t.set(A, 'Rent', '444');
+    await A.waitForTimeout(1500);
+    await t.set(D, 'Eating out', '555');
+    await D.waitForTimeout(1500);
+    // Both retry (their saves fail again); then the original is closed.
+    await A.evaluate(() => window.dispatchEvent(new Event('online')));
+    await D.evaluate(() => window.dispatchEvent(new Event('online')));
+    await A.waitForTimeout(1200);
+    await t.closeFailing(A);
+    if (!await t.holding(D, 'Rent', 44400)) throw new Error("the original tab's unsent Rent 444 is in no copy once it is closed");
+    await D.unroute('**/api/budget');
+    await D.evaluate(() => window.dispatchEvent(new Event('online')));
+    await D.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent), null, { timeout: 8000 })
+      .catch(() => { throw new Error('the duplicate did not save once back online'); });
+    await D.waitForTimeout(400);
+    await D.close();
+    const Q = await t.open();
+    if (await t.value(Q, 'Rent') !== '444.00') throw new Error(`the next tab shows Rent ${await t.value(Q, 'Rent')}, not the closed original's unsent 444.00`);
+  } finally {
+    await t.context.close();
+  }
+});
+
+// Re-review of I7 (plain http): a tab waiting on its own version choice is busy while a new tab
+// opens, takes its copy and gets "Take the latest version". The waiting tab sends nothing until a
+// version is picked, so it must store its changes on the device again by itself.
+check('waiting-tab-stores-copy-again', async (page, ctx, mode = {}) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const B = require('../src/budget.js');
+  const t = await ownTabs(page, 'waiting', mode);
+  try {
+    const Bt = await t.open({ failing: true });
+    await t.set(Bt, 'Groceries', '222');
+    await Bt.waitForTimeout(1200);
+    const s = await t.u.server();
+    const other = B.fromJSON(s.budget);
+    B.setAssigned(other, t.u.month, t.u.ids.Rent, 11100);
+    const put = await fetch(`${t.api}/api/budget`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: t.u.cookie, Origin: t.api, 'If-Match': String(s.revision) }, body: JSON.stringify(other) });
+    if (put.status !== 200) throw new Error(`the other device's save: ${put.status}`);
+    await Bt.unroute('**/api/budget');
+    await Bt.evaluate(() => window.dispatchEvent(new Event('online')));
+    await Bt.waitForFunction(() => document.getElementById('conflict-dialog').open, null, { timeout: 9000 })
+      .catch(() => { throw new Error('the tab was not asked which version to keep'); });
+    await Bt.waitForTimeout(500);
+    await busy(Bt, 3000);
+    const C = await t.open();
+    if (await t.choice(C)) await C.click('#conflict-theirs');
+    await C.waitForTimeout(3000 + 6500); // B is busy, then has had time to check its copy
+    if (!await t.holding(C, 'Groceries', 22200)) throw new Error('the tab waiting on its version choice did not store its Groceries 222 on the device again');
+  } finally {
+    await t.context.close();
+  }
+});
+
+// Re-review of I7 (HTTPS): a tab whose own Web Lock claim fails still leaves alone the copy of a
+// tab that holds its lock.
+check('failed-lock-claim-leaves-open-tabs-copy', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const t = await ownTabs(page, 'claim');
+  try {
+    const Bt = await t.open({ failing: true });
+    const groceries = await t.value(Bt, 'Groceries');
+    await t.set(Bt, 'Groceries', '222');
+    await Bt.waitForTimeout(1200);
+    const C = await t.open({ failing: true, init: () => {
+      const request = LockManager.prototype.request;
+      LockManager.prototype.request = function (name, opts, cb) {
+        if (typeof name === 'string' && name.startsWith('envelo.tab.')) {
+          const signal = opts && opts.signal;
+          return new Promise((_, reject) => { if (signal) signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))); });
+        }
+        return request.call(this, name, opts, cb);
+      };
+    } });
+    await C.waitForTimeout(800);
+    if (await t.value(C, 'Groceries') !== groceries) throw new Error(`a tab whose lock claim failed opened the copy of a tab that holds its lock (Groceries ${await t.value(C, 'Groceries')})`);
+    if (!await t.holding(Bt, 'Groceries', 22200)) throw new Error("the open tab's copy (Groceries 222) is gone");
+  } finally {
+    await t.context.close();
+  }
+});
+
 // The checks on copies of unsent changes again, without Web Locks (plain http).
 for (const name of ['offline-reload-no-false-conflict', 'two-tabs-keep-unsent-copy', 'late-save-answer-after-sign-out',
   'opening-tab-leaves-open-tabs-copy', 'take-latest-in-new-tab-keeps-open-tabs-copy', 'closed-tab-leaves-no-stale-copy',
-  'reloaded-tab-opens-own-copy', 'reload-after-failed-save-leaves-no-copy']) {
+  'reloaded-tab-opens-own-copy', 'reload-after-failed-save-leaves-no-copy', 'duplicate-tab-keeps-originals-edit',
+  'waiting-tab-stores-copy-again']) {
   const { fn } = checks.find((c) => c.name === name);
   check(`${name}-nolocks`, (page, ctx) => fn(page, ctx, { noLocks: true }));
 }

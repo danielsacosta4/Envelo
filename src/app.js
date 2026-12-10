@@ -339,6 +339,7 @@
         dirty = true;
         keepPending();
         setSaveIssue('refused');
+        keepChecking();
         // Whether the changes could be kept on this device is in the status strip above.
         showError(err.status === 413
           ? `${err.message} Remove old transactions or attachments you no longer need, or ask whoever runs Envelo to raise the proxy's upload limit.`
@@ -384,6 +385,19 @@
       return false;
     }
   }
+  // While a version choice waits, or after a refused save, nothing is sent by itself: every 5 s
+  // the tab checks that the device still holds its copy, and stores it again if not (a tab that
+  // opened meanwhile may have taken it over and removed it).
+  let keepTimer = null;
+  function keepChecking() {
+    clearTimeout(keepTimer);
+    keepTimer = setTimeout(() => {
+      keepTimer = null;
+      if (!account || !dirty || !(conflictPending || saveIssue === 'refused')) return;
+      keepPending({ again: true });
+      keepChecking();
+    }, 5000);
+  }
   function askConflict(latest, words = CONFLICT_TEXT) {
     conflictLatest = latest || {};
     conflictPending = true;
@@ -394,6 +408,7 @@
     setSaveIssue('conflict');
     const d = $('#conflict-dialog');
     if (!d.open) d.showModal();
+    keepChecking();
   }
   function resolveConflict(keepMine) {
     const latest = conflictLatest || {};
@@ -2341,21 +2356,43 @@
   // lock another tab holds is replaced by a new one. Without Web Locks (plain http), the open
   // tabs answer with their ids on a BroadcastChannel instead. With neither, each page load has
   // an id of its own and every other copy counts as a closed tab's. Taking over a copy of a tab
-  // that is in fact open loses nothing either: the copy is removed only if unchanged, its
-  // content is then this tab's, and its own tab stores it again on its next retry.
+  // that is in fact open (one too busy, or frozen, to answer in time) loses nothing either: the
+  // copy is removed only if unchanged, its content is then this tab's, and its own tab stores it
+  // again within 5 s (keepPending({ again: true }) checks that the device holds its last copy).
   let tabId = clientId;
   const tabsChannel = !navigator.locks && globalThis.BroadcastChannel ? new BroadcastChannel('envelo.tabs') : null;
+  const loadedAt = Date.now();
   let tabAnswers = false;
-  if (tabsChannel) tabsChannel.onmessage = (e) => { if (e.data === 'who' && tabAnswers) tabsChannel.postMessage(tabId); };
+  const tabNote = () => ({ tab: tabId, at: loadedAt, client: clientId });
+  if (tabsChannel) {
+    tabsChannel.onmessage = (e) => {
+      const m = e.data || {};
+      if (!tabAnswers) return;
+      // Another tab has this tab's id: "Duplicate tab" while the first could not answer. The one
+      // opened later takes a new id.
+      if (m.tab === tabId && m.client !== clientId && (m.at < loadedAt || (m.at === loadedAt && m.client < clientId))) newTabId();
+      if (m.who) tabsChannel.postMessage(tabNote());
+    };
+  }
   // The ids the other open tabs give within 150 ms.
   function askTabs() {
     return new Promise((resolve) => {
       const ids = new Set();
       const ask = new BroadcastChannel('envelo.tabs');
-      ask.onmessage = (e) => { if (typeof e.data === 'string' && e.data !== 'who') ids.add(e.data); };
-      ask.postMessage('who');
+      ask.onmessage = (e) => { if (e.data && !e.data.who && typeof e.data.tab === 'string') ids.add(e.data.tab); };
+      ask.postMessage({ who: true, ...(tabAnswers ? tabNote() : {}) });
       setTimeout(() => { ask.close(); resolve(ids); }, 150);
     });
+  }
+  // This tab moves to a new id, and its copy with it: stored under the new key, and the old key
+  // released if it still holds what this tab stored there (otherwise it is the other tab's).
+  function newTabId() {
+    const last = pendingLast;
+    tabId = (globalThis.crypto && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+    try { sessionStorage.setItem('envelo.tab', tabId); } catch { /* blocked */ }
+    pendingLast = null;
+    if (last) pendingTaken = pendingTaken.concat({ key: last.key, text: last.text });
+    if (dirty && account) keepPending();
   }
   // How this tab tells which tabs are open: 'locks', 'channel' or null (it cannot).
   const tabClaim = (async () => {
@@ -2390,14 +2427,15 @@
     const how = await tabClaim;
     if (how === 'channel') return askTabs();
     try {
-      if (how === 'locks') return new Set((await navigator.locks.query()).held.map((l) => l.name.slice('envelo.tab.'.length)));
+      // Even when this tab's own claim failed: the others still hold theirs.
+      if (navigator.locks) return new Set((await navigator.locks.query()).held.map((l) => l.name.slice('envelo.tab.'.length)));
     } catch { /* cannot tell */ }
     return new Set();
   }
   const pendingPrefix = () => `envelo.pending.${account ? account.email : ''}`;
   const ownPendingKey = () => `${pendingPrefix()}#${tabId}`;
   let pendingInTab = null; // { key, text }
-  let pendingLast = null; // { key, json, revision }: the copy this tab last stored (a retry skips rewriting it)
+  let pendingLast = null; // { key, json, revision, text }: the copy this tab last stored (a retry skips rewriting it)
   // Copies of other tabs this tab opened ({ key, text }): removed (if unchanged) once this tab's
   // own copy is stored, or once they are dealt with (saved, or a version picked).
   let pendingTaken = [];
@@ -2467,9 +2505,14 @@
     }
     return typeof text === 'string' ? text : null;
   }
-  async function holdsStored(key) {
-    try { if (localStorage.getItem(key) !== null) return true; } catch { /* blocked */ }
-    try { return (await pendingStore('readonly', (s) => s.count(key))) > 0; } catch { return false; }
+  // Whether the device still holds exactly `text` under `key` (a tab opening may have removed it;
+  // a tab sharing this tab's id for a moment may have replaced it).
+  async function holdsStored(key, text) {
+    try {
+      const t = localStorage.getItem(key);
+      if (t !== null) return t === text;
+    } catch { /* blocked */ }
+    try { return (await pendingStore('readonly', (s) => s.get(key))) === text; } catch { return false; }
   }
   // The keys of every copy this person has on the device (any tab, and one from 0.4.0).
   async function storedPendingKeys(prefix) {
@@ -2496,14 +2539,18 @@
     pendingInTab = { key, text };
     const seq = ++pendingSeq;
     const taken = pendingTaken;
-    const same = again && pendingLast && pendingLast.key === key && pendingLast.json === json && pendingLast.revision === rev;
-    pendingChain = pendingChain.then(async () => (same && await holdsStored(key)) || storePending(key, text)).then(async (ok) => {
+    const last = again && pendingLast && pendingLast.key === key && pendingLast.json === json && pendingLast.revision === rev ? pendingLast : null;
+    pendingChain = pendingChain.then(async () => {
+      if (last && await holdsStored(key, last.text)) return last.text;
+      return (await storePending(key, text)) ? text : null;
+    }).then(async (stored) => {
+      const ok = stored !== null;
       if (ok && taken.length) {
         if (pendingTaken === taken) pendingTaken = [];
         await releaseCopies(taken);
       }
       if (seq === pendingSeq) {
-        pendingLast = ok ? { key, json, revision: rev } : null;
+        pendingLast = ok ? { key, json, revision: rev, text: stored } : null;
         if (ok !== pendingKept) {
           pendingKept = ok;
           if (saveIssue) setSaveIssue(saveIssue, saveIssueDetail);
