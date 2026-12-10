@@ -2324,7 +2324,7 @@ test('purging documents that cannot be removed changes nothing and says so', asy
 });
 
 test('a documents file left by a deleted account is never shown to a new account with that email', async () => {
-  const t = await crmSetup();
+  const t = await crmSetup({ crmLocalNetwork: 'everyone' }); // the new account is not the owner, and its CRM is on 127.0.0.1 (CO-12)
   const orig = console.warn;
   try {
     await t.connect();
