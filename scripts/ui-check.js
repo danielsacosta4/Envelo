@@ -8854,19 +8854,21 @@ check('company-offline-keeps-nav', async (page, ctx) => {
     await page.route(isCrm, cut);
     try {
       await st.reload();
-      await page.waitForTimeout(300);
-      const nav = await page.evaluate(() => {
+      await page.waitForFunction(() => {
         const el = document.querySelector('#sidebar [data-view="company"]');
         return !!el && !el.hidden && el.getClientRects().length > 0;
-      });
-      if (!nav) throw new Error('offline after a reload, Company is gone from the sidebar');
+      }, null, { timeout: 3000 }).catch(() => { throw new Error('offline after a reload, Company is gone from the sidebar'); });
       await coOpen(page, 'company');
       await coState(page, 'offline');
       const msg = await coText(page, '#co-message');
       if (!/You are offline/.test(msg) || !/Try again/.test(msg)) throw new Error(`offline message: "${msg}"`);
       await page.unroute(isCrm, cut);
-      await page.click('#co-message [data-action="co-retry"]');
+      // Try again from the keyboard: once the page loads, the focus is on Sync now, not lost (I3).
+      await page.focus('#co-message [data-action="co-retry"]');
+      await page.keyboard.press('Enter');
       await coState(page, 'ready');
+      const active = await page.evaluate(() => (document.activeElement ? document.activeElement.id || document.activeElement.tagName : ''));
+      if (active !== 'co-sync-btn') throw new Error(`after Try again the focus is on ${active}, not on Sync now`);
     } finally {
       await page.unroute(isCrm, cut).catch(() => {});
     }

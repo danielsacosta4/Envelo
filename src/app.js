@@ -6917,8 +6917,14 @@
       coMessageHtml = html;
       msg.innerHTML = html;
       if (focused) {
+        // Its button gone (Try again loads the page, a sync ends): the header's Sync now, else the
+        // page's title, so the focus never drops to the page (I3).
         const same = msg.hidden ? null : msg.querySelector(`[data-action="${focused}"]`);
-        const target = same || (focused === 'crm-sync' && !btn.hidden ? btn : null);
+        let target = same || (!btn.hidden ? btn : null);
+        if (!target && currentView === 'company') {
+          target = $('#co-title');
+          target.setAttribute('tabindex', '-1');
+        }
         if (target) target.focus({ preventScroll: true });
       }
     }
