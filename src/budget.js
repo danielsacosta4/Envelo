@@ -1156,6 +1156,11 @@
       const m = monthOf(t.date);
       if (!first || m < first) first = m;
     }
+    return firstAssignedMonth(b, first);
+  }
+
+  // `first`, or an earlier month with assignments.
+  function firstAssignedMonth(b, first) {
     for (const m of Object.keys(b.assignments)) if (!first || m < first) first = m;
     return first;
   }
@@ -1181,6 +1186,7 @@
   // from the budget's first month, and every month asked for reads its row.
   // A month view costs one pass plus envelopes x months, instead of a pass per
   // envelope per month.
+  //   ix.firstMonth()       -> firstMonth(b)
   //   ix.ledger(env, month) -> { carryover, assigned, activity, available, absorbed }
   //   ix.find(id)           -> the envelope b.envelopes.find would return
   //   ix.income(month)      -> monthIncome(b, month), once per month
@@ -1196,14 +1202,22 @@
     const incomes = new Map();
     const load = () => {
       activity = new Map();
+      // The same pass finds firstMonth: the month of the earliest date is the
+      // earliest month. Dates that are not non-empty strings go through
+      // firstMonth itself.
+      let earliest = null;
+      let plain = true;
       for (const t of b.transactions) {
+        const d = t.date;
+        if (typeof d !== 'string' || !d) plain = false;
+        else if (earliest === null || d < earliest) earliest = d;
         if (only && !only.has(t.envelopeId)) continue;
-        const m = monthOf(t.date);
+        const m = monthOf(d);
         let row = activity.get(t.envelopeId);
         if (!row) activity.set(t.envelopeId, (row = new Map()));
         row.set(m, (row.get(m) || 0) + t.amount);
       }
-      first = firstMonth(b);
+      first = plain ? firstAssignedMonth(b, earliest === null ? null : monthOf(earliest)) : firstMonth(b);
       if (first) walked.push(first);
     };
     // The walk up to `month` stops at the first month after it.
@@ -1238,6 +1252,10 @@
     };
     return {
       b,
+      firstMonth() {
+        if (!activity) load();
+        return first;
+      },
       ledger(env, month) {
         if (!activity) load();
         if (!(first && first < month)) {
@@ -2025,7 +2043,8 @@
   // once), and income, spending and assignments are added up once for all
   // months, instead of the whole history again for every month counted.
   function streaks(b, month) {
-    const first = firstMonth(b);
+    const ix = ledgerIndex(b);
+    const first = ix.firstMonth();
     if (!first) return { noOverspending: 0, allAssigned: 0, saving: 0 };
     // The months a streak can count, newest first.
     const back = [];
@@ -2035,11 +2054,9 @@
       while (n < back.length && test(back[n])) n++;
       return n;
     };
-    const ix = ledgerIndex(b);
-    const active = new Set();
-    for (const t of b.transactions) active.add(monthOf(t.date));
+    const active = new Set(); // months with transactions
+    const ready = readyByMonth(ix, active);
     const hasActivity = (m) => active.has(m) || !!b.assignments[m];
-    const ready = readyByMonth(ix);
     // report(b, m, 1) for each month, read from one report over all of them.
     let all = null;
     let at = null;
@@ -2068,17 +2085,19 @@
   // income and assignments are summed once, month by month, and each month
   // reads the running totals: the same number readyToAssign gives. Anything
   // else (fractions of a cent, odd values) goes through readyIn, which adds
-  // up in readyToAssign's own order.
-  function readyByMonth(ix) {
+  // up in readyToAssign's own order. The same pass puts every transaction's
+  // month in `active`.
+  function readyByMonth(ix, active) {
     const b = ix.b;
     let exact = true;
     let size = 0;
     const income = new Map();
     for (const t of b.transactions) {
-      if (!countsAsIncome(b, t)) continue;
-      if (!Number.isSafeInteger(t.amount)) { exact = false; break; }
-      size += Math.abs(t.amount);
       const m = monthOf(t.date);
+      active.add(m);
+      if (!exact || !countsAsIncome(b, t)) continue;
+      if (!Number.isSafeInteger(t.amount)) { exact = false; continue; }
+      size += Math.abs(t.amount);
       income.set(m, (income.get(m) || 0) + t.amount);
     }
     const assigned = new Map();

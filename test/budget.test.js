@@ -1831,7 +1831,7 @@ test('streaks add up Ready to Assign in 0.4.0 order past Number.MAX_SAFE_INTEGER
   }
 });
 
-test('the month walk starts at an odd first month (assignments under "2025-13") exactly as 0.4.0 does', () => {
+test('the month walk starts where 0.4.0 starts it: an odd first month ("2025-13"), odd dates', () => {
   // validateBudget accepts any \d{4}-\d{2} month key; shiftMonth("2025-13", 1)
   // is "2027-02", so 0.4.0 walks straight past 2026. Kept as it was.
   const b = Old.create();
@@ -1846,6 +1846,18 @@ test('the month walk starts at an odd first month (assignments under "2025-13") 
     same(`streaks ${m}`, (X) => X.streaks(b, m));
     same(`recap ${m}`, (X) => X.recap(b, m));
     same(`goalStatus ${m}`, (X) => X.goalStatus(b, b.goals[0], m));
+  }
+  // Dates that are not plain YYYY-MM-DD (a trusted budget is not checked again).
+  for (const date of ['', '2026', '2025-12-31T23:00', 20260105]) {
+    const c = JSON.parse(JSON.stringify(b));
+    delete c.assignments['2025-13'];
+    c.transactions.push({ ...c.transactions[1], id: 'early', date: '2025-12-15' });
+    c.transactions.unshift({ ...c.transactions[1], id: 'odd', date });
+    for (const m of ['2025-12', '2026-02']) {
+      same(`${date} monthView ${m}`, (X) => X.monthView(c, m));
+      same(`${date} envelopeStatus ${m}`, (X) => X.envelopeStatus(c, e.id, m));
+      same(`${date} streaks ${m}`, (X) => X.streaks(c, m));
+    }
   }
 });
 
