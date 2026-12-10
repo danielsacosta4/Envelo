@@ -1528,17 +1528,33 @@ test('ivaPeriod: a return settled by a credit keeps its figure when what decided
 
 // ---- 0.4.2: loan forecast gaps ----
 
-test('forecast: a one-off extra payment into a loan does not replace that month\'s regular payment', () => {
+test('forecast: a transfer into a loan is that month\'s cash; only what is above the payment lowers what is owed', () => {
   const { b, loan, chk, env } = loanBudget();
   const today = '2026-12-10';
-  const last = () => F.forecast(b, [], { days: 90, today }).points.at(-1).balance;
-  assert.equal(last(), 214500);
+  const end = () => F.forecast(b, [], { days: 90, today }).points.at(-1).balance;
+  assert.equal(end(), 214500);
+  // 100.00 over the payment, scheduled once: December costs 1,000.00, not 1,285.00; January and February as usual.
   b.recurring.push({ id: 'extra', kind: 'transfer', amount: 100000, payee: 'Extra', note: '', envelopeId: env.id, accountId: chk.id, toAccountId: loan.id, freq: 'once', next: '2026-12-15' });
-  assert.equal(last(), 214500 - 100000); // 285.00 still paid in December, plus the extra
-  // The same extra entered ahead as a dated transfer.
+  assert.equal(end(), 300000 - 100000 - 2 * 28500);
+  // Entered ahead as a dated transfer: the same.
   b.recurring.length = 0;
   B.addTransaction(b, { kind: 'transfer', date: '2026-12-15', payee: 'Extra', amount: 100000, envelopeId: env.id, accountId: chk.id, toAccountId: loan.id });
-  assert.equal(last(), 214500 - 100000);
+  assert.equal(end(), 300000 - 100000 - 2 * 28500);
+});
+
+test('forecast: paying 300.00 against a 285.00 payment costs the same cash as 285.00; a second transfer in the month is cash too', () => {
+  const run = (amount, second = 0) => {
+    const { b, loan, chk, env } = loanBudget();
+    B.addTransaction(b, { kind: 'transfer', date: '2026-12-26', payee: 'Prestação', amount, envelopeId: env.id, accountId: chk.id, toAccountId: loan.id });
+    if (second) B.addTransaction(b, { kind: 'transfer', date: '2026-12-27', payee: 'Extra', amount: second, envelopeId: env.id, accountId: chk.id, toAccountId: loan.id });
+    return F.forecast(b, [], { days: 90, today: '2026-12-10' }).points;
+  };
+  const at = (pts, d) => pts.find((p) => p.date === d).balance;
+  assert.equal(at(run(28500), '2026-12-31'), 300000 - 28500);
+  assert.equal(at(run(30000), '2026-12-31'), 300000 - 30000); // not 28500 + 30000
+  assert.equal(at(run(30000), '2027-01-31'), 300000 - 30000 - 28500);
+  assert.equal(at(run(28500, 50000), '2026-12-31'), 300000 - 28500 - 50000);
+  assert.equal(at(run(28500, 50000), '2027-01-31'), 300000 - 28500 - 50000 - 28500);
 });
 
 test('forecast: a payment entered ahead for next month does not hide this month\'s payment', () => {

@@ -6822,11 +6822,11 @@ async function main() {
   process.exit(failures ? 1 : 0);
 }
 
-main().catch((err) => { console.error(err); process.exit(1); });
-
 // 0.4.2 LOANS (VIS-19): the loan's rate is written with a decimal point like every other number ("4.2%", not "4,2%").
 check('loan-rate-decimal-point', async (page, ctx) => {
   if (ctx.view !== 'loans' || ctx.theme !== 'light' || ctx.width !== 1440) return;
   const text = await page.$eval('#loan-list .loan-head .hint', (el) => el.textContent.trim());
   if (!/^4\.2% a year/.test(text)) throw new Error(`loan rate reads "${text}", expected "4.2% a year ..."`);
 });
+
+main().catch((err) => { console.error(err); process.exit(1); });

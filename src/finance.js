@@ -544,9 +544,9 @@
   // A month in `covered` ("<account id> YYYY-MM") already has a transfer to
   // the loan in the forecast (scheduled, or entered with a future date), so it
   // is not counted twice.
-  // `extras` ("<account id> YYYY-MM" to cents) are one-off amounts on top of the
-  // payment, already in the forecast as transfers: they lower what is owed but
-  // do not stand in for the monthly payment. `ruleStarts` (account id to the
+  // `extras` ("<account id> YYYY-MM" to cents) is what transfers already in the
+  // forecast pay into the loan that month: what they add up to above the
+  // monthly payment lowers what is owed. `ruleStarts` (account id to the
   // first date of a repeating transfer into it) drops a payment that falls
   // within a month before such a rule starts: the rule replaces it.
   function loanRepayments(b, today, end, covered, extras = new Map(), ruleStarts = new Map()) {
@@ -578,7 +578,7 @@
         if (date < today || (!last && date <= anchor)) continue;
         const interest = Math.round((owed * rate) / 1200);
         const pay = Math.min(owed + interest, payment);
-        owed += interest - pay - (extras.get(`${a.id} ${month}`) || 0);
+        owed += interest - pay - Math.max(0, (extras.get(`${a.id} ${month}`) || 0) - payment);
         const start = ruleStarts.get(a.id);
         const replaced = start && start > date && start < `${shiftMonth(month, 1)}-${pad(Math.min(day, Number(lastDayOf(shiftMonth(month, 1)).slice(8))))}`;
         if (!covered.has(`${a.id} ${month}`) && !replaced) out.push({ date, amount: pay });
@@ -615,19 +615,21 @@
       const p = a && a.loan ? Number(a.loan.payment) : 0;
       return p > 0 ? p : 0;
     };
-    const cover = (id, date, amount, oneOff) => {
+    // The entered transfer is the month's cash, so it covers the month; what it
+    // adds up to above the monthly payment is an extra that lowers what is owed.
+    const cover = (id, date, amount) => {
       const key = `${id} ${monthOf(date < today ? today : date)}`;
-      if (oneOff && loanPayment(id) && amount > loanPayment(id)) extras.set(key, (extras.get(key) || 0) + amount);
-      else covered.add(key);
+      covered.add(key);
+      if (loanPayment(id)) extras.set(key, (extras.get(key) || 0) + amount);
     };
     for (const t of b.transactions || []) {
       if (t.date <= today) continue;
-      if (t.transferId && t.amount > 0) cover(t.accountId, t.date, t.amount, true);
+      if (t.transferId && t.amount > 0) cover(t.accountId, t.date, t.amount);
       if (budget().isOnBudget(b, t.accountId)) put(t.date, t.amount);
     }
     for (const u of budget().upcoming(b, '0000-01-01', end)) {
       if (u.kind === 'transfer') {
-        cover(u.toAccountId, u.date, Math.abs(u.amount), u.once);
+        cover(u.toAccountId, u.date, Math.abs(u.amount));
         if (!u.once && u.first && (!ruleStarts.has(u.toAccountId) || u.date < ruleStarts.get(u.toAccountId))) ruleStarts.set(u.toAccountId, u.date);
         const from = budget().isOnBudget(b, u.accountId);
         const to = budget().isOnBudget(b, u.toAccountId);
