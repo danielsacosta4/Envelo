@@ -1452,3 +1452,42 @@ test('credit notes: real companies whose name starts with a generic word still n
   }
   assert.equal(pair('Fornecedores Diversos (vários)', '', 'purchase'), 0);
 });
+
+// ---- 0.4.1 final review ----
+
+test('ivaPeriod: a credit is dropped 12 months after its period, counted from the return it goes into, not from today', () => {
+  // A new company, quarterly: a 10,000.00 stock credit in Q1 2026, then 2,000.00 due each quarter.
+  const docs = [
+    doc('purchase_invoice', '2026-02-10', [{ rate: 23, base: 4347826 }]), // Q1 2026: 1000000 deductible
+    doc('sale_invoice', '2026-05-10', [{ rate: 23, base: 869565 }]), // Q2 2026: 200000 charged
+    doc('sale_invoice', '2026-08-10', [{ rate: 23, base: 869565 }]), // Q3 2026
+    doc('sale_invoice', '2026-11-10', [{ rate: 23, base: 869565 }]), // Q4 2026
+    doc('sale_invoice', '2027-02-10', [{ rate: 23, base: 869565 }]), // Q1 2027
+    doc('sale_invoice', '2027-04-05', [{ rate: 23, base: 217391 }]), // Q2 2027 so far: 50000
+  ];
+  const at = (today) => F.ivaPeriod(docs, { period: 'quarter', today });
+  const rows = (r) => r.previous.map((p) => [p.start, p.carryIn, p.payment, p.carryOut, p.overdue]);
+  // 10 Mar 2027: nothing to pay, 2,000.00 credit left after Q1 2027.
+  const mar = at('2027-03-10');
+  assert.deepEqual(rows(mar), []);
+  assert.deepEqual([mar.carryIn, mar.payment, mar.carryOut, mar.totalDue], [-400000, 0, -200000, 0]);
+  // 10 Apr 2027: Q4 2026 and Q1 2027 keep the credit they were filed with, so neither asks
+  // for anything and none is overdue (this was 4,500.00, with Q4 2026 "was due 25 Feb").
+  // Q2 2027 is the first return more than 12 months after Q1 2026: what is left of that
+  // credit (2,000.00) is taken as refunded, as ruled, so it asks for its own 500.00.
+  const apr = at('2027-04-10');
+  assert.deepEqual(rows(apr), [['2027-01-01', -400000, 0, -200000, false]]);
+  assert.deepEqual([apr.carryIn, apr.payment, apr.carryOut], [0, 50000, 0]);
+  assert.equal(apr.totalDue, 50000);
+  assert.deepEqual(apr.toPay.map((p) => [p.start, p.amount]), [['2027-04-01', 50000]]);
+  assert.deepEqual(F.ivaSetAside(apr, 0), { setAsideMore: 50000 });
+  // 1 Jul 2027: Q1 2027 is past its deadline and owed nothing, so it is not overdue.
+  const jul = at('2027-07-01');
+  assert.deepEqual(rows(jul), [['2027-04-01', 0, 50000, 0, false]]);
+  assert.equal(jul.totalDue, 50000);
+  // Q1 2027 asks for the same on any day while it is listed.
+  for (const today of ['2027-04-10', '2027-05-25']) {
+    const q1 = at(today).previous.find((p) => p.start === '2027-01-01');
+    assert.deepEqual([q1.carryIn, q1.payment, q1.carryOut], [-400000, 0, -200000], today);
+  }
+});

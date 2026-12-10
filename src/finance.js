@@ -256,10 +256,15 @@
     return dues;
   }
 
-  // How far back a credit is carried: a year of returns. A credit older than
-  // that is taken as used or refunded (CIVA art. 22 lets it be refunded after
-  // 12 months), so Envelo never lets it hide a payment.
+  // How far back a credit is carried: a year of returns. A credit from a
+  // period that started more than 12 months before the return it would go
+  // into is taken as used or refunded (CIVA art. 22 lets it be refunded after
+  // 12 months), so Envelo never lets it hide a payment. The age is counted
+  // from each return, not from today, so a return keeps the credit it was
+  // filed with. To know what is left of each credit, the returns are worked
+  // out from IVA_WALK_MONTHS back.
   const IVA_CARRY_MONTHS = 12;
+  const IVA_WALK_MONTHS = 24;
 
   // A payment from the IVA envelope can pay a return only when it is dated after
   // the period ended and no later than this many days after its payment deadline.
@@ -279,7 +284,9 @@
   // reportar"); it never reduces what an earlier return asks for. So every
   // period, in date order over the last year, has
   //   due       charged less deductible in the period
-  //   carryIn   the credit carried into its return (0 or negative)
+  //   carryIn   the credit carried into its return (0 or negative): what is
+  //             left of the credits of the periods that started in the 12
+  //             months before it (IVA_CARRY_MONTHS), oldest used first
   //   payment   max(0, due + carryIn): what its return asks to pay
   //   carryOut  min(0, due + carryIn): the credit it passes on
   // and keeps its own filing and payment deadline. The current period's figures
@@ -313,20 +320,39 @@
     const bounds = (first) => periodBounds(first, shiftMonth(first, step - 1));
     const cur = bounds(firstMonth);
     const totals = ivaTotals(docs, cur.start, cur.end);
-    const periods = [];
-    for (let k = IVA_CARRY_MONTHS / step; k >= 1; k--) periods.push(bounds(shiftMonth(firstMonth, -step * k)));
-    const dues = ivaDues(docs, periods);
-    periods.forEach((p, i) => { p.due = dues[i]; });
+    const walk = [];
+    for (let k = IVA_WALK_MONTHS / step; k >= 1; k--) walk.push(bounds(shiftMonth(firstMonth, -step * k)));
+    const dues = ivaDues(docs, walk);
+    walk.forEach((p, i) => { p.due = dues[i]; });
     const current = { ...cur, due: totals.due };
-    periods.push(current);
-    let carry = 0;
-    for (const p of periods) {
+    walk.push(current);
+    // The credit carried, as what is left of each period's excess (from: the
+    // start of the period it came from; amount in positive cents), oldest first.
+    let credits = [];
+    for (const p of walk) {
+      const oldest = `${shiftMonth(monthOf(p.start), -IVA_CARRY_MONTHS)}-01`;
+      credits = credits.filter((c) => c.from >= oldest);
+      let carry = 0;
+      for (const c of credits) carry -= c.amount;
       const net = p.due + carry;
       p.carryIn = carry;
       p.payment = net > 0 ? net : 0;
       p.carryOut = net < 0 ? net : 0;
-      carry = p.carryOut;
+      if (p.due < 0) {
+        credits.push({ from: p.start, amount: -p.due });
+      } else {
+        let owed = p.due;
+        for (const c of credits) {
+          const used = Math.min(owed, c.amount);
+          c.amount -= used;
+          owed -= used;
+        }
+        credits = credits.filter((c) => c.amount > 0);
+      }
     }
+    // The last year's returns and this period: only these can be listed, and
+    // only these take payments (as before the walk went further back).
+    const periods = walk.slice(-(IVA_CARRY_MONTHS / step + 1));
 
     // What left the IVA envelope, matched to returns by amount and date.
     const spent = (Array.isArray(payments) ? payments : [])
