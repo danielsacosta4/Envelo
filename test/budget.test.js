@@ -1129,3 +1129,47 @@ test('DOC_ID_RE is exported for the client to check ids before linking', () => {
   assert.ok(B.DOC_ID_RE.test('moloni:FT 26/284'));
   for (const bad of ['', 'x'.repeat(121), 'a<b>', 'a"b']) assert.equal(B.DOC_ID_RE.test(bad), false, bad);
 });
+
+// ---- 0.4.0 final review ----
+test('linking two rows as a transfer drops their invoice links', () => {
+  const { b, food } = sample();
+  const main = B.addAccount(b, { name: 'Main', balance: 0 });
+  const save = B.addAccount(b, { name: 'Savings', balance: 0 });
+  const out = B.addTransaction(b, { kind: 'spend', date: '2026-10-03', amount: 50000, envelopeId: food.id, accountId: main.id });
+  const inn = B.addTransaction(b, { kind: 'income', date: '2026-10-04', amount: 50000, accountId: save.id });
+  out.docId = 'moloni:FC 26/101';
+  inn.docId = 'moloni:FT 26/101';
+  B.linkTransfer(b, out.id, inn.id);
+  assert.equal(out.transferId, inn.transferId);
+  assert.equal('docId' in out, false);
+  assert.equal('docId' in inn, false);
+  assert.deepEqual(B.validateBudget(b), []);
+});
+
+test('split lines and transfer legs never inherit an invoice link', () => {
+  const { b, rent, food } = sample();
+  const chk = B.addAccount(b, { name: 'Checking', balance: 0 });
+  const sav = B.addAccount(b, { name: 'Savings', balance: 0 });
+  // Editing a linked transaction into a split: the app keeps its history with keepHistory.
+  const t = B.addTransaction(b, { kind: 'spend', date: '2026-03-01', amount: 12300, envelopeId: food.id, accountId: chk.id, payee: 'Fornecedor' });
+  Object.assign(t, { docId: 'moloni:FC 26/101', importKey: 'bank:k1' });
+  const oldCopy = { ...t };
+  B.removeTransaction(b, t.id);
+  const main = B.addSplit(b, { date: '2026-03-01', payee: 'Fornecedor', accountId: chk.id, keepId: t.id,
+    lines: [{ envelopeId: food.id, amount: 10000 }, { envelopeId: rent.id, amount: 2300 }] });
+  B.keepHistory(oldCopy, main);
+  assert.equal(main.id, t.id);
+  assert.equal(main.importKey, 'bank:k1'); // the rest of its history is kept
+  const legs = B.splitLegs(b, main.id);
+  assert.equal(legs.length, 2);
+  for (const leg of legs) assert.equal('docId' in leg, false);
+  // Editing a linked transaction into a transfer leaves no link on either leg.
+  const u = B.addTransaction(b, { kind: 'income', date: '2026-03-02', amount: 5000, accountId: chk.id });
+  u.docId = 'moloni:FT 26/102';
+  const e = B.updateTransaction(b, u.id, { kind: 'transfer', date: '2026-03-02', amount: 5000, accountId: chk.id, toAccountId: sav.id });
+  for (const leg of b.transactions.filter((x) => x.transferId === e.transferId)) assert.equal('docId' in leg, false);
+  // A plain edit still keeps the link.
+  const v = B.addTransaction(b, { kind: 'income', date: '2026-03-03', amount: 7000, accountId: chk.id });
+  v.docId = 'moloni:FT 26/103';
+  assert.equal(B.updateTransaction(b, v.id, { kind: 'income', date: '2026-03-04', amount: 7000, accountId: chk.id }).docId, 'moloni:FT 26/103');
+});

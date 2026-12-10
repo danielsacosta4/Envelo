@@ -165,9 +165,10 @@
     return due;
   }
 
-  // Income the app counts for `month` (what the Reports page shows): money in
-  // that is not a starting balance, a reconciliation adjustment or a transfer
-  // of any kind (a loan drawdown from an off-budget account is not income).
+  // Income for `month` that a percent-of-income target is worked out from:
+  // money in that is not a starting balance, a reconciliation adjustment or a
+  // transfer of any kind. Unlike the Reports page (report()), a loan drawdown
+  // from an off-budget account is not income here.
   function monthIncome(b, month) {
     let sum = 0;
     for (const t of b.transactions) {
@@ -472,6 +473,10 @@
     const transferId = newId();
     Object.assign(out, { transferId, toAccountId: inn.accountId, envelopeId: null });
     Object.assign(inn, { transferId, toAccountId: out.accountId, envelopeId: null });
+    // Money moved between your own accounts pays no invoice: a link left on
+    // either leg would keep that invoice counted as settled.
+    delete out.docId;
+    delete inn.docId;
   }
 
   // An account created with today's balance, then given its history from a
@@ -617,11 +622,16 @@
 
   // Fields that belong to a transaction's history, not to what the edit form
   // shows: kept when it is edited. `reconciled` only while amount and date
-  // stay the same.
+  // stay the same. The invoice link (docId) is not kept on a split line or a
+  // transfer leg: neither pays one whole invoice, and a link left there would
+  // keep the invoice counted as settled.
   const KEPT_FIELDS = ['importKey', 'adjustment', 'createdBy', 'contribution', 'recurringId', 'receiptId', 'receiptType', 'receiptName', 'docId'];
   function keepHistory(from, to) {
     if (!from || !to) return;
-    for (const f of KEPT_FIELDS) if (from[f] !== undefined && to[f] === undefined) to[f] = from[f];
+    for (const f of KEPT_FIELDS) {
+      if (f === 'docId' && (to.splitId || to.transferId)) continue;
+      if (from[f] !== undefined && to[f] === undefined) to[f] = from[f];
+    }
     if (from.reconciled && from.amount === to.amount && from.date === to.date) to.reconciled = true;
   }
 
@@ -1004,7 +1014,9 @@
   }
 
   // Reports: spending per envelope and income per month for the `count`
-  // months ending with `endMonth`. Transfers are left out.
+  // months ending with `endMonth`. Transfers between budget accounts are left
+  // out; money in from an off-budget account (a loan drawdown) counts as
+  // income, as it does for Ready to Assign.
   function report(b, endMonth, count = 6) {
     const months = [];
     for (let i = count - 1; i >= 0; i--) months.push(shiftMonth(endMonth, -i));
