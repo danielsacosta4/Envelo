@@ -2790,8 +2790,7 @@ test('a skipped count saved by 0.4.0 (no ids) is kept until the connection chang
     const saved = JSON.parse(store.decrypt(key, fs.readFileSync(dbFile), { context: 'envelo:db', allowPlain: false }));
     const warning = "Skipped 3 documents the CRM sent in a form Envelo can't read (first: moloni:FT 26/9: bad due date)";
     Object.assign(saved.finance[OWNER], { skipped: 3, firstSkip: 'moloni:FT 26/9: bad due date', lastWarning: warning });
-    delete saved.finance[OWNER].skips;
-    delete saved.finance[OWNER].skipsMore;
+    for (const field of ['skips', 'skipKeys', 'skipsLost', 'skipsOld']) delete saved.finance[OWNER][field];
     fs.writeFileSync(dbFile, store.encrypt(key, Buffer.from(JSON.stringify(saved)), 'envelo:db'));
     t.s = await startOn(t.s.dataDir);
     t.call = client(t.s.base);
@@ -2936,5 +2935,71 @@ test('a refusal caused only by attempts still being checked says to try again in
     assert.match((await late.json()).error, /Wait 15 minutes/);
   } finally {
     await s.close();
+  }
+});
+
+test('past 200 skipped documents the count stays exact; past what Envelo can follow it says "more than"', async () => {
+  const t = await crmSetup();
+  try {
+    const bad = (n) => crmDoc({ id: `moloni:FT X/${n}`, number: `FT X/${n}`, total: -1 });
+    const good = (n) => crmDoc({ id: `moloni:FT X/${n}`, number: `FT X/${n}` });
+    const range = (from, to) => Array.from({ length: to - from }, (_, i) => from + i);
+    const warn = (n, first) => `Skipped ${n} document${n === 1 ? '' : 's'} the CRM sent in a form Envelo can't read (${n === 1 ? '' : 'first: '}${first})`;
+    // 270 bad documents, 9 to a page (a page under 10 is never refused).
+    t.crm.pages = {};
+    for (let p = 0; p < 30; p++) t.crm.pages[p ? `x${p}` : ''] = { cursor: `x${p + 1}`, has_more: p < 29, documents: range(p * 9, p * 9 + 9).map(bad) };
+    await t.connect();
+    let st = (await t.call('POST', '/api/crm/sync')).body;
+    assert.equal(st.lastError, null);
+    assert.equal(st.skipped, 270);
+    assert.equal(st.lastWarning, warn(270, 'moloni:FT X/0: bad total'));
+    let at = 30;
+    const next = async (documents) => {
+      t.crm.pages[`x${at}`] = { cursor: `x${at + 1}`, has_more: false, documents };
+      at += 1;
+      return (await t.call('POST', '/api/crm/sync')).body;
+    };
+    // The first 100 arrive valid, then the 70 past the first 200.
+    st = await next(range(0, 100).map(good));
+    assert.equal(st.skipped, 170);
+    assert.equal(st.lastWarning, warn(170, 'moloni:FT X/100: bad total'));
+    st = await next(range(200, 270).map(good));
+    assert.equal(st.skipped, 100);
+    // Sent bad again, and one with no id sent twice: each counted once.
+    const noId = crmDoc({ id: null, number: 'FT ?', total: -1 });
+    st = await next([bad(100), bad(101), noId]);
+    assert.equal(st.skipped, 101);
+    st = await next([noId, bad(150)]);
+    assert.equal(st.skipped, 101);
+    // The rest arrive valid: only the one with no id is left, named by its place.
+    st = await next(range(100, 200).map(good));
+    assert.equal(st.skipped, 1);
+    assert.equal(st.lastWarning, warn(1, 'number 1 on the page: bad id'));
+    // A CRM with 5,250 bad documents (half of each page of 500): Envelo
+    // follows 5,200 of them, and says there are more.
+    const other = await fakeCrm();
+    t.extra.push(other);
+    other.token = 'other-token';
+    for (let p = 0; p < 21; p++) {
+      other.pages[p ? `y${p}` : ''] = { cursor: `y${p + 1}`, has_more: p < 20, documents: range(p * 250, p * 250 + 250).flatMap((n) => [bad(n), good(100000 + n)]) };
+    }
+    await t.connect(other.url, 'other-token');
+    st = (await t.call('POST', '/api/crm/sync')).body;
+    assert.equal(st.lastError, null);
+    assert.equal(st.skipped, 5200);
+    const moreThan = "Skipped more than 5,200 documents the CRM sent in a form Envelo can't read (first: moloni:FT X/0: bad total)";
+    assert.equal(st.lastWarning, moreThan);
+    // Sent bad again, followed or not: not counted twice.
+    other.pages.y21 = { cursor: 'y22', has_more: false, documents: [bad(0), bad(4000), bad(5249)] };
+    st = (await t.call('POST', '/api/crm/sync')).body;
+    assert.equal(st.skipped, 5200);
+    assert.equal(st.lastWarning, moreThan);
+    // One it follows arrives valid: one fewer.
+    other.pages.y22 = { cursor: 'y23', has_more: false, documents: [good(4000)] };
+    assert.equal((await t.call('POST', '/api/crm/sync')).body.skipped, 5199);
+    // Disconnecting ends it.
+    assert.equal((await t.call('DELETE', '/api/crm')).body.lastWarning, null);
+  } finally {
+    await t.close();
   }
 });

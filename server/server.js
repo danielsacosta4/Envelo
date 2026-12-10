@@ -103,7 +103,11 @@ const CRM_SYNC_WAIT_MS = 45 * 1000; // "Sync now" answers 202 after this
 const CRM_MAX_TOKEN = 512;
 const FINANCE_MAX_DOCS = 50000; // per user
 const FINANCE_MAX_BYTES = 32 * 1024 * 1024; // per user, as saved
-const CRM_MAX_SKIPS = 200; // skipped documents listed by id; more are only counted
+// Skipped documents followed until they arrive valid: this many with their
+// name and reason, and this many more by a short key only. Past both, the
+// warning says "more than".
+const CRM_MAX_SKIPS = 200;
+const CRM_MAX_SKIP_KEYS = 5000;
 const DOC_ID_RE = /^[A-Za-z0-9_.:/ -]{1,120}$/; // the budget's ID rule, plus "/" and spaces
 const DOC_SOURCES = ['moloni', 'shopify'];
 const DOC_KINDS = ['sale_invoice', 'sale_credit_note', 'purchase_invoice', 'purchase_credit_note', 'receipt', 'payout', 'fee', 'refund'];
@@ -216,8 +220,9 @@ function cleanDocument(d) {
 
 // One page of the feed: { documents, cursor, hasMore, skipped, firstSkip,
 // bad }. A document that is not valid is left out and counted (firstSkip
-// names the first one and why; bad lists each as { id, text }, id null when
-// it has no id that can be shown), so one odd document never holds the sync
+// names the first one and why; bad lists each as { key, text }: key is
+// skipKey of its id, or of the whole document when it has no id, so it is
+// known again when sent again), so one odd document never holds the sync
 // up. If more
 // than half of a page of CRM_REFUSE_MIN_PAGE or more documents is not valid,
 // the CRM itself is sending documents wrong: the whole page is refused,
@@ -243,15 +248,20 @@ function cleanFeedPage(body) {
       // as one with an accented letter, helps find it in the CRM).
       const id = d && typeof d === 'object' ? d.id : undefined;
       const named = typeof id === 'string' && id.length <= 120 && /^[^\p{C}<>"]+$/u.test(id);
-      bad.push({ id: named ? id : null, place: `number ${i + 1} on the page`, why: err.message });
+      const key = typeof id === 'string' ? skipKey(id) : skipKey(`\0${JSON.stringify(d)}`);
+      bad.push({ id: named ? id : null, key, place: `number ${i + 1} on the page`, why: err.message });
     }
   });
   if (body.documents.length >= CRM_REFUSE_MIN_PAGE && bad.length * 2 > body.documents.length) {
     const [first] = bad;
     throw new Error(`${bad.length} of ${body.documents.length} documents on a page from the CRM are not valid (first: ${first.id ?? first.place}: ${first.why}); this page was not saved.`);
   }
-  const named = bad.map((b) => ({ id: b.id, text: `${b.id ?? b.place}: ${b.why}` }));
+  const named = bad.map((b) => ({ key: b.key, text: `${b.id ?? b.place}: ${b.why}` }));
   return { documents, cursor, hasMore, skipped: bad.length, firstSkip: named.length ? named[0].text : null, bad: named };
+}
+// A skipped document's key: short, and the same each time it is sent.
+function skipKey(id) {
+  return crypto.createHash('sha256').update(id).digest('hex').slice(0, 16);
 }
 
 // The CRM's health check, kept to the known fields (shown in Settings):
@@ -636,12 +646,15 @@ function createApp({
       else {
         delete f.documents;
         delete f.cursor;
-        // Skipped documents noted before 0.4.1 were only counted: they stay
-        // a count (skipsMore) until the connection changes.
+        // Skipped documents noted before 0.4.1 were only counted (with the
+        // first one's name): they stay as that (skipsOld) until the
+        // connection changes.
         if (!Array.isArray(f.skips)) {
           f.skips = [];
-          f.skipsMore = Number.isSafeInteger(f.skipped) && f.skipped > 0 ? f.skipped : 0;
+          f.skipsOld = Number.isSafeInteger(f.skipped) && f.skipped > 0
+            ? { count: f.skipped, first: typeof f.firstSkip === 'string' ? f.firstSkip : null } : null;
         }
+        if (!Array.isArray(f.skipKeys)) f.skipKeys = [];
       }
     }
     return loaded;
@@ -1214,14 +1227,16 @@ function createApp({
   // CRM connection, per user, in the database:
   //   db.finance[email] = { financeId, crm: { url, token }, lastSyncAt,
   //                         lastError, lastHealth, healthAt, healthError,
-  //                         skips, skipsMore, skipped, firstSkip, lastWarning }
+  //                         skips, skipKeys, skipsLost, skipsOld,
+  //                         skipped, firstSkip, lastWarning }
   // crm is missing while disconnected (the rest stays until another CRM is
-  // connected). skips lists the documents the CRM sent in a form Envelo
-  // can't read and has not received valid since: [{ id, text }], oldest
-  // first, at most CRM_MAX_SKIPS (id null when the document had no id that
-  // can be shown; text is "<id or place>: <what is wrong>"). skipsMore counts
-  // any beyond that, and those noted before 0.4.1 (a count only). skipped,
-  // firstSkip and lastWarning sum them up for the app (setSkipNotes).
+  // connected). The documents the CRM sent in a form Envelo can't read and
+  // has not received valid since: skips lists the first CRM_MAX_SKIPS as
+  // [{ key, text }], oldest first (key from skipKey; text is "<id or place>:
+  // <what is wrong>"); skipKeys the next CRM_MAX_SKIP_KEYS by key only;
+  // skipsLost is true once there were more than both hold. skipsOld is what
+  // 0.4.0 noted ({ count, first }, no list) or null. skipped, firstSkip and
+  // lastWarning sum them up for the app (setSkipNotes).
   // The token is sealed with its own context, so it stays encrypted even in a
   // decrypted copy of the data, and is never sent to the browser.
   // The documents are a cache of the CRM, kept out of db.json and its
@@ -1335,20 +1350,36 @@ function createApp({
 
   const newFinanceId = () => crypto.randomBytes(16).toString('hex');
   function financeFor(email) {
-    if (!db.finance[email]) db.finance[email] = { financeId: newFinanceId(), lastSyncAt: null, lastError: null, skips: [], skipsMore: 0, skipped: 0, firstSkip: null, lastWarning: null, lastHealth: null, healthAt: null, healthError: null };
+    if (!db.finance[email]) {
+      db.finance[email] = {
+        financeId: newFinanceId(), lastSyncAt: null, lastError: null, skips: [], skipKeys: [], skipsLost: false, skipsOld: null,
+        skipped: 0, firstSkip: null, lastWarning: null, lastHealth: null, healthAt: null, healthError: null,
+      };
+    }
     return db.finance[email];
   }
   // The skipped documents still missing (see db.finance above), and the
-  // count and warning the app shows for them.
-  function setSkipNotes(f, skips, more) {
-    f.skips = skips.slice();
-    f.skipsMore = more;
-    const total = skips.length + more;
+  // count and warning the app shows for them: exact while all are followed,
+  // "more than" once some were not.
+  function setSkipNotes(f, { skips = [], keys = [], lost = false, old = null } = {}) {
+    f.skips = skips;
+    f.skipKeys = keys;
+    f.skipsLost = lost;
+    f.skipsOld = old;
+    const total = skips.length + keys.length + (old ? old.count : 0);
+    const first = skips.length ? skips[0].text : (old && old.first) || null;
     f.skipped = total;
-    f.firstSkip = total ? (skips.length ? skips[0].text : f.firstSkip || 'not named') : null;
-    f.lastWarning = total ? `Skipped ${total} document${total === 1 ? '' : 's'} the CRM sent in a form Envelo can't read (${total === 1 ? '' : 'first: '}${f.firstSkip})`.slice(0, 300) : null;
+    f.firstSkip = first;
+    if (!total && !lost) {
+      f.lastWarning = null;
+      return;
+    }
+    const count = total.toLocaleString('en-US');
+    const what = lost ? (total ? `more than ${count} documents` : 'documents') : `${count} document${total === 1 ? '' : 's'}`;
+    const which = first ? ` (${total === 1 && !lost ? '' : 'first: '}${first})` : lost ? ' (more than Envelo can follow)' : '';
+    f.lastWarning = `Skipped ${what} the CRM sent in a form Envelo can't read${which}`.slice(0, 300);
   }
-  const clearSkipNotes = (f) => setSkipNotes(f, [], 0);
+  const clearSkipNotes = (f) => setSkipNotes(f);
   function crmStatus(email) {
     const f = db.finance[email];
     return {
@@ -1420,15 +1451,20 @@ function createApp({
     // Documents from another CRM: none of them belong here. Start empty, from
     // its beginning (PUT /api/crm already drops them; this is the safety net).
     if (work.url !== conn.url) work = newState(work.owner, conn.url);
+    // The skipped documents still missing (db.finance above): named ones
+    // (key -> text, oldest first), ones followed by key only, and whether
+    // there were more than both hold.
     const fromStart = work.cursor === null;
-    let skips = fromStart ? [] : [...(f.skips || [])];
-    let skipsMore = fromStart ? 0 : Number(f.skipsMore) || 0;
+    const named = new Map(fromStart ? [] : (f.skips || []).map((s) => [s.key, s.text]));
+    const keys = new Set(fromStart ? [] : f.skipKeys || []);
+    let lost = !fromStart && f.skipsLost === true;
+    const old = fromStart ? null : f.skipsOld || null;
     let unsaved = 0;
-    // The skipped list is stored with the documents it is about.
+    // The skipped list is saved together with the documents it is about.
     const save = () => {
       if (!unsaved || !current()) return;
       saveFinance(email, work);
-      setSkipNotes(f, skips, skipsMore);
+      setSkipNotes(f, { skips: [...named].map(([key, text]) => ({ key, text })), keys: [...keys], lost, old });
       work = copyState(work);
       unsaved = 0;
     };
@@ -1453,15 +1489,24 @@ function createApp({
         if (pageData.hasMore && pageData.cursor === work.cursor) throw new Error('The CRM sent the same cursor twice.');
         addDocuments(work, pageData.documents);
         // Skipped before and valid now: no longer missing.
-        if (skips.length && pageData.documents.length) {
-          const arrived = new Set(pageData.documents.map((d) => d.id));
-          skips = skips.filter((s) => s.id === null || !arrived.has(s.id));
+        if (named.size || keys.size) {
+          for (const d of pageData.documents) {
+            const k = skipKey(d.id);
+            named.delete(k);
+            keys.delete(k);
+          }
         }
-        for (const bad of pageData.bad) {
-          const known = bad.id === null ? -1 : skips.findIndex((s) => s.id === bad.id);
-          if (known >= 0) skips[known] = bad; // still not valid: counted once
-          else if (skips.length < CRM_MAX_SKIPS) skips.push(bad);
-          else skipsMore += 1;
+        // Still not valid: counted once (named again if there is room).
+        for (const { key: k, text } of pageData.bad) {
+          if (named.has(k)) named.set(k, text);
+          else if (keys.has(k)) {
+            if (named.size < CRM_MAX_SKIPS) {
+              keys.delete(k);
+              named.set(k, text);
+            }
+          } else if (named.size < CRM_MAX_SKIPS) named.set(k, text);
+          else if (keys.size < CRM_MAX_SKIP_KEYS) keys.add(k);
+          else lost = true;
         }
         skipped += pageData.skipped;
         firstSkip = firstSkip || pageData.firstSkip;

@@ -278,9 +278,12 @@ first call) and `GET /api/finance/health`, read with a token of scope
   date)" (null when none). A skipped document stays counted until the CRM
   sends it again in a valid form (it is recognised by its id), or the CRM
   address changes, or the CRM is disconnected; a sync that has nothing new
-  does not clear it. One without an id Envelo can show, or past the first
-  200, is only counted and stays until then. A sync from the beginning of
-  the feed (after the documents file was lost) counts again from scratch.
+  does not clear it, and one sent bad again is counted once. One with no id
+  is recognised only when sent again unchanged. Envelo follows up to 5,200
+  skipped documents (and names the first 200); past that the warning says
+  "Skipped more than 5,200 documents …" until the CRM address changes or the
+  CRM is disconnected. A sync from the beginning of the feed (after the
+  documents file was lost) counts again from scratch.
 - `PUT /api/crm` with `{ url, token }`: the URL is `http(s)://host[:port]`
   (no path, no user name or password, e.g. `http://192.168.1.65:8080`); the
   token is 1 to 512 characters. A different URL is another CRM: the old
