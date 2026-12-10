@@ -11,7 +11,7 @@ const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
 const path = require('node:path');
-const { importActualZipJson } = require('./actual-import.js');
+const { importActualZipJson, TEMP_PREFIX: IMPORT_TEMP_PREFIX } = require('./actual-import.js');
 const Budget = require('../src/budget.js');
 const store = require('./secure-store.js');
 const totp = require('./totp.js');
@@ -556,8 +556,20 @@ function createApp({
   const deniedMessage = (file) => `Envelo cannot read ${file}: permission denied (a permission problem, not damaged data). The user Envelo runs as must own it (as root: chown envelo:envelo ${file}, or for the whole data folder: chown -R envelo:envelo ${dataDir}).`;
   try {
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-    // Leftovers from an import that crashed half way (they can hold a budget).
-    fs.rmSync(path.join(dataDir, 'tmp'), { recursive: true, force: true });
+    // Leftovers from an import stopped half way (a stop or an update during
+    // it): each holds a plain-text copy of an Actual budget. Only the import's
+    // own folders go; anything else in DATA_DIR/tmp stays.
+    const importTmp = path.join(dataDir, 'tmp');
+    const importDir = new RegExp(`^${IMPORT_TEMP_PREFIX}[A-Za-z0-9]{6}$`);
+    let entries = [];
+    try {
+      entries = fs.readdirSync(importTmp, { withFileTypes: true });
+    } catch (err) {
+      if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') throw err;
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory() && importDir.test(entry.name)) fs.rmSync(path.join(importTmp, entry.name), { recursive: true, force: true });
+    }
   } catch (err) {
     if (denied(err)) throw new Error(deniedMessage(dataDir));
     throw err;

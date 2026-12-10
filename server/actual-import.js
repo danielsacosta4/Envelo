@@ -35,6 +35,9 @@ const MAX_ROWS = 1000000; // per table
 const MAX_RESULT_BYTES = 64 * MB; // the budget JSON the worker sends back
 const MAX_RUNNING = 2; // imports at the same time, server-wide
 const WORKER = path.join(__dirname, 'actual-import-worker.js');
+// Each import works in its own folder, made with mkdtemp from this prefix
+// (six letters and digits follow). The server removes the ones a stop left.
+const TEMP_PREFIX = 'envelo-actual-';
 const WORKER_FAILED = 3; // the worker's exit code when it reports an error
 
 const TOO_LARGE = 'This file is too large to import.';
@@ -517,7 +520,7 @@ async function importActualZipJson(zipBuffer, {
     // ProtectSystem=strict the system /tmp may be read-only.
     const base = tmpDir || os.tmpdir();
     await fsp.mkdir(base, { recursive: true, mode: 0o700 });
-    dir = await fsp.mkdtemp(path.join(base, 'envelo-actual-'));
+    dir = await fsp.mkdtemp(path.join(base, TEMP_PREFIX));
     const zipFile = path.join(dir, 'export.zip');
     await fsp.writeFile(zipFile, zipBuffer, { mode: 0o600 });
     return await runWorker({ zipFile, currency, engine, maxRows, timeoutMs }, { dir, timeoutMs, maxMemoryMb });
@@ -536,5 +539,5 @@ async function importActualZip(zipBuffer, options) {
 }
 
 module.exports = {
-  readZipEntry, actualToEnvelo, readActualExport, runJob, importActualZip, importActualZipJson,
+  readZipEntry, actualToEnvelo, readActualExport, runJob, importActualZip, importActualZipJson, TEMP_PREFIX,
 };

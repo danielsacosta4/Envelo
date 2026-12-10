@@ -1094,6 +1094,37 @@ test('the server refuses to start empty when data existed before', async () => {
   createApp({ dataDir: s.dataDir, publicDir: ROOT }).close();
 });
 
+test('startup removes the folders an Actual import stopped half way left behind, and nothing else', async () => {
+  const { TEMP_PREFIX } = require('../server/actual-import.js');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-test-'));
+  const tmp = path.join(dataDir, 'tmp');
+  fs.mkdirSync(tmp, { mode: 0o700 });
+  // Made the way the import makes its folder; a stop mid-import leaves the
+  // plain-text budget in it.
+  const left = fs.mkdtempSync(path.join(tmp, TEMP_PREFIX));
+  fs.writeFileSync(path.join(left, 'db.sqlite'), 'plain text budget');
+  fs.writeFileSync(path.join(left, 'export.zip'), 'zip');
+  const second = fs.mkdtempSync(path.join(tmp, TEMP_PREFIX));
+  // Anything else in there is not the import's to remove.
+  fs.writeFileSync(path.join(tmp, 'notes.txt'), 'mine');
+  fs.mkdirSync(path.join(tmp, 'other'));
+  fs.writeFileSync(path.join(tmp, `${TEMP_PREFIX}notes.txt`), 'a file, not an import folder');
+  fs.mkdirSync(path.join(tmp, `${TEMP_PREFIX}longer-name`));
+  const s = await startOn(dataDir);
+  try {
+    assert.equal(fs.existsSync(left), false);
+    assert.equal(fs.existsSync(second), false);
+    assert.deepEqual(fs.readdirSync(tmp).sort(), [`${TEMP_PREFIX}longer-name`, `${TEMP_PREFIX}notes.txt`, 'notes.txt', 'other']);
+    assert.equal(fs.readFileSync(path.join(tmp, 'notes.txt'), 'utf8'), 'mine');
+  } finally {
+    await s.close();
+  }
+  // No tmp folder at all is fine too.
+  fs.rmSync(tmp, { recursive: true });
+  const s2 = await startOn(dataDir);
+  await s2.close();
+});
+
 test('the daily backup is taken before the first write of the day', async () => {
   const s = await start();
   await client(s.base)('POST', '/api/register', { email: 'bk@example.com', password: 'longenough1' });
