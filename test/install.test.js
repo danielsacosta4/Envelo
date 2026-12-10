@@ -255,7 +255,7 @@ test('drop_data_dir removes a leftover DATA_DIR line and says so', () => {
 // curl/systemctl/sleep. Healthy means: the code in ENVELO_OPT/envelo has a
 // server/healthy marker (copied with the code) and, if it also has
 // server/needs-no-hardening, the hardening drop-in is absent.
-function fakeUpdate({ newHealthy, oldNeedsNoHardening = false, noKey = false, data = null, envText = null, same = false }) {
+function fakeUpdate({ newHealthy, oldNeedsNoHardening = false, noKey = false, data = null, envText = null, same = false, setupChanged = false }) {
   const updater = heredoc('UPDATER');
   // Never run an updater whose folders cannot be moved into the test folder.
   for (const v of ['ENVELO_ETC', 'ENVELO_DATA_DIR', 'ENVELO_OPT', 'ENVELO_SYSTEMD_DIR', 'ENVELO_HEALTH_WAIT']) {
@@ -279,6 +279,8 @@ function fakeUpdate({ newHealthy, oldNeedsNoHardening = false, noKey = false, da
   fs.writeFileSync(path.join(code, 'index.html'), '');
   fs.writeFileSync(path.join(code, 'server/server.js'), '');
   if (newHealthy) fs.writeFileSync(path.join(code, 'server', 'healthy'), '');
+  // A setup change that breaks Envelo: the code runs, but not under the new service file.
+  if (setupChanged && !newHealthy) for (const f of ['healthy', 'new-unit-breaks']) fs.writeFileSync(path.join(code, 'server', f), '');
   fs.writeFileSync(path.join(code, 'scripts/install/envelo-container.sh'),
     'printf "NEW UNIT\\n" > "$ENVELO_SYSTEMD_DIR/envelo.service"\nprintf "NEW DROPIN\\n" > "$ENVELO_SYSTEMD_DIR/envelo.service.d/hardening.conf"\n');
   fs.writeFileSync(path.join(code, 'src', 'app.js'), '');
@@ -289,6 +291,10 @@ function fakeUpdate({ newHealthy, oldNeedsNoHardening = false, noKey = false, da
     fs.cpSync(path.join(code, 'src'), d('opt/envelo/src'), { recursive: true });
     fs.copyFileSync(path.join(code, 'index.html'), d('opt/envelo/index.html'));
     fs.copyFileSync(path.join(code, 'package.json'), d('opt/envelo/package.json'));
+    // The container setup it was installed with, the same too (FINAL SERVER m4), or not: a change to the
+    // setup alone (setupChanged).
+    fs.cpSync(path.join(code, 'scripts', 'install'), d('opt/envelo/scripts/install'), { recursive: true });
+    if (setupChanged) fs.writeFileSync(d('opt/envelo/scripts/install/envelo-container.sh'), 'printf "OLD SETUP\\n"\n');
   }
   spawnSync('tar', ['-czf', d('code.tar.gz'), '-C', d('src'), 'Envelo-main']);
   fs.writeFileSync(d('bin/curl'), `#!/usr/bin/env bash
@@ -298,6 +304,7 @@ case "$url" in
   */api/health)
     code=503
     if [[ -f "$ENVELO_OPT/envelo/server/healthy" ]] && { [[ ! -f "$ENVELO_OPT/envelo/server/needs-no-hardening" ]] || [[ ! -f "$ENVELO_SYSTEMD_DIR/envelo.service.d/hardening.conf" ]]; }; then code=200; fi
+    if [[ -f "$ENVELO_OPT/envelo/server/new-unit-breaks" ]] && grep -q "NEW UNIT" "$ENVELO_SYSTEMD_DIR/envelo.service"; then code=503; fi
     if [[ "$*" == *http_code* ]]; then printf '%s' "$code"; exit 0; fi
     [[ "$code" == 200 ]] ;;
   *) exit 7 ;;
@@ -587,4 +594,28 @@ test('an unchanged, unhealthy update says nothing was updated (OPS-5)', () => {
   assert.equal(u.status, 1);
   assert.match(u.stderr, /Nothing was updated/);
   assert.doesNotMatch(u.stderr, /was updated but did not start/);
+});
+
+// ---- 0.4.2 final review ----
+
+test('an update that changes only the container setup is an update: the setup is kept with the code, and rolled back with it (FINAL SERVER m4)', () => {
+  // Healthy: updated, with the previous version (and its setup) kept to go back to.
+  const ok = fakeUpdate({ newHealthy: true, same: true, setupChanged: true });
+  assert.equal(ok.status, 0, ok.stderr + ok.stdout);
+  assert.doesNotMatch(ok.stdout, /already up to date/);
+  assert.match(ok.stdout, /Envelo updated to 0\.3\.2 and running/);
+  assert.equal(ok.read('opt/envelo.prev/scripts/install/envelo-container.sh'), 'printf "OLD SETUP\\n"\n');
+  assert.match(ok.read('opt/envelo/scripts/install/envelo-container.sh'), /NEW UNIT/);
+  assert.equal(ok.read('systemd/envelo.service'), 'NEW UNIT\n');
+  // Unhealthy with the new setup: the unit and drop-in go back too, and it is not "Nothing was updated".
+  const bad = fakeUpdate({ newHealthy: false, same: true, setupChanged: true });
+  assert.equal(bad.status, 1, bad.stderr + bad.stdout);
+  assert.doesNotMatch(bad.stderr, /Nothing was updated/);
+  assert.match(bad.stderr, /The update was rolled back: Envelo 0\.3\.2 is running again/);
+  assert.equal(bad.read('systemd/envelo.service'), 'OLD UNIT\n');
+  assert.equal(bad.read('systemd/envelo.service.d/hardening.conf'), 'OLD DROPIN\n');
+  // An install from before this release has no setup kept with its code: its next update is a full one.
+  const old = fakeUpdate({ newHealthy: true });
+  assert.equal(old.status, 0, old.stderr + old.stdout);
+  assert.match(old.read('opt/envelo/scripts/install/envelo-container.sh'), /NEW UNIT/);
 });

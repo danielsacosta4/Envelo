@@ -298,11 +298,14 @@ curl -fsSL "${AUTH[@]}" "https://codeload.github.com/$REPO/tar.gz/refs/heads/$RE
 OLD_VERSION="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$OPT/envelo/package.json" 2>/dev/null || true)"
 # The code that is already running, byte for byte: nothing to replace, so the
 # known-good copy in envelo.prev and the pre-update data copies stay as they
-# are (a re-run of `update` must not push them out).
+# are (a re-run of `update` must not push them out). The container setup it
+# was installed with (scripts/install, kept with the code) counts too: a change
+# to the setup alone is an update, with its safety net.
 SAME=0
 if [[ -d "$OPT/envelo" ]] \
   && diff -rq "$TMP_CODE/server" "$OPT/envelo/server" >/dev/null 2>&1 \
   && diff -rq "$TMP_CODE/src" "$OPT/envelo/src" >/dev/null 2>&1 \
+  && diff -rq "$TMP_CODE/scripts/install" "$OPT/envelo/scripts/install" >/dev/null 2>&1 \
   && cmp -s "$TMP_CODE/index.html" "$OPT/envelo/index.html" \
   && { [[ ! -f "$TMP_CODE/package.json" ]] || cmp -s "$TMP_CODE/package.json" "$OPT/envelo/package.json"; }; then
   SAME=1
@@ -319,6 +322,9 @@ if [[ "$SAME" != "1" ]]; then
   rm -rf "$OPT/envelo.new" && mkdir -p "$OPT/envelo.new"
   cp -r "$TMP_CODE/server" "$TMP_CODE/src" "$TMP_CODE/index.html" "$OPT/envelo.new/"
   [[ -f "$TMP_CODE/package.json" ]] && cp "$TMP_CODE/package.json" "$OPT/envelo.new/"
+  if [[ -d "$TMP_CODE/scripts/install" ]]; then
+    mkdir -p "$OPT/envelo.new/scripts" && cp -r "$TMP_CODE/scripts/install" "$OPT/envelo.new/scripts/"
+  fi
 fi
 # The running version, its service file and sandbox drop-in are kept, to go
 # back to if the new one fails.
