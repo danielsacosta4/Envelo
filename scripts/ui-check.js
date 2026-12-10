@@ -2033,7 +2033,7 @@ async function withCompany(page, ctx, opts, fn) {
     for (const [match, handler] of routes) await page.unroute(match, handler);
     await page.waitForTimeout(400); // longer than the app's 300 ms save delay
     await page.evaluate(() => {
-      try { for (const k of Object.keys(localStorage)) if (/^envelo\.(pending\.|iva|profit)/.test(k)) localStorage.removeItem(k); } catch { /* ignore */ }
+      try { for (const k of Object.keys(localStorage)) if (/^envelo\.(pending\.|iva|profit|crmOn)/.test(k)) localStorage.removeItem(k); } catch { /* ignore */ }
     });
     await reload();
     await page.unroute(isBudget, swallow);
@@ -8833,6 +8833,37 @@ check('company-iva-credit-marks', async (page, ctx) => {
       if ('company' in saves[saves.length - 1]) throw new Error(`with no marks left the budget still has ${JSON.stringify(saves[saves.length - 1].company)}`);
     } finally {
       await page.unroute('**/api/budget', capture);
+    }
+  });
+});
+
+// VS-14: offline after a reload, Company stays in the menu and its page says it is offline (not
+// "Loading documents…" for ever); Try again loads it once the server answers.
+check('company-offline-keeps-nav', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  await withCompany(page, ctx, {}, async (st) => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    const isCrm = (u) => u.pathname === '/api/crm' || u.pathname.startsWith('/api/crm/') || u.pathname === '/api/finance';
+    const cut = (route) => route.abort('internetdisconnected');
+    await page.route(isCrm, cut);
+    try {
+      await st.reload();
+      await page.waitForTimeout(300);
+      const nav = await page.evaluate(() => {
+        const el = document.querySelector('#sidebar [data-view="company"]');
+        return !!el && !el.hidden && el.getClientRects().length > 0;
+      });
+      if (!nav) throw new Error('offline after a reload, Company is gone from the sidebar');
+      await coOpen(page, 'company');
+      await coState(page, 'offline');
+      const msg = await coText(page, '#co-message');
+      if (!/You are offline/.test(msg) || !/Try again/.test(msg)) throw new Error(`offline message: "${msg}"`);
+      await page.unroute(isCrm, cut);
+      await page.click('#co-message [data-action="co-retry"]');
+      await coState(page, 'ready');
+    } finally {
+      await page.unroute(isCrm, cut).catch(() => {});
     }
   });
 });

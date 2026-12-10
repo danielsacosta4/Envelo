@@ -3599,6 +3599,7 @@
       case 'crm-disconnect': openCrmDisconnect(); break;
       case 'crm-disconnect-confirm': crmDisconnect($('#crm-purge').checked); break;
       case 'co-iva-period': writeKey(IVA_PERIOD_KEY, btn.dataset.period); renderCompany(); break;
+      case 'co-retry': openCompany(); break;
       case 'co-credit-mark': markIvaCredit(btn.dataset.key || '', btn.dataset.mark || ''); break;
       case 'co-profit-by': writeKey(PROFIT_BY_KEY, btn.dataset.by); renderCompany(); break;
       case 'export': exportBackup(); break;
@@ -6393,6 +6394,7 @@
   const PROFIT_BY_KEY = 'envelo.profitBy';
   let crm = { ...CRM_OFF };
   let crmKnown = false; // GET /api/crm has answered since signing in
+  let crmUnreachable = ''; // before it has: 'offline', or why the server did not answer (VS-14)
   let crmBusy = ''; // 'save', 'sync' or 'disconnect' while that request runs
   let crmNote = ''; // a CRM request that failed (failed syncs are crm.lastError)
   let crmPoll = null; // the next status check while a sync runs on the server
@@ -6413,6 +6415,14 @@
 
   const readKey = (k, fallback) => { try { return localStorage.getItem(k) || fallback; } catch { return fallback; } };
   const writeKey = (k, v) => { try { localStorage.setItem(k, v); } catch { /* applies until reload */ } };
+  const dropKey = (k) => { try { localStorage.removeItem(k); } catch { /* ignore */ } };
+  // Whether this account's CRM was connected when last seen on this device: offline, the menu
+  // keeps its Company item and the page says it is offline (VS-14).
+  const crmOnKey = () => `envelo.crmOn.${account ? account.email : ''}`;
+  // A request that never reached the server (fetch rejects), as opposed to an answer with an error.
+  const isOffline = (err) => !!err && !err.status
+    && (navigator.onLine === false || (err.name === 'TypeError' && /fetch|network|load failed/i.test(String(err.message))));
+  const showCompanyNav = (on) => document.querySelectorAll('.nav-company').forEach((el) => { el.hidden = !on; });
   const eur = (c) => B.formatMoney(c, 'EUR');
   const compactEur = (c) => {
     try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: 'EUR', notation: 'compact', maximumFractionDigits: 1 }).format(c / 100); } catch { return eur(c); }
@@ -6465,8 +6475,10 @@
     const before = crm;
     crm = status && typeof status === 'object' ? { ...CRM_OFF, ...status } : { ...CRM_OFF };
     crmKnown = true;
-    document.querySelectorAll('.nav-company').forEach((el) => { el.hidden = !crm.configured; });
+    crmUnreachable = '';
+    showCompanyNav(crm.configured);
     rememberNav('company', !!crm.configured);
+    if (account) { if (crm.configured) writeKey(crmOnKey(), '1'); else dropKey(crmOnKey()); }
     const field = $('#crm-url');
     if (crm.url && !crmUrlEdited && document.activeElement !== field) field.value = String(crm.url).replace(/\/$/, '');
     // Nothing from another CRM is shown (I9): after the address changes, or once the server says
@@ -6492,29 +6504,45 @@
     crmUrlEdited = false;
     crm = { ...CRM_OFF };
     crmKnown = false;
+    crmUnreachable = '';
     crmBusy = '';
     crmNote = '';
     invalidateFinance();
     // A Company page load still on its way belongs to the previous session: drop it.
     coSeq++;
     co = { docs: null, error: '', loading: false };
-    document.querySelectorAll('.nav-company').forEach((el) => { el.hidden = true; });
+    showCompanyNav(false);
     $('#crm-form').reset();
     crmFormError('');
   }
   async function loadCrm() {
     if (!account) return;
     const epoch = crmEpoch;
+    // Connected when last seen here: the menu item shows before the server answers (and offline).
+    if (!crmKnown && readKey(crmOnKey(), '') === '1') showCompanyNav(true);
     try {
       const status = await api('GET', '/api/crm');
       if (epoch !== crmEpoch) return;
       applyCrm(status);
     } catch (err) {
-      if (epoch !== crmEpoch || err.status !== 404) return; // offline: keep what is shown
+      if (epoch !== crmEpoch) return;
+      if (err.status !== 404) {
+        // Offline, or no answer: keep what is shown. Not known yet, the Company page says why.
+        if (!crmKnown) {
+          crmUnreachable = isOffline(err) ? 'offline' : err.message || 'The server did not answer.';
+          renderCrm();
+        }
+        return;
+      }
       applyCrm(null); // a server without the CRM connection
     }
     renderCrm();
   }
+  window.addEventListener('online', () => {
+    if (!account) return;
+    if (currentView === 'company') openCompany();
+    else if (!crmKnown) loadCrm();
+  });
   const crmSyncing = () => crmBusy === 'sync' || (!!crm.running && !crmGaveUp);
 
   // Redraw only what shows the CRM: the Settings card and the Company page (applyCrm sets the
@@ -6791,7 +6819,7 @@
       const docs = await loadFinanceDocs({ force, status: crmKnown ? crm : undefined });
       next = { docs: docs || [], error: '', loading: false };
     } catch (err) {
-      next = { docs: co.docs, error: err.message || 'The documents could not be loaded.', loading: false };
+      next = { docs: co.docs, error: err.message || 'The documents could not be loaded.', offline: isOffline(err), loading: false };
     }
     if (seq !== coSeq) return;
     co = next;
@@ -6802,9 +6830,9 @@
   });
 
   function companyState() {
-    if (!crm.configured) return crmKnown ? 'disconnected' : 'loading';
+    if (!crm.configured) return crmKnown ? 'disconnected' : crmUnreachable ? 'offline' : 'loading';
     if (!F) return 'error';
-    if (co.docs === null) return co.error ? 'error' : 'loading';
+    if (co.docs === null) return co.error ? (co.offline ? 'offline' : 'error') : 'loading';
     if (co.docs.length) return 'ready';
     return crm.lastError || co.error ? 'error' : 'empty';
   }
@@ -6827,7 +6855,9 @@
     if (crm.configured) {
       if (crmNote) problems.push(crmNote);
       if (!F) problems.push('The company calculations did not load. Reload the page.');
-      if (co.error) problems.push(`The documents could not be loaded: ${co.error}`);
+      // Offline with nothing loaded yet, the message below says so; with documents, they stay.
+      if (co.error && !co.offline) problems.push(`The documents could not be loaded: ${co.error}`);
+      else if (co.error && co.docs) problems.push('You are offline: showing the documents loaded before.');
       if (crm.lastError) problems.push(`The last sync failed: ${crm.lastError}${co.docs && co.docs.length ? ' Showing what was fetched before.' : ''}`);
     }
     if (state === 'ready') {
@@ -6878,6 +6908,13 @@
   function companyMessage(state, syncing) {
     const syncBtn = (cls) => `<button type="button" class="btn ${cls}" data-action="crm-sync"${syncing || crmBusy ? ' aria-disabled="true"' : ''}>${syncing ? 'Syncing…' : 'Sync now'}</button>`;
     if (state === 'loading') return '<p class="co-loading">Loading documents…</p>';
+    if (state === 'offline') {
+      const offline = crm.configured || crmUnreachable === 'offline';
+      return `<div class="co-empty"><h3 class="co-h">${offline ? 'You are offline' : 'Envelo could not reach its server'}</h3>
+        <p>${offline ? 'The Company page loads its documents from the server, so it needs a connection. Your budget still works offline.'
+          : `${esc(crmUnreachable)} The Company page loads its documents from the server.`}</p>
+        <button type="button" class="btn primary" data-action="co-retry">Try again</button></div>`;
+    }
     if (state === 'disconnected') {
       return `<div class="co-empty"><h3 class="co-h">Connect your CRM</h3>
         <p>See what clients owe you, the bills to pay, IVA for the quarter, profit and how long your cash lasts, worked out from your CRM's invoices, bills and Shopify payouts.</p>
