@@ -367,17 +367,81 @@ test('health prints the version, last save, newest backup and free disk, and exi
   assert.doesNotMatch(r.stdout + r.stderr, /warning/i);
 });
 
-test('health warns, and exits non-zero, for an old backup or little free disk', async () => {
+test('health warns, and exits non-zero, when saves go on without backups, or for little free disk', async () => {
   const s = makeInstall();
-  let r = await withHealth({ ...goodHealth(), backupAgeHours: 40 }, (port) => run(['health'], { ...s.env, PORT: port }));
+  const iso = (ms) => new Date(ms).toISOString();
+  const now = Date.now();
+  const HOUR = 3600000;
+  const at = (write, backup) => ({ ...goodHealth(), lastWriteAt: iso(write), lastBackupAt: backup === null ? null : iso(backup), backupAgeHours: backup === null ? null : (now - backup) / HOUR });
+  // Saved 6 minutes ago, newest backup 30 hours old: backups have stopped.
+  let r = await withHealth(at(now - 0.1 * HOUR, now - 30 * HOUR), (port) => run(['health'], { ...s.env, PORT: port }));
   assert.notEqual(r.code, 0);
-  assert.match(r.stdout + r.stderr, /warning.*backup.*older than 36 hours/i);
-  r = await withHealth({ ...goodHealth(), backupAgeHours: 36 }, (port) => run(['health'], { ...s.env, PORT: port }));
-  assert.equal(r.code, 0, 'exactly 36 hours is not older');
+  assert.match(r.stdout + r.stderr, /warning.*more than 24 hours/i);
+  // Data, but no backup at all.
+  r = await withHealth(at(now - HOUR, null), (port) => run(['health'], { ...s.env, PORT: port }));
+  assert.notEqual(r.code, 0);
+  assert.match(r.stdout + r.stderr, /warning.*no backup/i);
+  // Exactly 24 hours between the backup and the last save is fine.
+  r = await withHealth(at(now - HOUR, now - 25 * HOUR), (port) => run(['health'], { ...s.env, PORT: port }));
+  assert.equal(r.code, 0, r.stdout);
   r = await withHealth({ ...goodHealth(), freeDiskBytes: 0.5 * GB }, (port) => run(['health'], { ...s.env, PORT: port }));
   assert.notEqual(r.code, 0);
   assert.match(r.stdout + r.stderr, /warning.*1 GB.*disk/i);
   assert.match(r.stdout, /0\.5 GB/);
+});
+
+test('health does not warn about an idle instance: no saves, so no new backups', async () => {
+  // Daily backups are taken at the first save of a day. Nothing saved for
+  // three days: the newest backup is old, and that is fine.
+  const s = makeInstall();
+  const ago = (h) => new Date(Date.now() - h * 3600000).toISOString();
+  const r = await withHealth({ ...goodHealth(), lastWriteAt: ago(72), lastBackupAt: ago(72.01), backupAgeHours: 72.01 }, (port) => run(['health'], { ...s.env, PORT: port }));
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /Newest backup.*72 hours old/);
+  assert.doesNotMatch(r.stdout + r.stderr, /warning/i);
+});
+
+test('health asks 127.0.0.1, and says so if Envelo gives no details', async () => {
+  const s = makeInstall();
+  let host = null;
+  const server = http.createServer((req, res) => {
+    host = req.headers.host;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ ok: true, version: '0.4.0' }));
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  try {
+    const port = String(server.address().port);
+    const r = await run(['health'], { ...s.env, PORT: port });
+    assert.equal(host, `127.0.0.1:${port}`);
+    // Only { ok, version }: Envelo did not see this as the machine itself.
+    assert.notEqual(r.code, 0);
+    assert.match(r.stdout, /0\.4\.0/);
+    assert.match(r.stdout, /warning.*details/i);
+    assert.doesNotMatch(r.stdout, /none yet/);
+  } finally {
+    server.close();
+  }
+});
+
+test('health gets the details from a real Envelo server on this machine', async () => {
+  const { createApp } = require('../server/server.js');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-cli-health-'));
+  // Behind a proxy that trusts every socket, too: the details still need
+  // the socket to be this machine's.
+  const server = createApp({ dataDir, publicDir: path.join(__dirname, '..'), registration: 'open', trustProxy: true });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  try {
+    const port = String(server.address().port);
+    const r = await run(['health'], { DATA_DIR: dataDir, KEY_FILE: path.join(dataDir, 'secret.key'), PORT: port });
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /Last save:\s+none yet/);
+    assert.match(r.stdout, /Free disk:\s+(\d|unknown)/);
+    assert.doesNotMatch(r.stdout, /warning/i);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((done) => server.close(done));
+  }
 });
 
 test('health copes with a fresh server: no save, no backup, unknown disk', async () => {

@@ -52,12 +52,53 @@ test('bad or missing token gets 401, health works, failNext simulates errors', a
     assert.equal((await get(crm, '/api/finance/feed', 'nope')).status, 401);
     assert.equal((await fetch(crm.url + '/api/finance/feed')).status, 401);
     assert.equal((await get(crm, '/api/finance/health', 'nope')).status, 401);
+    // The CRM spec's shape, exactly: { moloni: {ok, last_sync, error},
+    // shopify: {ok, last_sync, error}, documents: <count> }.
+    const docs = demoFinanceDocs({ today: TODAY });
     const h = await (await get(crm, '/api/finance/health')).json();
-    assert.ok(h.moloni.last_sync_at && h.shopify.last_sync_at);
+    assert.deepEqual(Object.keys(h).sort(), ['documents', 'moloni', 'shopify']);
+    for (const source of ['moloni', 'shopify']) {
+      assert.deepEqual(Object.keys(h[source]).sort(), ['error', 'last_sync', 'ok'], source);
+      assert.equal(h[source].ok, true, source);
+      assert.equal(h[source].error, null, source);
+      assert.equal(h[source].last_sync, docs.filter((d) => d.source === source).map((d) => d.updated_at).sort().pop(), source);
+    }
+    assert.equal(h.documents, docs.length);
     crm.failNext(503);
     assert.equal((await get(crm, '/api/finance/feed')).status, 503);
     assert.equal((await get(crm, '/api/finance/feed')).status, 200);
   } finally { await crm.close(); }
+});
+
+test('Envelo syncs every demo document from the fake CRM and keeps its health answer as sent', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { createApp } = require('../server/server.js');
+  const docs = demoFinanceDocs({ today: TODAY });
+  const crm = await startFakeCrm({ token: 'tok', docs, pageSize: 7 });
+  const server = createApp({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-fake-crm-')), publicDir: path.join(__dirname, '..'), registration: 'open' });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    let cookie = '';
+    const call = async (method, url, body) => {
+      const res = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: body && JSON.stringify(body) });
+      cookie = (res.headers.get('set-cookie') || cookie).split(';')[0];
+      return res.json();
+    };
+    await call('POST', '/api/register', { email: 'demo@example.com', password: 'longenough1' });
+    await call('PUT', '/api/crm', { url: crm.url, token: 'tok' });
+    const status = await call('POST', '/api/crm/sync');
+    assert.equal(status.lastError, null);
+    assert.equal(status.skipped, 0, status.lastWarning);
+    assert.equal(status.documentCount, docs.length);
+    assert.deepEqual(status.health, await (await get(crm, '/api/finance/health')).json());
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((done) => server.close(done));
+    await crm.close();
+  }
 });
 
 test('demo data is internally consistent', () => {

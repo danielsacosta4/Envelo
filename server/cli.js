@@ -85,14 +85,22 @@ async function call(command, body = {}) {
 
 // ---- health ------------------------------------------------------------
 
-const BACKUP_WARN_HOURS = 36;
+// The daily backup is taken at the first save of each day, so a save more
+// than this long after the newest backup means backups have stopped. (An
+// idle instance makes no new backups, and that is fine.)
+const BACKUP_BEHIND_HOURS = 24;
 const DISK_WARN_BYTES = 1024 ** 3;
 
 const gb = (bytes) => `${Math.round((bytes / 1024 ** 3) * 10) / 10} GB`;
 const hours = (h) => `${Math.round(h * 10) / 10} ${h === 1 ? 'hour' : 'hours'}`;
+const when = (v) => {
+  const d = typeof v === 'string' ? new Date(v) : null;
+  return d && !Number.isNaN(d.getTime()) ? d : null;
+};
 
-// GET /api/health on the local server (no sign-in needed). Prints a summary
-// and returns false if a warning was printed.
+// GET /api/health on the local server (no sign-in needed). It is asked at
+// 127.0.0.1: Envelo only shows the details to the machine itself. Prints a
+// summary and returns false if a warning was printed.
 async function health() {
   let res;
   try {
@@ -101,16 +109,27 @@ async function health() {
     throw new Error(`Envelo is not answering on port ${PORT}. Is it running? (systemctl status envelo)`);
   }
   if (!res.ok) throw new Error(`Envelo answered ${res.status} on /api/health. See: journalctl -u envelo -n 50`);
-  const h = await res.json().catch(() => ({}));
+  const answer = await res.json().catch(() => null);
+  const h = answer && typeof answer === 'object' ? answer : {};
   const warnings = [];
   console.log(`Envelo ${h.version || '(unknown version)'} is running.`);
-  const saved = h.lastWriteAt ? new Date(h.lastWriteAt) : null;
-  console.log(`Last save:      ${saved && !Number.isNaN(saved.getTime()) ? saved.toISOString() : 'none yet'}`);
+  if (!('lastWriteAt' in h)) {
+    console.log(`Warning: Envelo gave no details (last save, backups, disk). It shows them only to requests from this machine; run this on the Envelo server itself, where port ${PORT} is Envelo.`);
+    return false;
+  }
+  const saved = when(h.lastWriteAt);
+  console.log(`Last save:      ${saved ? saved.toISOString() : 'none yet'}`);
+  const backup = when(h.lastBackupAt);
   if (typeof h.backupAgeHours === 'number') {
     console.log(`Newest backup:  ${h.lastBackupAt || 'unknown time'} (${hours(h.backupAgeHours)} old)`);
-    if (h.backupAgeHours > BACKUP_WARN_HOURS) warnings.push(`The newest backup is older than ${BACKUP_WARN_HOURS} hours. Check that Envelo is saving and that the data folder is writable.`);
   } else {
     console.log('Newest backup:  none yet');
+  }
+  const check = 'Check that the data folder is writable, and look for "Backup failed" in: journalctl -u envelo';
+  if (saved && !backup) {
+    warnings.push(`There is data but no backup of it. ${check}`);
+  } else if (saved && saved.getTime() - backup.getTime() > BACKUP_BEHIND_HOURS * 3600000) {
+    warnings.push(`The last save is more than ${BACKUP_BEHIND_HOURS} hours newer than the newest backup: the daily backups have stopped. ${check}`);
   }
   if (typeof h.freeDiskBytes === 'number') {
     console.log(`Free disk:      ${gb(h.freeDiskBytes)}`);

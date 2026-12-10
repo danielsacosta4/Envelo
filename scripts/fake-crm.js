@@ -45,9 +45,10 @@ function startFakeCrm({ port = 0, token = 'devtoken', docs, pageSize = 500, host
     if (failStatus) { const s = failStatus; failStatus = null; return send(res, s, { error: 'simulated failure' }); }
     if (req.method !== 'GET') return send(res, 405, { error: 'method not allowed' });
     if (!okToken(req.headers.authorization)) return send(res, 401, { error: 'unauthorized' });
+    // The CRM spec's shape: { moloni: {ok, last_sync, error}, shopify: {ok, last_sync, error}, documents }.
     if (u.pathname === '/api/finance/health') {
-      const latest = (src) => store.filter((d) => d.source === src).map((d) => d.updated_at).sort().pop() || null;
-      return send(res, 200, { ok: true, moloni: { last_sync_at: latest('moloni') }, shopify: { last_sync_at: latest('shopify') } });
+      const source = (src) => ({ ok: true, last_sync: store.filter((d) => d.source === src).map((d) => d.updated_at).sort().pop() || null, error: null });
+      return send(res, 200, { moloni: source('moloni'), shopify: source('shopify'), documents: store.length });
     }
     if (u.pathname === '/api/finance/feed') {
       const since = u.searchParams.get('since');

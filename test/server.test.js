@@ -1018,6 +1018,65 @@ test('/api/health reports the last write, the backup age and free disk space', a
   }
 });
 
+// A server whose connections look as if they came from `remote` (what the
+// socket itself reports, as for a client on another machine).
+async function startFrom(remote, options = {}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-test-'));
+  const server = createApp({ dataDir, publicDir: ROOT, registration: 'open', ...options });
+  server.on('connection', (socket) => Object.defineProperty(socket, 'remoteAddress', { value: remote, configurable: true }));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  return { base, dataDir, close: () => new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); }) };
+}
+
+test('/api/health shows the details only to the machine itself, by its socket address', async () => {
+  const health = async (base, headers = {}) => {
+    const res = await fetch(`${base}/api/health`, { headers });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const full = ['backupAgeHours', 'freeDiskBytes', 'lastBackupAt', 'lastWriteAt', 'ok', 'version'];
+  // Another machine gets only { ok, version }, with or without a proxy, and
+  // X-Forwarded-For never makes it local (even from a trusted proxy).
+  for (const [remote, options, headers] of [
+    ['203.0.113.7', {}, {}],
+    ['192.168.1.20', {}, {}],
+    ['2001:db8::7', {}, {}],
+    ['10.0.0.5', { trustProxy: true }, { 'X-Forwarded-For': '127.0.0.1' }],
+    ['10.0.0.5', { trustProxy: ['10.0.0.5'] }, { 'X-Forwarded-For': '::1' }],
+    ['203.0.113.7', {}, { 'X-Forwarded-For': '127.0.0.1', 'X-Real-IP': '127.0.0.1' }],
+  ]) {
+    const s = await startFrom(remote, options);
+    try {
+      const h = await health(s.base, headers);
+      assert.deepEqual(Object.keys(h).sort(), ['ok', 'version'], `${remote} ${JSON.stringify(headers)}`);
+      assert.equal(h.ok, true);
+      assert.equal(typeof h.version, 'string');
+    } finally {
+      await s.close();
+    }
+  }
+  // The machine itself, over IPv4, IPv6 or a dual-stack socket, gets everything.
+  for (const remote of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
+    const s = await startFrom(remote);
+    try {
+      assert.deepEqual(Object.keys(await health(s.base)).sort(), full, remote);
+    } finally {
+      await s.close();
+    }
+  }
+  // A reverse proxy on the same machine connects from 127.0.0.1 but says it
+  // forwards someone else's request: that gets no details either.
+  const s = await startFrom('127.0.0.1', { trustProxy: true });
+  try {
+    for (const headers of [{ 'X-Forwarded-For': '203.0.113.7' }, { Forwarded: 'for=203.0.113.7' }, { 'X-Real-IP': '203.0.113.7' }]) {
+      assert.deepEqual(Object.keys(await health(s.base, headers)).sort(), ['ok', 'version'], JSON.stringify(headers));
+    }
+  } finally {
+    await s.close();
+  }
+});
+
 test('the server refuses to start empty when data existed before', async () => {
   const s = await start();
   await client(s.base)('POST', '/api/register', { email: 'e@example.com', password: 'longenough1' });
@@ -1307,13 +1366,15 @@ test('CRM sync pulls every page with the cursor and keeps documents in their own
   const t = await crmSetup();
   try {
     assert.deepEqual((await t.call('GET', '/api/crm')).body, {
-      configured: false, url: null, lastSyncAt: null, lastError: null, documentCount: 0,
+      configured: false, url: null, lastSyncAt: null, lastError: null, skipped: 0, lastWarning: null, documentCount: 0,
       health: null, healthAt: null, healthError: null, running: false,
     });
     const put = await t.connect();
     assert.equal(put.status, 200);
     assert.equal(put.body.configured, true);
     assert.equal(put.body.url, `${t.crm.url}/`);
+    assert.equal(put.body.skipped, 0);
+    assert.equal(put.body.lastWarning, null);
 
     const sync = await t.call('POST', '/api/crm/sync');
     assert.equal(sync.status, 200);
@@ -1410,12 +1471,11 @@ test('CRM sync updates a document by id and keeps a voided one as void', async (
   }
 });
 
-test('CRM sync refuses a page with a bad document and keeps the old data', async () => {
+test('CRM sync skips a document it cannot read, says which, and goes on past it', async () => {
   const t = await crmSetup();
   try {
     await t.connect();
-    await t.call('POST', '/api/crm/sync');
-    const before = (await t.call('GET', '/api/finance')).body.documents;
+    await t.call('POST', '/api/crm/sync'); // the cursor is now c2
     const id = 'moloni:FT 26/999';
     const bads = [
       crmDoc({ id, date: '2026-02-30' }),
@@ -1438,22 +1498,166 @@ test('CRM sync refuses a page with a bad document and keeps the old data', async
       crmDoc({ id: 'x'.repeat(121) }),
       crmDoc({ id: '<script>' }),
       crmDoc({ id: '__proto__' }),
+      crmDoc({ id: 'moloni:FT 26/9é' }),
+      crmDoc({ id, due_date: 'soon' }),
+      crmDoc({ id, paid_at: '2026-12-01 25:00:00' }),
+      null,
     ];
+    let count = (await t.call('GET', '/api/crm')).body.documentCount;
+    let k = 2;
     for (const bad of bads) {
-      t.crm.pages.c2 = { cursor: 'c3', has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/300', total: 1 }), bad] };
+      const what = JSON.stringify(bad).slice(0, 80);
+      const good = crmDoc({ id: `moloni:FT 26/${300 + k}`, total: 1 });
+      t.crm.pages[`c${k}`] = { cursor: `c${k + 1}`, has_more: false, documents: [good, bad] };
       const sync = await t.call('POST', '/api/crm/sync');
-      assert.match(sync.body.lastError, /not valid/, JSON.stringify(bad).slice(0, 80));
-      if (bad.id === id) assert.ok(sync.body.lastError.includes(id), sync.body.lastError);
-      assert.deepEqual((await t.call('GET', '/api/finance')).body.documents, before);
+      assert.equal(sync.body.lastError, null, what);
+      assert.equal(sync.body.skipped, 1, what);
+      assert.match(sync.body.lastWarning, /^Skipped 1 document the CRM sent in a form Envelo can't read \(.+: .+\)$/, what);
+      if (bad && bad.id === id) assert.ok(sync.body.lastWarning.includes(`(${id}: `), sync.body.lastWarning);
+      // Only the good document of the page was added, and the cursor moved on.
+      count += 1;
+      assert.equal(sync.body.documentCount, count, what);
+      assert.ok((await t.call('GET', '/api/finance')).body.documents.some((d) => d.id === good.id), what);
+      k += 1;
+      assert.equal(financeFileOf(t.s.dataDir, OWNER).data.cursor, `c${k}`, what);
     }
+    assert.match((await t.call('GET', '/api/crm')).body.lastWarning, /\(number 2 on the page: not a record\)/);
+    // An id with an accented letter is named as it is.
+    t.crm.pages[`c${k}`] = { cursor: `c${k + 1}`, has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/400' }), crmDoc({ id: 'moloni:FT 26/9é' })] };
+    assert.match((await t.call('POST', '/api/crm/sync')).body.lastWarning, /\(moloni:FT 26\/9é: bad id\)$/);
+    // A run that skips nothing clears the count and the warning.
+    const clean = await t.call('POST', '/api/crm/sync');
+    assert.equal(clean.body.lastError, null);
+    assert.equal(clean.body.skipped, 0);
+    assert.equal(clean.body.lastWarning, null);
+  } finally {
+    await t.close();
+  }
+});
+
+test('CRM sync counts skipped documents over the whole run and names the first', async () => {
+  const t = await crmSetup();
+  try {
+    await t.connect();
+    await t.call('POST', '/api/crm/sync'); // the cursor is now c2
+    t.crm.pages.c2 = { cursor: 'c3', has_more: true, documents: [crmDoc({ id: 'moloni:FT 26/9', due_date: '2026-13-01' }), crmDoc({ id: 'moloni:FT 26/301' })] };
+    t.crm.pages.c3 = { cursor: 'c4', has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/302' }), crmDoc({ id: 'moloni:FT 26/10', total: -1 })] };
+    const sync = await t.call('POST', '/api/crm/sync');
+    assert.equal(sync.body.lastError, null);
+    assert.equal(sync.body.skipped, 2);
+    assert.equal(sync.body.lastWarning, "Skipped 2 documents the CRM sent in a form Envelo can't read (first: moloni:FT 26/9: bad due date)");
+    assert.equal(sync.body.documentCount, 4);
+    assert.equal(financeFileOf(t.s.dataDir, OWNER).data.cursor, 'c4');
+    // The status keeps them until the next run; a new connection starts clean.
+    const status = (await t.call('GET', '/api/crm')).body;
+    assert.equal(status.skipped, 2);
+    assert.equal(status.lastWarning, sync.body.lastWarning);
+    const again = await t.connect();
+    assert.equal(again.body.skipped, 0);
+    assert.equal(again.body.lastWarning, null);
+  } finally {
+    await t.close();
+  }
+});
+
+test('CRM sync refuses a page where more than half the documents are bad, and keeps the old data', async () => {
+  const t = await crmSetup();
+  try {
+    await t.connect();
+    await t.call('POST', '/api/crm/sync'); // the cursor is now c2
+    const before = (await t.call('GET', '/api/finance')).body.documents;
+    const good = crmDoc({ id: 'moloni:FT 26/300', total: 1 });
+    const pages = [
+      [crmDoc({ id: 'moloni:FT 26/999', date: '2026-02-30' })],
+      [good, crmDoc({ id: 'moloni:FT 26/998', total: -1 }), crmDoc({ id: 'moloni:FT 26/999', kind: 'gift' })],
+      [crmDoc({ id: '<script>' })],
+    ];
+    const errors = [];
+    for (const documents of pages) {
+      t.crm.pages.c2 = { cursor: 'c3', has_more: false, documents };
+      const sync = await t.call('POST', '/api/crm/sync');
+      assert.match(sync.body.lastError, /not valid.*this page was not saved/);
+      assert.equal(sync.body.skipped, 0);
+      assert.equal(sync.body.lastWarning, null);
+      assert.deepEqual((await t.call('GET', '/api/finance')).body.documents, before);
+      errors.push(sync.body.lastError);
+    }
+    assert.match(errors[0], /^Document "moloni:FT 26\/999" from the CRM is not valid \(bad date\)/);
+    assert.match(errors[1], /^2 of 3 documents on a page from the CRM are not valid \(first: moloni:FT 26\/998: bad total\)/);
+    assert.match(errors[2], /^Document number 1 on the page from the CRM is not valid \(bad id\)/);
     // The cursor did not move past the refused page.
     assert.equal(feedRequests(t.crm).at(-1).since, 'c2');
     assert.equal(financeFileOf(t.s.dataDir, OWNER).data.cursor, 'c2');
-    // Once the CRM sends good data the error clears.
-    t.crm.pages.c2 = { cursor: 'c3', has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/300', total: 1 })] };
+    // Exactly half is skipped, not refused; the error clears.
+    t.crm.pages.c2 = { cursor: 'c3', has_more: false, documents: [good, crmDoc({ id: 'moloni:FT 26/999', total: -1 })] };
     const ok = await t.call('POST', '/api/crm/sync');
     assert.equal(ok.body.lastError, null);
+    assert.equal(ok.body.skipped, 1);
     assert.equal(ok.body.documentCount, 3);
+    assert.equal(financeFileOf(t.s.dataDir, OWNER).data.cursor, 'c3');
+  } finally {
+    await t.close();
+  }
+});
+
+test('CRM sync reads empty optional fields as missing', async () => {
+  const t = await crmSetup();
+  try {
+    await t.connect();
+    await t.call('POST', '/api/crm/sync');
+    const blank = crmDoc({ id: 'moloni:FT 26/301', due_date: '', paid_at: '', url: '', party: { name: 'Cliente Lda', nif: '', country: '' } });
+    t.crm.pages.c2 = { cursor: 'c3', has_more: false, documents: [blank] };
+    const sync = await t.call('POST', '/api/crm/sync');
+    assert.equal(sync.body.lastError, null);
+    assert.equal(sync.body.skipped, 0);
+    assert.equal(sync.body.lastWarning, null);
+    const doc = (await t.call('GET', '/api/finance')).body.documents.find((d) => d.id === 'moloni:FT 26/301');
+    assert.equal(doc.due_date, null);
+    assert.equal(doc.paid_at, null);
+    assert.equal(doc.url, null);
+    assert.deepEqual(doc.party, { name: 'Cliente Lda', nif: null, country: null });
+  } finally {
+    await t.close();
+  }
+});
+
+test('CRM times may use a space instead of T, with or without a zone (none is UTC)', async () => {
+  const { crmStamp } = require('../server/server.js');
+  const good = {
+    '2026-12-09': '2026-12-09',
+    '2026-12-09 10:00:00': '2026-12-09T10:00:00Z',
+    '2026-12-09T10:00:00': '2026-12-09T10:00:00Z',
+    '2026-12-09 10:00': '2026-12-09T10:00:00Z',
+    '2026-12-09T10:00:00Z': '2026-12-09T10:00:00Z',
+    '2026-12-09T10:00:00.000Z': '2026-12-09T10:00:00.000Z',
+    '2026-12-09 10:00:00+01:00': '2026-12-09T10:00:00+01:00',
+    '2026-12-09T10:00+0100': '2026-12-09T10:00:00+01:00',
+    '2026-12-09 10:00:00.123456+00': '2026-12-09T10:00:00.123+00:00',
+    '2026-12-09 23:59:59-03:30': '2026-12-09T23:59:59-03:30',
+  };
+  for (const [given, want] of Object.entries(good)) {
+    assert.equal(crmStamp(given), want, given);
+    assert.ok(!Number.isNaN(Date.parse(want)), want);
+  }
+  assert.equal(Date.parse(crmStamp('2026-12-09 10:00:00')), Date.UTC(2026, 11, 9, 10));
+  for (const bad of ['', 'yesterday', '2026-12-09 25:00:00', '2026-12-09 10:60:00', '2026-12-09 10:00:61', '2026-12-09  10:00:00',
+    '2026-12-09x10:00', '2026-02-30 10:00:00', '2026-12-09 10:00:00 UTC', '2026-12-09 10:00:00+25:00', '1899-12-31', '2200-01-01', 20261209, null]) {
+    assert.equal(crmStamp(bad), null, String(bad));
+  }
+
+  // In documents and in the health check.
+  const t = await crmSetup();
+  try {
+    await t.connect();
+    await t.call('POST', '/api/crm/sync');
+    t.crm.pages.c2 = { cursor: 'c3', has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/301', status: 'paid', paid_at: '2026-12-01 09:30:00', updated_at: '2026-12-01 09:30:00+01:00' })] };
+    t.crm.health = { ...CRM_HEALTH, moloni: { ok: true, last_sync: '2026-12-09 10:00:00', error: null } };
+    const sync = await t.call('POST', '/api/crm/sync');
+    assert.equal(sync.body.skipped, 0, sync.body.lastWarning);
+    assert.equal(sync.body.health.moloni.last_sync, '2026-12-09T10:00:00Z');
+    const doc = (await t.call('GET', '/api/finance')).body.documents.find((d) => d.id === 'moloni:FT 26/301');
+    assert.equal(doc.paid_at, '2026-12-01T09:30:00Z');
+    assert.equal(doc.updated_at, '2026-12-01T09:30:00+01:00');
   } finally {
     await t.close();
   }

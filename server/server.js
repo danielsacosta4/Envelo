@@ -96,11 +96,27 @@ function crmUrl(value) {
   return u.href;
 }
 
-// A date, or a date and time (ISO 8601), or null when it is not one.
+// A date ("YYYY-MM-DD") as it is, or a date and time with "T" or a space
+// between ("2026-12-09 10:00:00", as databases print it), seconds and a zone
+// optional; no zone means UTC. Times come back in one spelling every browser
+// reads the same way, "YYYY-MM-DDTHH:MM:SS[.fff](Z|±HH:MM)". null when it is
+// not one of these.
+const STAMP_RE = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}(?::?\d{2})?)?)?$/i;
 function crmStamp(v) {
-  if (typeof v !== 'string' || v.length > 40 || !realDate(v.slice(0, 10)) || v < '1900' || v > '2200') return null;
-  if (v.length > 10 && (!/^T\d{2}:\d{2}/.test(v.slice(10)) || Number.isNaN(Date.parse(v)))) return null;
-  return v;
+  if (typeof v !== 'string' || v.length > 40) return null;
+  const m = STAMP_RE.exec(v);
+  if (!m || !realDate(m[1]) || m[1] < '1900' || m[1] >= '2200') return null;
+  const [, day, hh, mi, ss = '00', frac, zone] = m;
+  if (hh === undefined) return day;
+  if (Number(hh) > 23 || Number(mi) > 59 || Number(ss) > 59) return null;
+  let offset = 'Z';
+  if (zone && zone.toUpperCase() !== 'Z') {
+    const [, sign, zh, zm = '00'] = /^([+-])(\d{2}):?(\d{2})?$/.exec(zone);
+    if (Number(zh) > 23 || Number(zm) > 59) return null;
+    offset = `${sign}${zh}:${zm}`;
+  }
+  const out = `${day}T${hh}:${mi}:${ss}${frac ? `.${frac.slice(0, 3)}` : ''}${offset}`;
+  return Number.isNaN(Date.parse(out)) ? null : out;
 }
 
 // One document from the feed, checked field by field and copied with only
@@ -110,6 +126,8 @@ function cleanDocument(d) {
   if (!d || typeof d !== 'object' || Array.isArray(d)) fail('not a record');
   if (typeof d.id !== 'string' || !DOC_ID_RE.test(d.id) || FORBIDDEN_NAMES.has(d.id)) fail('bad id');
   const absent = (v) => v === undefined || v === null;
+  // Optional fields some CRMs send as "" when there is nothing: read as missing.
+  const blank = (v) => (typeof v === 'string' && v.trim() === '' ? null : v);
   const text = (v, max, what) => {
     if (absent(v)) return null;
     if (typeof v !== 'string' || v.length > max) fail(`bad ${what}`);
@@ -135,7 +153,7 @@ function cleanDocument(d) {
   let party = null;
   if (!absent(d.party)) {
     if (typeof d.party !== 'object' || Array.isArray(d.party)) fail('bad party');
-    party = { name: text(d.party.name, 200, 'party name'), nif: text(d.party.nif, 32, 'party NIF'), country: text(d.party.country, 60, 'party country') };
+    party = { name: text(d.party.name, 200, 'party name'), nif: text(blank(d.party.nif), 32, 'party NIF'), country: text(blank(d.party.country), 60, 'party country') };
   }
   if (!Array.isArray(d.vat) || d.vat.length > 50) fail('bad vat');
   const vat = d.vat.map((v) => {
@@ -145,7 +163,7 @@ function cleanDocument(d) {
     if (v.exemption_code !== undefined) line.exemption_code = text(v.exemption_code, 20, 'exemption code');
     return line;
   });
-  const url = text(d.url, 500, 'url');
+  const url = text(blank(d.url), 500, 'url');
   if (url !== null) {
     let ok = false;
     try { ok = ['http:', 'https:'].includes(new URL(url).protocol); } catch { /* not a URL */ }
@@ -157,7 +175,7 @@ function cleanDocument(d) {
     kind: d.kind,
     number: text(d.number, 60, 'number'),
     date: date(d.date, 'date'),
-    due_date: absent(d.due_date) ? null : date(d.due_date, 'due date'),
+    due_date: absent(blank(d.due_date)) ? null : date(d.due_date, 'due date'),
     party,
     currency: 'EUR',
     net: cents(d.net, 'net'),
@@ -165,13 +183,17 @@ function cleanDocument(d) {
     total: cents(d.total, 'total'),
     status: d.status,
     paid_amount: absent(d.paid_amount) ? null : cents(d.paid_amount, 'paid amount'),
-    paid_at: stamp(d.paid_at, 'paid date'),
+    paid_at: stamp(blank(d.paid_at), 'paid date'),
     updated_at: stamp(d.updated_at, 'updated date'),
     url,
   };
 }
 
-// One page of the feed. A bad document refuses the whole page, naming it.
+// One page of the feed: { documents, cursor, hasMore, skipped, firstSkip }.
+// A document that is not valid is left out and counted (firstSkip names the
+// first one and why), so one odd document never holds the sync up. If more
+// than half of the page is not valid, the CRM itself is sending documents
+// wrong: the whole page is refused, naming the first bad one.
 function cleanFeedPage(body) {
   const absent = (v) => v === undefined || v === null;
   if (!body || typeof body !== 'object' || !Array.isArray(body.documents)) throw new Error('The CRM answer is not a page of documents.');
@@ -181,15 +203,26 @@ function cleanFeedPage(body) {
   if (!(absent(raw) || (typeof raw === 'string' && raw.length <= 500) || Number.isSafeInteger(raw))) throw new Error('The CRM sent a cursor Envelo cannot use.');
   const cursor = absent(raw) ? null : String(raw);
   if (hasMore && cursor === null) throw new Error('The CRM said there is more but sent no cursor.');
-  const documents = body.documents.map((d, i) => {
+  const documents = [];
+  const bad = [];
+  body.documents.forEach((d, i) => {
     try {
-      return cleanDocument(d);
+      documents.push(cleanDocument(d));
     } catch (err) {
-      const id = d && typeof d.id === 'string' && DOC_ID_RE.test(d.id) ? `"${d.id}"` : `number ${i + 1} on the page`;
-      throw new Error(`Document ${id} from the CRM is not valid (${err.message}); this page was not saved.`);
+      // Named by its id when that is plain text (an id Envelo refuses, such
+      // as one with an accented letter, helps find it in the CRM).
+      const id = d && typeof d === 'object' ? d.id : undefined;
+      const named = typeof id === 'string' && id.length <= 120 && /^[^\p{C}<>"]+$/u.test(id);
+      bad.push({ id: named ? id : null, place: `number ${i + 1} on the page`, why: err.message });
     }
   });
-  return { documents, cursor, hasMore };
+  if (bad.length * 2 > body.documents.length) {
+    const [first] = bad;
+    if (bad.length === 1) throw new Error(`Document ${first.id === null ? first.place : `"${first.id}"`} from the CRM is not valid (${first.why}); this page was not saved.`);
+    throw new Error(`${bad.length} of ${body.documents.length} documents on a page from the CRM are not valid (first: ${first.id ?? first.place}: ${first.why}); this page was not saved.`);
+  }
+  const firstSkip = bad.length ? `${bad[0].id ?? bad[0].place}: ${bad[0].why}` : null;
+  return { documents, cursor, hasMore, skipped: bad.length, firstSkip };
 }
 
 // The CRM's health check, kept to the known fields (shown in Settings):
@@ -370,6 +403,10 @@ function canonicalIp(addr) {
   }
   return groups.join(':');
 }
+
+// This machine, as canonicalIp spells it (127.0.0.1 also when a dual-stack
+// socket shows it as ::ffff:127.0.0.1).
+const LOOPBACK = new Set(['127.0.0.1', canonicalIp('::1')]);
 
 // Sign-in limits count an IPv6 client by its /64 (one home or one server
 // gets a whole /64), an IPv4 client by its address.
@@ -1158,8 +1195,14 @@ function createApp({
 
   const newFinanceId = () => crypto.randomBytes(16).toString('hex');
   function financeFor(email) {
-    if (!db.finance[email]) db.finance[email] = { financeId: newFinanceId(), lastSyncAt: null, lastError: null, lastHealth: null, healthAt: null, healthError: null };
+    if (!db.finance[email]) db.finance[email] = { financeId: newFinanceId(), lastSyncAt: null, lastError: null, skipped: 0, lastWarning: null, lastHealth: null, healthAt: null, healthError: null };
     return db.finance[email];
+  }
+  // A new or changed connection starts with no error and nothing skipped.
+  function clearSyncNotes(f) {
+    f.lastError = null;
+    f.skipped = 0;
+    f.lastWarning = null;
   }
   function crmStatus(email) {
     const f = db.finance[email];
@@ -1168,6 +1211,9 @@ function createApp({
       url: f && f.crm ? f.crm.url : null,
       lastSyncAt: (f && f.lastSyncAt) || null,
       lastError: (f && f.lastError) || null,
+      // Documents the last run left out because they were not valid.
+      skipped: (f && Number.isSafeInteger(f.skipped) && f.skipped) || 0,
+      lastWarning: (f && f.lastWarning) || null,
       documentCount: loadFinance(email).sizes.size,
       health: (f && f.lastHealth) || null,
       healthAt: (f && f.healthAt) || null,
@@ -1210,7 +1256,8 @@ function createApp({
   // run goes on from the saved cursor. Pages are added to a copy, which is
   // saved every CRM_SAVE_EVERY_PAGES pages and at the end. A bad page or a
   // failed request stops the run: the pages before it are kept, and
-  // lastError says what went wrong.
+  // lastError says what went wrong. Documents left out of the pages that
+  // were kept are counted in `skipped`, and lastWarning names the first.
   async function runCrmSync(email, gen, signal) {
     const current = () => genOf(email) === gen && !signal.aborted;
     const f = db.finance[email];
@@ -1234,6 +1281,8 @@ function createApp({
     let error = null;
     let health;
     let healthError = null;
+    let skipped = 0;
+    let firstSkip = null;
     try {
       let token;
       try {
@@ -1248,6 +1297,8 @@ function createApp({
         const pageData = cleanFeedPage(body);
         if (pageData.hasMore && pageData.cursor === work.cursor) throw new Error('The CRM sent the same cursor twice.');
         addDocuments(work, pageData.documents);
+        skipped += pageData.skipped;
+        firstSkip = firstSkip || pageData.firstSkip;
         if (pageData.cursor !== null) work.cursor = pageData.cursor;
         unsaved += 1;
         if (!pageData.hasMore) break;
@@ -1272,6 +1323,11 @@ function createApp({
     }
     const now = new Date().toISOString();
     f.lastError = error;
+    f.skipped = skipped;
+    f.lastWarning = skipped
+      ? `Skipped ${skipped} document${skipped === 1 ? '' : 's'} the CRM sent in a form Envelo can't read (${skipped === 1 ? '' : 'first: '}${firstSkip})`.slice(0, 300)
+      : null;
+    if (f.lastWarning) console.warn(`CRM sync for ${email}: ${f.lastWarning}`);
     if (!error) f.lastSyncAt = now;
     if (health) {
       f.lastHealth = health;
@@ -1431,7 +1487,15 @@ function createApp({
     }
 
     // For the installer and monitoring: no sign-in, and nothing personal.
+    // Everyone gets { ok, version }; when and how the data was saved and the
+    // free disk only go to the machine itself (`envelo health`), told by the
+    // socket's own address. X-Forwarded-For never counts (it could say
+    // anything), and a request that a proxy on this machine forwards for
+    // someone else is not local either.
     if (req.method === 'GET' && pathname === '/api/health') {
+      const ip = canonicalIp(req.socket.remoteAddress);
+      const forwarded = ['x-forwarded-for', 'forwarded', 'x-real-ip'].some((h) => req.headers[h] !== undefined);
+      if (!LOOPBACK.has(ip) || forwarded) return sendJson(res, 200, { ok: true, version: VERSION });
       const newest = backupFiles()[0];
       let freeDiskBytes = null;
       if (typeof fs.statfsSync === 'function') {
@@ -1508,7 +1572,7 @@ function createApp({
         stopCrm(user.email);
         const f = financeFor(user.email);
         f.crm = { url, token: store.sealText(key, token, crmContext(user.email)) };
-        f.lastError = null;
+        clearSyncNotes(f);
         persist();
         return sendJson(res, 200, crmStatus(user.email));
       }
@@ -1526,7 +1590,7 @@ function createApp({
           delete db.finance[user.email];
         } else if (db.finance[user.email]) {
           delete db.finance[user.email].crm;
-          db.finance[user.email].lastError = null;
+          clearSyncNotes(db.finance[user.email]);
         }
         persist();
         return sendJson(res, 200, crmStatus(user.email));
@@ -2068,4 +2132,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createApp, isBudget, parseTrustProxy, canonicalIp };
+module.exports = { createApp, isBudget, parseTrustProxy, canonicalIp, crmStamp };
