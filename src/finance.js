@@ -63,30 +63,74 @@
     return { dueDate: null, dueAssumed: false };
   }
 
+  // Two parties are the same when their NIFs match (country prefix and spaces
+  // ignored) or, when one has no NIF, their names do (accents, case and
+  // "Lda"-like words ignored).
+  const partyNif = (p) => String((p && p.nif) || '').replace(/\D/g, '');
+  const partyName = (p) => norm(p && p.name).split(' ').filter((t) => t && !NAME_NOISE.has(t)).join(' ');
+  function sameParty(a, b) {
+    const na = partyNif(a);
+    const nb = partyNif(b);
+    if (na.length >= 5 && nb.length >= 5) return na === nb;
+    const ka = partyName(a);
+    return !!ka && ka === partyName(b);
+  }
+
+  // Open invoices of one kind, with what is still outstanding. Open credit notes
+  // on the same side are still to be settled too: the CRM's documents do not
+  // say which invoice a credit note belongs to, so each one is taken off the
+  // same party's open invoices, earliest due first (credited, creditNotes on the
+  // row). A party never owes less than nothing: credit beyond its open invoices
+  // is left out. `vat` is the IVA in what is still outstanding.
   function openRows(docs, kind, today, linked) {
+    const creditKind = kind === 'sale_invoice' ? 'sale_credit_note' : 'purchase_credit_note';
     const rows = [];
+    const credits = [];
     for (const d of live(docs)) {
-      if (d.kind !== kind || (d.status !== 'open' && d.status !== 'partial')) continue;
+      if ((d.kind !== kind && d.kind !== creditKind) || (d.status !== 'open' && d.status !== 'partial')) continue;
       if (linked && linked.has(d.id)) continue;
       const outstanding = (d.total || 0) - (d.paid_amount || 0);
       if (outstanding <= 0) continue;
+      if (d.kind === creditKind) {
+        credits.push({ d, left: outstanding });
+        continue;
+      }
       const { dueDate, dueAssumed } = dueOf(d);
       const overdue = !!dueDate && dueDate < today;
       rows.push({
         id: d.id, number: d.number, party: d.party, date: d.date, due_date: d.due_date || null, dueDate, dueAssumed,
         outstanding, vat: vatTotal(d), overdue, daysOverdue: overdue ? diffDays(today, dueDate) : 0,
+        _total: d.total || 0,
       });
     }
     const key = (r) => r.dueDate || '';
     rows.sort((a, b) => (a.overdue !== b.overdue ? (a.overdue ? -1 : 1)
       : key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : String(a.number).localeCompare(String(b.number))));
+    credits.sort((a, b) => (String(a.d.date || '') < String(b.d.date || '') ? -1 : String(a.d.date || '') > String(b.d.date || '') ? 1 : 0));
+    let credited = 0;
+    for (const c of credits) {
+      for (const r of rows) {
+        if (c.left <= 0) break;
+        if (r.outstanding <= 0 || !sameParty(c.d.party, r.party)) continue;
+        const used = Math.min(c.left, r.outstanding);
+        r.outstanding -= used;
+        r.credited = (r.credited || 0) + used;
+        (r.creditNotes || (r.creditNotes = [])).push(c.d.number || 'a credit note');
+        c.left -= used;
+        credited += used;
+      }
+    }
+    const kept = [];
     let total = 0;
     let overdueTotal = 0;
-    for (const r of rows) {
+    for (const { _total, ...r } of rows) {
+      if (r.outstanding <= 0) continue;
+      if (_total > 0 && r.outstanding < _total) r.vat = Math.round((r.vat * r.outstanding) / _total);
+      kept.push(r);
       total += r.outstanding;
       if (r.overdue) overdueTotal += r.outstanding;
     }
-    return { rows, total, overdueTotal };
+    return { rows: kept, total, overdueTotal, credited };
   }
 
   const owedToYou = (docs, today, { linkedDocIds } = {}) => openRows(docs, 'sale_invoice', today, linkedDocIds);

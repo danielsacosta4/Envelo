@@ -189,13 +189,15 @@ test('owedToYou: outstanding, overdue flags, ordering and totals', () => {
   const paid = doc('sale_invoice', '2026-10-01', [{ rate: 23, base: 9000 }], { over: { status: 'paid', paid_amount: 11070 } });
   const voided = doc('sale_invoice', '2026-10-01', [{ rate: 23, base: 9000 }], { over: { status: 'void' } });
   const bill = doc('purchase_invoice', '2026-10-01', [{ rate: 23, base: 9000 }], { due_date: '2026-11-01' });
-  const note = doc('sale_credit_note', '2026-10-01', [{ rate: 23, base: 9000 }]);
+  // A credit note is never a row of its own (and this one is another client's).
+  const note = doc('sale_credit_note', '2026-10-01', [{ rate: 23, base: 9000 }], { party: { name: 'Outra Empresa', nif: '508000222', country: 'PT' } });
   const r = F.owedToYou([future, dueToday, later, paid, voided, bill, note, late], today);
   assert.deepEqual(r.rows.map((x) => x.number), ['FT 1', 'FT 2', 'FT 3', 'FT 4']);
   assert.deepEqual(r.rows.map((x) => x.overdue), [true, true, false, false]);
   assert.deepEqual(r.rows.map((x) => x.daysOverdue), [14, 5, 0, 0]);
   assert.equal(r.rows[0].outstanding, 12300 - 2500);
-  assert.equal(r.rows[0].vat, 2300);
+  assert.equal(r.rows[0].vat, 1833); // the IVA in what is left: 2300 x 9800 / 12300
+  assert.equal(r.rows[1].vat, 2300);
   assert.equal(r.rows[0].due_date, '2026-11-01');
   assert.equal(r.rows[0].party.name, 'Cliente Lda');
   assert.equal(r.total, 9800 + 12300 + 6150 + 24600);
@@ -207,7 +209,7 @@ test('owedToYou: overdue rows come first, then the rest by due date', () => {
   const b = doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 100 }], { number: 'B', due_date: '2026-11-30' });
   const c = doc('sale_invoice', '2026-09-01', [{ rate: 23, base: 100 }], { number: 'C', due_date: '2026-10-01' });
   assert.deepEqual(F.owedToYou([b, a, c], '2026-11-15').rows.map((x) => x.number), ['C', 'A', 'B']);
-  assert.deepEqual(F.owedToYou([], '2026-11-15'), { rows: [], total: 0, overdueTotal: 0 });
+  assert.deepEqual(F.owedToYou([], '2026-11-15'), { rows: [], total: 0, overdueTotal: 0, credited: 0 });
 });
 
 test('billsToPay: purchase invoices only, same rules', () => {
@@ -1026,4 +1028,63 @@ test('ivaPeriod: a payment for a closed period is not taken as paying a later on
   const both = F.ivaPeriod(docs, { period: 'month', today: '2026-12-10', payments: [sept, { date: '2026-12-05', amount: 4600 }] });
   assert.deepEqual(both.previous.map((p) => [p.start, p.paid]), [['2026-10-01', true], ['2026-11-01', false]]);
   assert.equal(both.totalDue, 0);
+});
+
+// Open credit notes: the CRM's documents do not say which invoice a credit note belongs to, so
+// an open one is taken off the same party's open invoices (by NIF, else by name).
+test('open credit notes reduce Owed to you, Bills to pay and the forecast', () => {
+  const C1 = { name: 'Oficina Exemplo Lda', nif: '500000001', country: 'PT' };
+  const S1 = { name: 'Peças Demo Distribuição SA', nif: '500000101', country: 'PT' };
+  const docs = [
+    doc('sale_invoice', '2026-11-20', [{ rate: 23, base: 100000 }], { id: 'moloni:FT 26/150', number: 'FT 26/150', party: C1, due_date: '2026-12-20' }), // 1,230.00
+    doc('sale_credit_note', '2026-11-25', [{ rate: 23, base: 20000 }], { id: 'moloni:NC 26/7', number: 'NC 26/7', party: C1, due_date: '2026-12-20' }), // 246.00 back
+    doc('purchase_invoice', '2026-11-22', [{ rate: 23, base: 300000 }], { id: 'moloni:FC 26/10', number: 'FC 26/10', party: S1, due_date: '2026-12-22' }), // 3,690.00
+    doc('purchase_credit_note', '2026-11-28', [{ rate: 23, base: 50000 }], { id: 'moloni:NCF 26/3', number: 'NCF 26/3', party: S1, due_date: '2026-12-22' }), // 615.00 back
+  ];
+  const today = '2026-12-10';
+  const owed = F.owedToYou(docs, today);
+  assert.equal(owed.total, 98400);
+  assert.equal(owed.credited, 24600);
+  // The IVA column is the IVA in what is still owed: 230.00 x 984 / 1,230.
+  assert.deepEqual(owed.rows.map((r) => [r.number, r.outstanding, r.credited, r.creditNotes, r.vat]), [['FT 26/150', 98400, 24600, ['NC 26/7'], 18400]]);
+  const bills = F.billsToPay(docs, today);
+  assert.equal(bills.total, 307500);
+  assert.deepEqual(bills.rows.map((r) => [r.number, r.outstanding, r.credited, r.creditNotes]), [['FC 26/10', 307500, 61500, ['NCF 26/3']]]);
+  const b = B.create();
+  B.addAccount(b, { name: 'Conta', balance: 0, date: '2026-01-01' });
+  const fc = F.forecast(b, docs, { days: 90, today });
+  assert.equal(fc.points.find((p) => p.date === '2027-01-01').balance, 98400 - 307500);
+});
+
+test('credit notes: same party only, earliest due first, never below zero; settled ones ignored', () => {
+  const today = '2026-12-10';
+  const A = { name: 'Ação Verde, Lda.', nif: 'PT 500 000 001', country: 'PT' };
+  const Z = { name: 'Outro Cliente', nif: '500000009', country: 'PT' };
+  const inv = (number, due, base, party, over) => doc('sale_invoice', '2026-10-01', [{ rate: 0, base }], { number, due_date: due, party, over });
+  const cn = (number, base, party, over) => doc('sale_credit_note', '2026-11-30', [{ rate: 0, base }], { number, party, over });
+  const docs = [
+    inv('FT 1', '2026-12-20', 24600, A),
+    inv('FT 2', '2026-11-01', 12300, A), // overdue: credited first
+    inv('FT 3', '2026-12-15', 50000, Z),
+    cn('NC 1', 18450, { name: 'Acao Verde Lda', nif: '500000001', country: 'PT' }), // the same NIF without "PT"
+  ];
+  const r = F.owedToYou(docs, today);
+  assert.deepEqual(r.rows.map((x) => [x.number, x.outstanding, x.credited || 0, x.overdue]), [['FT 3', 50000, 0, false], ['FT 1', 18450, 6150, false]]);
+  assert.deepEqual([r.total, r.overdueTotal, r.credited], [68450, 0, 18450]);
+  // Without a NIF the name decides (accents, case and "Lda" ignored); a nameless note decides nothing.
+  const byName = F.owedToYou([inv('FT 4', '2026-12-20', 10000, { name: 'Ação Verde Lda', nif: '', country: 'PT' }),
+    cn('NC 2', 4000, { name: 'ACAO VERDE, LDA', nif: null, country: 'PT' }), cn('NC 3', 1000, null)], today);
+  assert.deepEqual([byName.total, byName.rows[0].credited], [6000, 4000]);
+  // More credit than the party owes: that party owes nothing, and nobody else is touched.
+  const big = F.owedToYou([inv('FT 5', '2026-12-20', 10000, A), inv('FT 6', '2026-12-20', 7000, Z), cn('NC 4', 25000, A)], today);
+  assert.deepEqual(big.rows.map((x) => [x.number, x.outstanding]), [['FT 6', 7000]]);
+  assert.deepEqual([big.total, big.credited], [7000, 10000]);
+  // Paid, void, linked or partly settled credit notes.
+  const settled = [cn('NC 5', 1000, A, { status: 'paid', paid_amount: 1000 }), cn('NC 6', 1000, A, { status: 'void' }),
+    cn('NC 7', 1000, A, { id: 'moloni:NC7' }), cn('NC 8', 3000, A, { status: 'partial', paid_amount: 2000 })];
+  const s = F.owedToYou([inv('FT 7', '2026-12-20', 10000, A), ...settled], today, { linkedDocIds: new Set(['moloni:NC7']) });
+  assert.deepEqual([s.total, s.rows[0].creditNotes], [9000, ['NC 8']]);
+  // A part-paid invoice's IVA column is the IVA in what is left (CO-13): 230.00 x 30 / 1,230.
+  const part = doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 100000 }], { over: { status: 'partial', paid_amount: 120000 } });
+  assert.equal(F.owedToYou([part], today).rows[0].vat, 561);
 });

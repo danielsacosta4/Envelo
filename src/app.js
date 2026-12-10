@@ -5830,7 +5830,9 @@
           : `<span class="co-muted">${r.date ? `Issued ${esc(fmtDate(r.date))}` : 'No date'}</span>`;
       const badge = r.overdue ? `<span class="co-late">${esc(plural(Number(r.daysOverdue) || 0, 'day'))} overdue</span>` : '';
       const total = Number(doc.total) || 0;
-      const of = total > r.outstanding ? `<span class="co-of">of ${esc(eur(total))}</span>` : '';
+      const credit = Number(r.credited) > 0
+        ? `<span class="co-of">less ${esc(eur(r.credited))} credit note${(r.creditNotes || []).length > 1 ? 's' : ''} ${esc((r.creditNotes || []).join(', '))}</span>` : '';
+      const of = (total > r.outstanding ? `<span class="co-of">of ${esc(eur(total))}</span>` : '') + credit;
       return `<tr class="co-row${r.overdue ? ' overdue' : ''}">
         <td class="co-party"><span class="co-name" title="${esc(name)}">${esc(name)}</span></td>
         <td class="co-num">${numHtml}</td>
@@ -5845,7 +5847,7 @@
       <tbody>${body}</tbody>
       <tfoot><tr><th scope="row" colspan="3">Total${res.overdueTotal ? ` <span class="co-foot-late">· ${esc(eur(res.overdueTotal))} overdue</span>` : ''}</th>
         <td class="num co-out" id="co-${key}-total">${esc(eur(res.total))}</td><td class="num co-vat" data-label="IVA">${esc(eur(vatTotal))}</td></tr></tfoot>
-    </table>`;
+    </table>${Number(res.credited) > 0 ? `<p class="co-period co-credit-note">Open credit notes (${esc(eur(res.credited))}) are taken off the same ${side === 'sale' ? "client's" : "supplier's"} open ${side === 'sale' ? 'invoices' : 'bills'}, earliest due first: the CRM does not say which one each belongs to.</p>` : ''}`;
   }
 
   // The envelope IVA is kept in: the one picked on this device, else "IVA a entregar" by name.
