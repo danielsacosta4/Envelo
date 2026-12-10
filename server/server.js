@@ -580,7 +580,9 @@ function createApp({
   const decryptDb = (buf, allowPlain) => store.decrypt(key, buf, { context: 'envelo:db', allowPlain });
   // A header (4 + 12 + 16 bytes) and at least "{}" make the smallest file.
   const cutShort = (buf) => buf.length === 0 || (buf.length <= 34 && 'ENV'.startsWith(buf.subarray(0, 3).toString('latin1')));
-  const restoreHint = `Restore it from a backup in ${backupsDir} (envelo restore <file>).`;
+  // `envelo restore` takes a daily copy (only db.json is replaced; the key
+  // and receipts stay) as well as a .tar.gz made by `envelo backup`.
+  const restoreHint = `To put back the newest daily copy that works, run as root: envelo restore ${path.join(backupsDir, 'db-YYYY-MM-DD.json')} (changes made after that copy are lost), or envelo restore <file> with a .tar.gz made by envelo backup.`;
   function readDb() {
     let buf;
     try {

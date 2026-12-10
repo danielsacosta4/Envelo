@@ -172,17 +172,29 @@ backup` only exists from 0.4.0 on, so it cannot make this copy.
 | `envelo unlock <email>` | let someone sign in again after too many failed attempts |
 | `envelo delete-user <email>` | delete an account and its data |
 | `envelo backup [folder]` | save the database, receipts and encryption key to `envelo-backup-YYYYMMDD-HHMMSS.tar.gz` (default folder `/root`) |
-| `envelo restore <file>` | put such a backup back |
+| `envelo restore <file>` | put such a backup back, or a daily copy of the database from `/var/lib/envelo/backups/` (`db-YYYY-MM-DD.json`) |
 | `envelo health` | show the version, last save, newest backup and free disk space; warns, and exits non-zero, if there is data but no backup, the last save is more than 24 hours newer than the newest backup (daily backups have stopped), or less than 1 GB is free (or Envelo does not answer). An idle Envelo makes no new backups, and that is not a warning |
 
 `envelo backup` holds the encryption key, so it can be read by anyone who has
-it: copy it off the container to somewhere safe. `envelo restore` first checks
-that the backup is complete, that its database decrypts with its key and that every receipt in it does too, and
-changes nothing if not. Then it stops Envelo, moves the current data folder to
+it: copy it off the container to somewhere safe. A receipt that is still
+being written is left out. `envelo restore` first checks
+that the backup is complete and that its database decrypts with its key, and
+changes nothing if not. It also checks every receipt: one that does not
+decrypt (damaged, or cut short when a disk filled up) is listed and left out,
+and its transaction shows no attachment. Then it stops Envelo, moves the current data folder to
 `/var/lib/envelo.before-restore-<time>` (nothing is deleted), copies the backup
 in with the right owner, installs the backup's key if it is a different one
 (the old key is kept as `/etc/envelo/secret.key.before-restore-<time>`), and
 starts Envelo again.
+
+Given one of the server's daily copies instead
+(`envelo restore /var/lib/envelo/backups/db-YYYY-MM-DD.json`, or a
+`pre-update-*.json` from an update), `envelo restore` replaces only the
+database: it checks that the copy decrypts with the key in use (and changes
+nothing if not), stops Envelo, keeps the current database as
+`/var/lib/envelo/db.json.before-restore-<time>`, puts the copy in its place
+and starts Envelo again. The key and receipts stay as they are; changes made
+after that copy are lost.
 
 The installers never make a new encryption key when data already exists: if
 `/etc/envelo/secret.key` is lost, restore it from a backup
@@ -213,8 +225,8 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
   readable only by the server user.
 - The server keeps a daily copy in `DATA_DIR/backups/`, for the last 14 days.
   Each day's copy is taken just before that day's first change, so it holds
-  the data as it was before anything changed that day. To restore one, stop
-  the service and copy it over `db.json`. For a full
+  the data as it was before anything changed that day. To restore one, run
+  `envelo restore DATA_DIR/backups/db-YYYY-MM-DD.json` (see above). For a full
   backup to keep elsewhere (database, receipts and key), use `envelo backup`.
   CRM business documents (`DATA_DIR/finance/`) are not backed up: they are
   pulled from the CRM again.
@@ -223,7 +235,10 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
   is missing while encrypted data exists, it refuses to start and does not
   make a new key. If the data cannot be
   read, the error says whether it is a permission problem, a file that was
-  cut short (restore a backup) or a key that does not match (check `KEY_FILE`).
+  cut short (it names the `envelo restore` command for the daily copies) or
+  a key that does not match (check `KEY_FILE`).
+- Receipts are written whole or not at all: if the disk is full the upload
+  is answered with 503 and nothing is left behind.
 - `GET /api/health` (no sign-in, nothing personal) answers `{ ok, version }`.
   Only to the machine itself (a connection from `127.0.0.1` or `::1`, as
   `envelo health` makes) does it also report the last successful save

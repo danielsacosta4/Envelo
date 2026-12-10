@@ -536,3 +536,88 @@ test('backup leaves out a receipt that was still being written', async () => {
   assert.ok(list.includes('receipts/u1/r1.bin'), list.join(' '));
   assert.ok(!list.some((e) => e.endsWith('.tmp')), list.join(' '));
 });
+
+test('restore also takes a daily copy from backups/: only db.json changes, the key and receipts stay', async () => {
+  const s = makeInstall('Today');
+  fs.mkdirSync(path.join(s.dataDir, 'backups'), { mode: 0o700 });
+  const copy = path.join(s.dataDir, 'backups', 'db-2026-12-09.json');
+  const yesterday = { users: { u1: { email: 'a@example.com' } }, budgets: { u1: { name: 'Yesterday' } }, sessions: {} };
+  fs.writeFileSync(copy, store.encrypt(s.key, Buffer.from(JSON.stringify(yesterday)), 'envelo:db'), { mode: 0o600 });
+  const r1 = path.join(s.dataDir, 'receipts', 'u1', 'r1.bin');
+  const receipt = fs.readFileSync(r1);
+  const log = path.join(s.root, 'chown.log');
+  const r = await run(['restore', copy], { ...s.env, ENVELO_TEST_ENVELO_IDS: '1234:2345', ENVELO_TEST_LOG: log });
+  assert.equal(r.code, 0, r.stderr + r.stdout);
+  assert.equal(readDb(s.dataDir, s.keyFile).budgets.u1.name, 'Yesterday');
+  assert.equal(fs.statSync(path.join(s.dataDir, 'db.json')).mode & 0o777, 0o600);
+  assert.ok(chownLog(log).some((l) => l.includes('db.json') && l.endsWith(' 1234:2345')), chownLog(log).join('\n'));
+  // The key, the receipts and the copy itself are untouched.
+  assert.ok(fs.readFileSync(r1).equals(receipt));
+  assert.equal(fs.readFileSync(s.keyFile, 'utf8').trim(), s.key.toString('base64'));
+  assert.deepEqual(fs.readdirSync(s.etc), ['secret.key']);
+  assert.ok(fs.existsSync(copy));
+  // The database it replaced is kept next to it, and the output says where.
+  const kept = fs.readdirSync(s.dataDir).filter((n) => n.startsWith('db.json.before-restore-'));
+  assert.equal(kept.length, 1);
+  assert.deepEqual(fs.readdirSync(s.dataDir).sort(), ['.encrypted', 'admin.token', 'backups', 'db.json', kept[0], 'receipts']);
+  const before = JSON.parse(store.decrypt(s.key, fs.readFileSync(path.join(s.dataDir, kept[0])), { context: 'envelo:db', allowPlain: false }));
+  assert.equal(before.budgets.u1.name, 'Today');
+  assert.ok(r.stdout.includes(kept[0]), r.stdout);
+  assert.deepEqual(fs.readdirSync(s.root).sort(), ['chown.log', 'data', 'etc', 'out']);
+});
+
+test('restore refuses a db copy the current key does not open, or a damaged one, and changes nothing', async () => {
+  const s = makeInstall('Keep me');
+  const copy = path.join(s.out, 'db-2026-12-01.json');
+  const good = fs.readFileSync(path.join(s.dataDir, 'db.json'));
+  const cases = [
+    ['other key', store.encrypt(crypto.randomBytes(32), Buffer.from('{"users":{}}'), 'envelo:db'), /does not decrypt with the current key/],
+    ['cut short', good.subarray(0, good.length - 10), /does not decrypt with the current key/],
+    ['plain text', Buffer.from('{"users":{}}'), /not encrypted/],
+    ['not a database', store.encrypt(s.key, Buffer.from('[1, 2'), 'envelo:db'), /not a valid Envelo database/],
+  ];
+  for (const [name, buf, message] of cases) {
+    fs.writeFileSync(copy, buf);
+    const r = await run(['restore', copy], s.env);
+    assert.notEqual(r.code, 0, name);
+    assert.match(r.stderr, message, name);
+    assert.match(r.stderr, /Nothing was changed/, name);
+    assert.equal(readDb(s.dataDir, s.keyFile).budgets.u1.name, 'Keep me', name);
+    assert.deepEqual(fs.readdirSync(s.dataDir).sort(), ['.encrypted', 'admin.token', 'db.json', 'receipts'], name);
+  }
+});
+
+test('the server\'s own advice for a damaged db.json works: envelo restore on its daily copy', async () => {
+  const { createApp } = require('../server/server.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-cli-'));
+  const dataDir = path.join(root, 'data');
+  const listen = async () => {
+    const server = createApp({ dataDir, publicDir: path.join(__dirname, '..'), registration: 'open' });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    return { server, base: `http://127.0.0.1:${server.address().port}` };
+  };
+  let { server, base } = await listen();
+  const reg = await fetch(`${base}/api/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'kept@example.com', password: 'longenough1' }) });
+  assert.equal(reg.status, 201);
+  await new Promise((r) => { server.closeAllConnections?.(); server.close(r); });
+  // The daily copy is taken at the first save; then db.json is cut short.
+  const daily = fs.readdirSync(path.join(dataDir, 'backups')).filter((n) => /^db-\d{4}-\d{2}-\d{2}\.json$/.test(n));
+  assert.equal(daily.length, 1);
+  const dbFile = path.join(dataDir, 'db.json');
+  fs.writeFileSync(dbFile, fs.readFileSync(dbFile).subarray(0, 40));
+  let advice = '';
+  try { await listen(); } catch (err) { advice = err.message; }
+  const command = /envelo restore (\S+\.json)/.exec(advice);
+  assert.ok(command, advice);
+  const file = command[1].replace('db-YYYY-MM-DD.json', daily[0]);
+  assert.equal(file, path.join(dataDir, 'backups', daily[0]));
+  const r = await run(['restore', file], { DATA_DIR: dataDir, KEY_FILE: path.join(dataDir, 'secret.key') });
+  assert.equal(r.code, 0, r.stderr + r.stdout);
+  ({ server, base } = await listen());
+  try {
+    const login = await fetch(`${base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'kept@example.com', password: 'longenough1' }) });
+    assert.equal(login.status, 200);
+  } finally {
+    await new Promise((r) => { server.closeAllConnections?.(); server.close(r); });
+  }
+});

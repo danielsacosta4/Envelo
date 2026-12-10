@@ -11,7 +11,8 @@
 //   envelo registration [open|invite|closed]   who may create an account
 //   envelo unlock <email>            clear the sign-in limits on an account
 //   envelo backup [folder]           a .tar.gz of the data, receipts and key
-//   envelo restore <file>            put such a backup back (stops the service)
+//   envelo restore <file>            put such a backup back (stops the service),
+//                                    or a daily copy of db.json from DATA_DIR/backups
 //   envelo health                    version, last save, newest backup, free disk
 //
 // The account commands talk to the running server on this machine, proving
@@ -44,7 +45,9 @@ function usage() {
   envelo backup [folder]           save the data, receipts and encryption key
                                    to a .tar.gz (default folder: /root)
   envelo restore <file>            replace the data with such a backup
-                                   (stops Envelo, keeps the current data aside)
+                                   (stops Envelo, keeps the current data aside);
+                                   given a daily copy from ${path.join(DATA_DIR, 'backups')}
+                                   (db-YYYY-MM-DD.json), replaces only db.json
   envelo health                    show the version, last save, newest backup
                                    and free disk space; exits with an error if
                                    Envelo is not answering or a warning shows
@@ -426,11 +429,110 @@ async function waitHealthy(seconds) {
   return false;
 }
 
+// Starts Envelo after a restore and waits until it answers.
+async function startRestored() {
+  console.log('Starting Envelo...');
+  systemctl('start');
+  const healthSeconds = testMode() ? Number(process.env.ENVELO_TEST_HEALTH_SECONDS || 0) : 30;
+  if (!healthSeconds) {
+    console.log('Restored.');
+  } else if (await waitHealthy(healthSeconds)) {
+    console.log('Envelo is running with the restored data.');
+  } else {
+    throw new Error(`The data was restored, but Envelo did not report healthy within ${healthSeconds} seconds. See: journalctl -u envelo -n 50`);
+  }
+}
+
+// A copy of db.json (the server's daily DATA_DIR/backups/db-YYYY-MM-DD.json,
+// the updater's pre-update-*.json) rather than a .tar.gz from `envelo backup`:
+// encrypted ("ENV1"/"ENV2") or plain JSON. A gzip file never is.
+function isDbCopy(file) {
+  const head = Buffer.alloc(32);
+  const fd = fs.openSync(file, 'r');
+  let n;
+  try { n = fs.readSync(fd, head, 0, head.length, 0); } finally { fs.closeSync(fd); }
+  const start = head.subarray(0, n);
+  if (start[0] === 0x1f && start[1] === 0x8b) return false;
+  return /^ENV[12]/.test(start.toString('latin1')) || start.toString('utf8').trimStart().startsWith('{');
+}
+
+// Puts a copy of db.json back: only db.json changes. The key and receipts
+// stay as they are, and the copy must decrypt with the key in use. The
+// current db.json is kept next to it as db.json.before-restore-<time>.
+async function restoreDbCopy(file, dataDir) {
+  const keyFile = currentKeyFile();
+  if (!keyFile) throw new Error(`No encryption key found (${KEY_FILE}). A copy of db.json can only be read with the key it was saved with. Nothing was changed.`);
+  let key;
+  try {
+    key = readKeyFile(keyFile);
+  } catch (err) {
+    throw new Error(`${err.code ? explain(err, keyFile) : err.message} Nothing was changed.`);
+  }
+  const marked = fs.existsSync(path.join(dataDir, '.encrypted'));
+  let text;
+  try {
+    text = store.decrypt(key, fs.readFileSync(file), { context: 'envelo:db', allowPlain: !marked }).toString('utf8');
+  } catch (err) {
+    if (/not encrypted/.test(err.message)) throw new Error(`${file} is not encrypted, although this Envelo has saved encrypted data. Refusing to restore it. Nothing was changed.`);
+    throw new Error(`${file} does not decrypt with the current key (${keyFile}): it was saved with another key, or it is damaged or cut short. Nothing was changed.`);
+  }
+  try {
+    const db = JSON.parse(text);
+    if (!db || typeof db !== 'object' || !db.users) throw new Error('no users');
+  } catch {
+    throw new Error(`${file} decrypts but is not a valid Envelo database (cut short or damaged). Nothing was changed.`);
+  }
+  console.log(`${file} is a complete copy of the database and decrypts with the current key.`);
+
+  const when = stamp();
+  const { uid, gid } = dataOwner(dataDir);
+  const dbFile = path.join(dataDir, 'db.json');
+  const aside = `${dbFile}.before-restore-${when}`;
+  let staged = null;
+  let movedAside = false;
+  try {
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+      chown(dataDir, uid, gid);
+    }
+    // Copied in under another name first, so the swap is two renames.
+    staged = `${dbFile}.restoring-${when}`;
+    fs.copyFileSync(file, staged, fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(staged, 0o600);
+    chown(staged, uid, gid);
+    console.log('Stopping Envelo...');
+    systemctl('stop');
+    try {
+      if (fs.existsSync(dbFile)) {
+        fs.renameSync(dbFile, aside);
+        movedAside = true;
+      }
+      fs.renameSync(staged, dbFile);
+      staged = null;
+    } catch (err) {
+      let undone = true;
+      try {
+        if (movedAside && !fs.existsSync(dbFile)) fs.renameSync(aside, dbFile);
+      } catch (undoErr) {
+        undone = false;
+        console.error(`Could not put the previous database back: ${undoErr.message}. It is in ${aside}.`);
+      }
+      try { systemctl('start'); } catch { /* reported by systemctl */ }
+      throw new Error(`Restore failed; ${undone ? 'the previous database was put back' : 'the previous database could NOT be put back automatically'}. ${err.message}`);
+    }
+  } finally {
+    if (staged) fs.rmSync(staged, { force: true });
+  }
+  if (movedAside) console.log(`The database from before the restore is kept as ${aside}.`);
+  await startRestored();
+}
+
 async function restore(file) {
   const dataDir = path.resolve(DATA_DIR);
   const keyFile = path.resolve(KEY_FILE);
   try { fs.accessSync(file, fs.constants.R_OK); } catch (err) { throw new Error(explain(err, file)); }
   if (!testMode() && process.getuid && process.getuid() !== 0) throw new Error('Run envelo restore as root.');
+  if (isDbCopy(file)) return restoreDbCopy(file, dataDir);
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-restore-'));
   let staged = null;
@@ -523,16 +625,7 @@ async function restore(file) {
       throw new Error(`Restore failed; the previous data was put back. ${err.message}`);
     }
     if (movedAside) console.log(`The data from before the restore is kept in ${aside}.`);
-    console.log('Starting Envelo...');
-    systemctl('start');
-    const healthSeconds = testMode() ? Number(process.env.ENVELO_TEST_HEALTH_SECONDS || 0) : 30;
-    if (!healthSeconds) {
-      console.log('Restored.');
-    } else if (await waitHealthy(healthSeconds)) {
-      console.log('Envelo is running with the restored data.');
-    } else {
-      throw new Error(`The data was restored, but Envelo did not report healthy within ${healthSeconds} seconds. See: journalctl -u envelo -n 50`);
-    }
+    await startRestored();
   } finally {
     if (staged) fs.rmSync(staged, { recursive: true, force: true });
     fs.rmSync(tmp, { recursive: true, force: true });
