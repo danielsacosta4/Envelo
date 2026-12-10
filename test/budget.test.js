@@ -1876,6 +1876,7 @@ test('monthView on 15,000 transactions equals 0.4.0 and takes well under 80 ms (
 // it. A month that carries keeps its own overspending: what is below zero at
 // its end starts the next month in the envelope.
 
+const { isDeepStrictEqual } = require('node:util');
 const monthsFrom = (a, z) => { const out = []; for (let m = a; m <= z; m = B.shiftMonth(m, 1)) out.push(m); return out; };
 const figuresFor = (X, b, months) => months.map((m) => X.monthView(b, m));
 const sameAs = (b, want, months, label) => months.forEach((m, i) => assert.deepStrictEqual(B.monthView(b, m), want[i], `${label}: ${m}`));
@@ -2021,4 +2022,36 @@ test('validateBudget takes carry ranges, refuses malformed ones and answers ever
     const { b: r } = randomBudget(seed, { corrupt: seed % 2 === 0 });
     assert.deepEqual(B.validateBudget(r), Old.validateBudget(r), `seed ${seed}`);
   }
+});
+
+test('ticking and unticking carry at random months of 150 random budgets never moves that month or an earlier one (I5)', () => {
+  let moved = 0; // toggles that changed some later month
+  for (let seed = 2001; seed <= 2150; seed++) {
+    const { b, months } = randomBudget(seed);
+    const qs = monthsToCheck(b, months);
+    const r = rng(seed);
+    for (let k = 0; k < 4 && b.envelopes.length; k++) {
+      const env = b.envelopes[Math.floor(r() * b.envelopes.length)];
+      const at = qs[Math.floor(r() * qs.length)];
+      const before = figuresFor(B, b, qs);
+      setCarry(b, env, at, !B.carriesIn(env, at));
+      const label = `seed ${seed} step ${k} at ${at}`;
+      sameAs(b, before.slice(0, qs.indexOf(at) + 1), qs.slice(0, qs.indexOf(at) + 1), label);
+      if (qs.some((q, i) => i > qs.indexOf(at) && !isDeepStrictEqual(B.monthView(b, q), before[i]))) moved++;
+      assert.deepEqual(B.validateBudget(b), [], label);
+      for (const q of qs) {
+        const end = B.monthEnd(q);
+        let inTransit = 0;
+        for (const t of b.transactions) {
+          if (!t.transferId || t.date > end || t.envelopeId || !B.isOnBudget(b, t.accountId)) continue;
+          const twin = b.transactions.find((x) => x.transferId === t.transferId && x.id !== t.id);
+          if (twin && B.isOnBudget(b, twin.accountId) && twin.date > end) inTransit += t.amount;
+        }
+        const view = B.monthView(b, q);
+        const held = view.groups.flatMap((g) => g.envelopes).reduce((s, e) => s + e.available, 0);
+        assert.equal(view.readyToAssign + held, B.netWorthSeries(b, [q])[0].onBudget - inTransit, `${label}: ${q}`);
+      }
+    }
+  }
+  assert.ok(moved > 60, `only ${moved} toggles changed a later month`);
 });
