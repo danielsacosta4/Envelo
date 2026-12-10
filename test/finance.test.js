@@ -221,7 +221,7 @@ test('owedToYou: overdue rows come first, then the rest by due date', () => {
   const b = doc('sale_invoice', '2026-11-01', [{ rate: 23, base: 100 }], { number: 'B', due_date: '2026-11-30' });
   const c = doc('sale_invoice', '2026-09-01', [{ rate: 23, base: 100 }], { number: 'C', due_date: '2026-10-01' });
   assert.deepEqual(F.owedToYou([b, a, c], '2026-11-15').rows.map((x) => x.number), ['C', 'A', 'B']);
-  assert.deepEqual(F.owedToYou([], '2026-11-15'), { rows: [], total: 0, overdueTotal: 0, credited: 0 });
+  assert.deepEqual(F.owedToYou([], '2026-11-15'), { rows: [], total: 0, overdueTotal: 0, credited: 0, leftover: [], leftoverTotal: 0 });
 });
 
 test('billsToPay: purchase invoices only, same rules', () => {
@@ -845,24 +845,27 @@ function matchFixture(seed) {
   return { docs, rows, linkedDocIds, windowDays: pick([undefined, 10, 15, 0]) };
 }
 
-test('matchInvoice: the same suggestions as 0.4.0 on thousands of random cases', () => {
+test('matchInvoice: the same suggestions as 0.4.0 with the 0.4.2 rules on thousands of random cases', () => {
   let compared = 0;
   let suggested = 0;
+  let changed = 0;
   for (let seed = 1; seed <= 600; seed++) {
     const { docs, rows, linkedDocIds, windowDays } = matchFixture(seed);
     const opts = { linkedDocIds, ...(windowDays === undefined ? {} : { windowDays }) };
     for (const tx of rows) {
-      const want = ref040(tx, docs, opts);
+      const want = ref042(tx, docs, opts);
       assert.deepEqual(F.matchInvoice(tx, docs, opts), want, `seed ${seed}, row ${JSON.stringify(tx)}`);
       compared++;
       if (want.length) suggested++;
+      if (JSON.stringify(want) !== JSON.stringify(ref040(tx, docs, opts))) changed++;
     }
   }
   assert.equal(compared, 7200);
   assert.ok(suggested > 500, `only ${suggested} rows had a suggestion: the fixture does not exercise matching`);
+  assert.ok(changed > 20, `the 0.4.2 rules changed only ${changed} answers: the fixture does not exercise them`);
 });
 
-test('matchInvoice: the same suggestions as 0.4.0 on the audit cases', () => {
+test('matchInvoice: the same suggestions as 0.4.0 on the audit cases, but for the two refunds (CO-7)', () => {
   const C1 = { name: 'Oficina Exemplo Lda', nif: '500000001', country: 'PT' };
   const C2 = { name: 'Moto Clube Fictício', nif: 'PT500000002', country: 'PT' };
   const S1 = { name: 'Peças Demo Distribuição SA', nif: '500000101', country: 'PT' };
@@ -885,7 +888,9 @@ test('matchInvoice: the same suggestions as 0.4.0 on the audit cases', () => {
     { date: '2026-10-05', amount: -24600, payee: 'FC 26/9' },
     { date: '2026-11-28', amount: 123000, payee: 'TRF 5000000011 FT 26/1500' },
   ];
-  for (const tx of rows) assert.deepEqual(F.matchInvoice(tx, docs), ref040(tx, docs), JSON.stringify(tx));
+  // A supplier's refund (5) and a refund to a client (7) name another known party: no suggestion.
+  rows.forEach((tx, i) => assert.deepEqual(F.matchInvoice(tx, docs), i === 5 || i === 7 ? [] : ref040(tx, docs), JSON.stringify(tx)));
+  for (const tx of rows) assert.deepEqual(F.matchInvoice(tx, docs), ref042(tx, docs), JSON.stringify(tx));
   assert.equal(F.matchInvoice(rows[0], docs)[0].number, 'FT 26/150');
 });
 
@@ -1588,3 +1593,315 @@ test('forecast: a transfer smaller than the payment covers the month and lowers 
   // 600.00 owed: 200.00 in December, 285.00 on 3 Jan, the last 115.00 on 3 Feb.
   assert.equal(f.points.at(-1).balance, 300000 - 28500 - 60000);
 });
+
+
+// ---- 0.4.2 ----
+
+// The audit's matching fixture (CO-7, M-2).
+const C1 = { name: 'Oficina Exemplo Lda', nif: '500000001', country: 'PT' };
+const C2 = { name: 'Moto Clube Fictício', nif: 'PT500000002', country: 'PT' };
+const S1 = { name: 'Peças Demo Distribuição SA', nif: '500000101', country: 'PT' };
+function auditMatchDocs() {
+  return [
+    doc('sale_invoice', '2026-11-20', [{ rate: 23, base: 100000 }], { id: 'moloni:FT 26/150', number: 'FT 26/150', party: C1, due_date: '2026-11-30' }), // 1,230.00
+    doc('sale_invoice', '2026-11-21', [{ rate: 23, base: 50000 }], { id: 'moloni:FT 26/151', number: 'FT 26/151', party: C2, due_date: '2026-12-01' }), // 615.00
+    doc('purchase_invoice', '2026-10-01', [{ rate: 23, base: 20000 }], { id: 'moloni:FC 26/9', number: 'FC 26/9', party: S1, over: { status: 'paid', paid_amount: 24600 } }),
+    doc('purchase_invoice', '2026-11-22', [{ rate: 23, base: 30000 }], { id: 'moloni:FC 26/10', number: 'FC 26/10', party: S1, due_date: '2026-12-02' }), // 369.00
+  ];
+}
+
+test('matchInvoice: another known party\'s name in the description counts against a match (CO-7)', () => {
+  const docs = auditMatchDocs();
+  const top = (tx, list = docs) => F.matchInvoice(tx, list).map((m) => m.number);
+  // A supplier's refund is not a client's payment, and a refund to a client is not a bill.
+  assert.deepEqual(top({ date: '2026-11-28', amount: 123000, payee: 'TRF PECAS DEMO DISTRIBUICAO SA DEVOLUCAO' }), []);
+  assert.deepEqual(top({ date: '2026-11-28', amount: -36900, payee: 'TRF OFICINA EXEMPLO LDA REEMBOLSO' }), []);
+  // Unchanged: the party's own name, an amount with no name, its NIF or its number.
+  assert.deepEqual(top({ date: '2026-11-28', amount: 61500, payee: 'MOTO CLUBE FICTICIO' }), ['FT 26/151']);
+  assert.deepEqual(top({ date: '2026-11-28', amount: 123000, payee: 'TRF SEPA' }), ['FT 26/150']);
+  // Its own NIF or invoice number outweighs another name in the text.
+  assert.deepEqual(top({ date: '2026-11-28', amount: 123000, payee: 'TRF 500000001 PECAS DEMO DISTRIBUICAO' }), ['FT 26/150']);
+  assert.deepEqual(top({ date: '2026-11-28', amount: 123000, payee: 'PECAS DEMO DISTRIBUICAO FT 26/150' }), ['FT 26/150']);
+  // A name inside the document's own party name is not another party.
+  const club = doc('purchase_invoice', '2026-09-01', [{ rate: 23, base: 1000 }], { party: { name: 'Moto Clube', nif: '', country: 'PT' }, over: { status: 'paid', paid_amount: 1230 } });
+  assert.deepEqual(top({ date: '2026-11-28', amount: 61500, payee: 'MOTO CLUBE FICTICIO' }, [...docs, club]), ['FT 26/151']);
+  // ... but the longer name of another party counts against the shorter one.
+  const clubInv = doc('sale_invoice', '2026-11-21', [{ rate: 23, base: 50000 }], { number: 'FT 26/170', party: { name: 'Moto Clube', nif: '', country: 'PT' }, due_date: '2026-12-01' });
+  assert.deepEqual(top({ date: '2026-11-28', amount: 61500, payee: 'MOTO CLUBE FICTICIO' }, [docs[1], clubInv]), ['FT 26/151']);
+  // The same party under another spelling (same NIF) does not count against it.
+  const alias = doc('purchase_invoice', '2026-09-01', [{ rate: 23, base: 1000 }], { party: { name: 'Oficina Ex. Porto', nif: 'PT500000001', country: 'PT' }, over: { status: 'paid', paid_amount: 1230 } });
+  assert.deepEqual(top({ date: '2026-11-28', amount: 123000, payee: 'TRF OFICINA EX PORTO' }, [...docs, alias]), ['FT 26/150']);
+  // Generic names ("Consumidor final") never count against anything.
+  const walkIn = doc('sale_invoice', '2026-09-01', [{ rate: 23, base: 1000 }], { party: { name: 'Consumidor Final', nif: '999999990', country: 'PT' }, over: { status: 'paid', paid_amount: 1230 } });
+  assert.deepEqual(top({ date: '2026-11-28', amount: 123000, payee: 'PAG CONSUMIDOR FINAL' }, [...docs, walkIn]), ['FT 26/150']);
+  // Two parties named: nothing is suggested for either.
+  assert.deepEqual(top({ date: '2026-11-28', amount: 123000, payee: 'OFICINA EXEMPLO PECAS DEMO DISTRIBUICAO' }), []);
+});
+
+test('matchInvoice: an invoice is matched by what is left after open credit notes too (M-2)', () => {
+  const inv = doc('sale_invoice', '2026-11-20', [{ rate: 23, base: 100000 }], { id: 'moloni:FT 26/150', number: 'FT 26/150', party: C1, due_date: '2026-12-20' }); // 1,230.00
+  const note = doc('sale_credit_note', '2026-11-25', [{ rate: 23, base: 20000 }], { id: 'moloni:NC 26/7', number: 'NC 26/7', party: C1, due_date: null }); // 246.00
+  const later = doc('sale_invoice', '2026-11-22', [{ rate: 23, base: 50000 }], { id: 'moloni:FT 26/160', number: 'FT 26/160', party: C1, due_date: '2027-01-20' }); // 615.00
+  const docs = [inv, note, later];
+  // Owed to you says 984.00 for FT 26/150 (the credit note comes off the earliest due).
+  assert.equal(F.owedToYou(docs, '2026-12-10').rows.find((r) => r.number === 'FT 26/150').outstanding, 98400);
+  const net = F.matchInvoice({ date: '2026-12-18', amount: 98400, payee: 'TRF SEPA' }, docs);
+  assert.deepEqual(net.map((m) => [m.number, m.reason]), [['FT 26/150', 'exact amount less credit note NC 26/7, 2 days from the due date (2026-12-20)']]);
+  // The whole amount still matches.
+  assert.deepEqual(F.matchInvoice({ date: '2026-12-18', amount: 123000, payee: 'TRF SEPA' }, docs).map((m) => m.number), ['FT 26/150']);
+  // FT 26/150 linked: the credit comes off FT 26/160 instead (369.00 left), for a matcher built
+  // once and called with the linked set, as for matchInvoice.
+  const linked = new Set(['moloni:FT 26/150']);
+  const tx = { date: '2027-01-18', amount: 36900, payee: 'TRF SEPA' };
+  assert.deepEqual(F.matchInvoice(tx, docs, { linkedDocIds: linked }).map((m) => m.number), ['FT 26/160']);
+  const matcher = F.invoiceMatcher(docs);
+  assert.deepEqual(matcher(tx), []);
+  assert.deepEqual(matcher(tx, { linkedDocIds: linked }), F.matchInvoice(tx, docs, { linkedDocIds: linked }));
+  assert.deepEqual(matcher(tx), []);
+  // A linked credit note takes nothing off.
+  assert.deepEqual(matcher({ date: '2026-12-18', amount: 98400, payee: 'TRF SEPA' }, { linkedDocIds: new Set(['moloni:NC 26/7']) }), []);
+  // Another invoice whose whole amount is 984.00 makes the amount shared: nothing is suggested.
+  const other = doc('sale_invoice', '2026-11-20', [{ rate: 0, base: 98400 }], { number: 'FT 26/161', party: C2, due_date: '2026-12-20' });
+  assert.deepEqual(F.matchInvoice({ date: '2026-12-18', amount: 98400, payee: 'TRF SEPA' }, [...docs, other]), []);
+  // The matcher says which documents share a credit note, so a bank import matches every row
+  // again when one of them is taken or put back.
+  assert.deepEqual(['moloni:FT 26/150', 'moloni:FT 26/160', 'moloni:NC 26/7', 'moloni:FC 26/10'].map((id) => matcher.nets(id)), [true, true, true, false]);
+});
+
+test('runway: with no complete month yet it says so, and when it will count (CO-9)', () => {
+  const { b, chk, food } = cashBudget();
+  spend(b, food, chk, '2026-11-02', 30000);
+  const r = F.runway(b, '2026-11-15');
+  assert.deepEqual([r.avgMonthlyBurn, r.months, r.monthsCounted, r.countsFrom], [0, null, 0, '2027-01-01']);
+  // A complete month counts from the 1st of the month after it.
+  assert.deepEqual([F.runway(b, '2027-01-01').monthsCounted, F.runway(b, '2027-01-01').avgMonthlyBurn], [1, 0]);
+  spend(b, food, chk, '2026-12-05', 20000);
+  const jan = F.runway(b, '2027-01-10');
+  assert.deepEqual([jan.monthsCounted, jan.avgMonthlyBurn, jan.countsFrom], [1, 20000, null]);
+  assert.deepEqual([F.runway(b, '2027-04-10').monthsCounted, F.runway(b, '2027-02-10').monthsCounted], [3, 2]);
+  // No transactions at all: nothing to count from.
+  const empty = F.runway(cashBudget().b, '2026-11-15');
+  assert.deepEqual([empty.monthsCounted, empty.countsFrom], [0, null]);
+});
+
+test('credit notes: numbered walk-in names and shop qualifiers are generic; a hyphen inside a name is not a separator', () => {
+  const party = (name, nif = '') => ({ name, nif, country: 'PT' });
+  const pair = (a, b) => {
+    const inv = doc('sale_invoice', '2026-11-20', [{ rate: 23, base: 40000 }], { party: a, due_date: '2026-12-20' });
+    const note = doc('sale_credit_note', '2026-11-25', [{ rate: 23, base: 20000 }], { party: b, due_date: null });
+    return F.owedToYou([inv, note], '2026-12-01').credited;
+  };
+  for (const [a, b] of [['Cliente Nº 5', 'Cliente Nº 7'], ['Cliente n.º 5', 'Cliente n.º 5'], ['Cliente No. 12', 'Cliente no 12'], ['Cliente nr 3', 'Cliente nr 3'],
+    ['Consumidor Final Loja 2', 'Consumidor Final Loja 2'], ['Venda a Dinheiro Loja', 'Venda a Dinheiro Loja'], ['Consumidor Final Balcão 1', 'Consumidor final balcao 1'],
+    ['Consumidor final - loja', 'Consumidor final - loja'], ['Cliente / Loja 2', 'Cliente / Loja 2']]) {
+    assert.equal(pair(party(a), party(b)), 0, `${a} / ${b}`);
+    assert.equal(pair(party(a, '999999990'), party(b, '999999990')), 0, `${a} / ${b}, final-consumer NIF`);
+  }
+  // A hyphen with no space around it is part of the name.
+  for (const name of ['Cliente-Feliz Lda', 'Particular-Motors', 'Consumidor-Lab, Lda']) assert.equal(pair(party(name), party(name)), 24600, name);
+  // Real names with these words still net.
+  for (const name of ['Loja do Cliente, Lda', 'Cash Sale Store', 'Nova Loja Motos']) assert.equal(pair(party(name), party(name)), 24600, name);
+});
+
+test('credit notes: credit that nets with no open invoice is listed, never moved to another party', () => {
+  const today = '2026-12-10';
+  const A = { name: 'Ação Verde Lda', nif: '500000001', country: 'PT' };
+  const Z = { name: 'Outro Cliente', nif: '500000009', country: 'PT' };
+  const inv = (number, base, party) => doc('sale_invoice', '2026-10-01', [{ rate: 0, base }], { number, due_date: '2026-12-20', party });
+  const cn = (number, base, party, kind = 'sale_credit_note') => doc(kind, '2026-11-30', [{ rate: 0, base }], { number, party, id: `moloni:${number}` });
+  const r = F.owedToYou([inv('FT 5', 10000, A), inv('FT 6', 7000, Z), cn('NC 4', 25000, A), cn('NC 9', 3000, { name: 'Sem Faturas Lda', nif: '500000077', country: 'PT' }),
+    cn('NC 10', 2000, { name: 'Consumidor final', nif: '999999990', country: 'PT' })], today);
+  assert.deepEqual([r.total, r.credited], [7000, 10000]);
+  assert.deepEqual(r.leftover.map((c) => [c.id, c.number, c.party && c.party.name, c.amount, c.total]),
+    [['moloni:NC 4', 'NC 4', 'Ação Verde Lda', 15000, 25000], ['moloni:NC 9', 'NC 9', 'Sem Faturas Lda', 3000, 3000], ['moloni:NC 10', 'NC 10', 'Consumidor final', 2000, 2000]]);
+  assert.equal(r.leftoverTotal, 20000);
+  // Bills to pay: the same for a supplier's credit note.
+  const s = F.billsToPay([cn('NCF 1', 4000, A, 'purchase_credit_note')], today);
+  assert.deepEqual([s.total, s.leftover.map((c) => [c.number, c.amount]), s.leftoverTotal], [0, [['NCF 1', 4000]], 4000]);
+  // Fully used credit notes are not listed.
+  assert.deepEqual(F.owedToYou([inv('FT 7', 10000, A), cn('NC 11', 4000, A)], today).leftover, []);
+  assert.equal(F.owedToYou([], today).leftoverTotal, 0);
+});
+
+// A quarterly company with a 10,000.00 stock credit in Q1 2026, then 2,000.00 due each quarter
+// and 500.00 so far in Q2 2027 (as in the 0.4.1 final review's case).
+function oldCreditDocs() {
+  return [
+    doc('purchase_invoice', '2026-02-10', [{ rate: 23, base: 4347826 }]),
+    doc('sale_invoice', '2026-05-10', [{ rate: 23, base: 869565 }]),
+    doc('sale_invoice', '2026-08-10', [{ rate: 23, base: 869565 }]),
+    doc('sale_invoice', '2026-11-10', [{ rate: 23, base: 869565 }]),
+    doc('sale_invoice', '2027-02-10', [{ rate: 23, base: 869565 }]),
+    doc('sale_invoice', '2027-04-05', [{ rate: 23, base: 217391 }]),
+  ];
+}
+const Q1_2026 = '2026-01-01/2026-03-31';
+
+test('ivaPeriod: without marks nothing changes, and the credits are listed with how long they count', () => {
+  const docs = oldCreditDocs();
+  for (const today of ['2026-12-10', '2027-02-10', '2027-03-10', '2027-04-10', '2027-07-01']) {
+    const plain = F.ivaPeriod(docs, { period: 'quarter', today });
+    for (const marks of [undefined, {}, { '2025-01-01/2025-03-31': 'refunded', [Q1_2026]: 'nonsense' }]) {
+      const r = F.ivaPeriod(docs, { period: 'quarter', today, creditMarks: marks });
+      assert.deepEqual(r, plain, `${today} ${JSON.stringify(marks)}`);
+    }
+  }
+  // 10 Mar 2027: 4,000.00 of the Q1 2026 credit goes into Q1 2027's return, the last it can.
+  assert.deepEqual(F.ivaPeriod(docs, { period: 'quarter', today: '2027-03-10' }).credits,
+    [{ key: Q1_2026, start: '2026-01-01', end: '2026-03-31', amount: 400000, status: 'carried', mark: null, until: '2027-01-01' }]);
+  // 10 Apr 2027: the 2,000.00 left is dropped from Q2 2027's return (taken as refunded).
+  assert.deepEqual(F.ivaPeriod(docs, { period: 'quarter', today: '2027-04-10' }).credits,
+    [{ key: Q1_2026, start: '2026-01-01', end: '2026-03-31', amount: 200000, status: 'dropped', mark: null, until: '2027-01-01' }]);
+});
+
+test('ivaPeriod: a credit marked "still carrying" is used past 12 months until it runs out', () => {
+  const docs = oldCreditDocs();
+  const marks = { [Q1_2026]: 'carrying' };
+  const apr = F.ivaPeriod(docs, { period: 'quarter', today: '2027-04-10', creditMarks: marks });
+  assert.deepEqual([apr.carryIn, apr.payment, apr.carryOut, apr.totalDue], [-200000, 0, -150000, 0]);
+  assert.deepEqual(apr.credits, [{ key: Q1_2026, start: '2026-01-01', end: '2026-03-31', amount: 200000, status: 'carried', mark: 'carrying', until: null }]);
+  assert.deepEqual(F.ivaSetAside(apr, 0), { setAsideMore: 0 });
+  // Once it is used up it is no longer listed.
+  const more = [...docs, doc('sale_invoice', '2027-04-06', [{ rate: 23, base: 869565 }])]; // 2,000.00 more in Q2 2027
+  const used = F.ivaPeriod(more, { period: 'quarter', today: '2027-04-10', creditMarks: marks });
+  assert.deepEqual([used.carryIn, used.payment, used.totalDue], [-200000, 50000, 50000]);
+  const jul = F.ivaPeriod(more, { period: 'quarter', today: '2027-07-10', creditMarks: marks });
+  assert.deepEqual([jul.carryIn, jul.credits], [0, []]);
+});
+
+test('ivaPeriod: a credit marked "refunded" stops counting for the returns not filed yet', () => {
+  const docs = oldCreditDocs();
+  const marks = { [Q1_2026]: 'refunded' };
+  // 10 Mar 2027: Q4 2026 was filed by 20 Feb and keeps the credit it had; Q1 2027 loses it.
+  const mar = F.ivaPeriod(docs, { period: 'quarter', today: '2027-03-10', creditMarks: marks });
+  assert.deepEqual([mar.carryIn, mar.payment, mar.carryOut, mar.totalDue], [0, 200000, 0, 200000]);
+  assert.deepEqual(mar.previous, []);
+  assert.deepEqual(mar.credits, [{ key: Q1_2026, start: '2026-01-01', end: '2026-03-31', amount: 400000, status: 'refunded', mark: 'refunded', until: '2027-01-01' }]);
+  // 10 Feb 2027: Q4 2026 is not filed yet (20 Feb), so it asks for its 2,000.00 too.
+  const feb = F.ivaPeriod(docs, { period: 'quarter', today: '2027-02-10', creditMarks: marks });
+  assert.deepEqual(feb.previous.map((p) => [p.start, p.carryIn, p.payment]), [['2026-10-01', 0, 200000]]);
+  assert.deepEqual([feb.payment, feb.totalDue], [200000, 400000]);
+  assert.equal(feb.credits[0].amount, 600000);
+  // A monthly filer: the mark works on the month's own key.
+  const monthly = [
+    doc('purchase_invoice', '2026-10-10', [{ rate: 23, base: 869565 }]), // October: 2,000.00 credit
+    doc('sale_invoice', '2026-11-10', [{ rate: 23, base: 217391 }]), // November: owes 500.00
+    doc('sale_invoice', '2026-12-05', [{ rate: 23, base: 217391 }]), // December so far: 500.00
+  ];
+  const plain = F.ivaPeriod(monthly, { period: 'month', today: '2026-12-10' });
+  assert.deepEqual([plain.carryIn, plain.totalDue], [-150000, 0]);
+  const refunded = F.ivaPeriod(monthly, { period: 'month', today: '2026-12-10', creditMarks: { '2026-10-01/2026-10-31': 'refunded' } });
+  // October's and November's returns are not filed yet (20 Dec, 20 Jan): November asks for its
+  // 500.00, and December for its own.
+  assert.deepEqual([refunded.carryIn, refunded.totalDue], [0, 100000]);
+});
+
+// matchInvoice as 0.4.0 had it (ref040, kept verbatim above) with the two 0.4.2 rules added, written
+// plainly as the reference the matcher must agree with:
+//  - M-2: an invoice also matches what Owed to you / Bills to pay leave of it after open credit
+//    notes (taken from F.owedToYou / F.billsToPay, the definition), and that amount counts in
+//    "an amount no other candidate shares";
+//  - CO-7: another known party's name in the text (a name that tells a party apart: not generic,
+//    not too short) counts -100, unless the document's own NIF or number is in the text; a party
+//    with the same name key or the same NIF, or a name inside the document's own name, is not
+//    another party.
+// Whether a name is generic is asked of Finance itself: two documents with that name and no NIF
+// net only when the name tells a party apart.
+function ref042(tx, docs, { windowDays = 10, linkedDocIds, today = '9999-12-31' } = {}) {
+  const DAY = 86400000;
+  const toMs = (iso) => Date.parse(`${iso}T00:00:00Z`);
+  const diffDays = (a, b) => Math.round((toMs(a) - toMs(b)) / DAY);
+  const live = (list) => (list || []).filter((d) => d && d.status !== 'void');
+  const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const NAME_NOISE = new Set(['lda', 'limitada', 'sa', 'unipessoal', 'sociedade', 'de', 'da', 'do', 'dos', 'das', 'e', 'the', 'ltd', 'inc', 'sl', 'llc', 'gmbh']);
+  const tokensOf = (name) => {
+    const tokens = norm(name).split(' ').filter((t) => t.length >= 2 && !NAME_NOISE.has(t));
+    return !tokens.length || tokens.join('').length < 3 ? null : tokens;
+  };
+  const keyOf = (name) => norm(name).split(' ').filter((t) => t && !NAME_NOISE.has(t)).join(' ');
+  const generic = (name) => {
+    const p = { name, nif: '', country: 'PT' };
+    const inv = { id: 'g:1', kind: 'sale_invoice', status: 'open', total: 100, paid_amount: 0, party: p, date: '2026-01-01', due_date: '2026-01-01' };
+    const note = { id: 'g:2', kind: 'sale_credit_note', status: 'open', total: 10, paid_amount: 0, party: p, date: '2026-01-01' };
+    return F.owedToYou([inv, note], '2026-06-01').credited === 0;
+  };
+  function numberInText(number, lowerText) {
+    const chars = String(number || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (chars.length < 3) return false;
+    return new RegExp(`(^|[^a-z0-9])${chars.split('').join('[^a-z0-9]*')}($|[^a-z0-9])`).test(lowerText);
+  }
+  const digits = (p) => String((p && p.nif) || '').replace(/\D/g, '');
+  const hasNif = (raw, nif) => nif.length >= 5 && new RegExp(`(^|\\D)${nif}(\\D|$)`).test(raw);
+  const amount = Number(tx && tx.amount) || 0;
+  if (!amount) return [];
+  const kind = amount > 0 ? 'sale_invoice' : 'purchase_invoice';
+  const raw = `${tx.payee || ''} ${tx.memo || ''}`;
+  const text = norm(raw);
+  const words = new Set(text.split(' '));
+  const lower = raw.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const allNifs = new Set(live(docs).map((d) => digits(d.party)).filter((n) => n.length >= 5));
+  // Known names: key -> { tokens, nifs }.
+  const names = new Map();
+  for (const d of live(docs)) {
+    const name = d.party && d.party.name;
+    if (!name || generic(String(name))) continue;
+    const key = keyOf(name);
+    const tokens = tokensOf(name);
+    if (!key || !tokens) continue;
+    if (!names.has(key)) names.set(key, { key, tokens, nifs: new Set() });
+    if (digits(d.party).length >= 5) names.get(key).nifs.add(digits(d.party));
+  }
+  const inText = [...names.values()].filter((e) => e.tokens.every((t) => words.has(t)));
+  // What is left after open credit notes, for the invoices they reduce.
+  const netted = new Map();
+  for (const r of (kind === 'sale_invoice' ? F.owedToYou : F.billsToPay)(docs, today, { linkedDocIds }).rows) {
+    if (r.credited > 0) netted.set(r.id, r);
+  }
+  const candidates = [];
+  for (const d of live(docs)) {
+    if (d.kind !== kind || (d.status !== 'open' && d.status !== 'partial')) continue;
+    if (linkedDocIds && linkedDocIds.has(d.id)) continue;
+    const outstanding = (d.total || 0) - (d.paid_amount || 0);
+    if (outstanding > 0) candidates.push({ d, outstanding, net: netted.get(d.id) || null });
+  }
+  const want = Math.abs(amount);
+  const sameAmount = candidates.filter((c) => c.outstanding === want || (c.net && c.net.outstanding === want)).length;
+  const out = [];
+  for (const { d, outstanding, net } of candidates) {
+    let score = 0;
+    const why = [];
+    if (outstanding === want) { score += 50; why.push('exact amount'); }
+    else if (net && net.outstanding === want) { score += 50; why.push(`exact amount less credit note${net.creditNotes.length > 1 ? 's' : ''} ${net.creditNotes.join(', ')}`); }
+    const exact = outstanding === want || (net && net.outstanding === want);
+    const dates = [['due date', d.due_date], ['invoice date', d.date]].filter((x) => x[1])
+      .map(([label, date]) => ({ label, date, dist: Math.abs(diffDays(tx.date, date)) }))
+      .sort((a, c) => a.dist - c.dist);
+    const near = dates[0];
+    if (near && near.dist <= windowDays) {
+      score += 20;
+      why.push(`${near.dist} day${near.dist === 1 ? '' : 's'} from the ${near.label} (${near.date})`);
+    }
+    const party = d.party || {};
+    const nif = digits(party);
+    const ownTokens = new Set((party.name && tokensOf(party.name)) || []);
+    const ownKey = party.name && !generic(String(party.name)) ? keyOf(party.name) : '';
+    let identity = false;
+    const nifHit = hasNif(raw, nif);
+    const numberHit = numberInText(d.number, lower);
+    if (nifHit) { score += 40; identity = true; why.push('NIF in the description'); }
+    else if (party.name && ownTokens.size && tokensOf(party.name).every((t) => words.has(t))) { score += 25; identity = true; why.push('client name in the description'); }
+    if (numberHit) { score += 30; identity = true; why.push('invoice number in the description'); }
+    for (const other of allNifs) {
+      if (other !== nif && hasNif(raw, other)) { score -= 100; why.push('NIF of a different party in the description'); break; }
+    }
+    if (!nifHit && !numberHit && inText.some((e) => e.key !== ownKey && !(nif.length >= 5 && e.nifs.has(nif)) && !e.tokens.every((t) => ownTokens.has(t)))) {
+      score -= 100;
+      why.push('name of a different party in the description');
+    }
+    if (!identity && !(exact && sameAmount === 1)) continue;
+    if (score >= 70) out.push({ id: d.id, number: d.number, party: d.party, score, reason: why.join(', '), _dist: near ? near.dist : 1e9 });
+  }
+  out.sort((a, b) => b.score - a.score || a._dist - b._dist || String(a.number).localeCompare(String(b.number)));
+  if (out.length > 1 && out[0].score === out[1].score) return [];
+  return out.map(({ _dist, ...m }) => m);
+}

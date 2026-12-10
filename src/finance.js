@@ -69,9 +69,11 @@
   // all-9s NIF) is shared by every walk-in customer, so it counts as no NIF;
   // and a generic name never matches, nor does no name, so one consumer's
   // credit note never reduces another's invoice. A name is generic when all
-  // of it is a generic name ("Consumidor final", "Cliente 12"), or when a
-  // generic name is followed by a qualifier after "(", "-", "–", "/" or ","
-  // ("Consumidor final (balcão)"). "Cliente Feliz Lda" is a real name.
+  // of it is a generic name ("Consumidor final", "Cliente 12", "Cliente Nº 5",
+  // "Consumidor Final Loja 2": a number, "nº" before it and a shop word at the
+  // end do not count), or when a generic name is followed by a qualifier after
+  // "(", " - ", "–", "/" or "," ("Consumidor final (balcão)"). "Cliente Feliz
+  // Lda" and "Cliente-Feliz Lda" are real names.
   const partyNif = (p) => {
     const nif = String((p && p.nif) || '').replace(/\D/g, '');
     return nif === '999999990' || /^9+$/.test(nif) ? '' : nif;
@@ -87,12 +89,21 @@
     'fornecedor', 'fornecedores', 'fornecedor diverso', 'fornecedores diversos', 'fornecedor indiferenciado', 'supplier', 'suppliers',
   ]);
   const nameKey = (s) => norm(s).split(' ').filter((t) => t && !NAME_NOISE.has(t)).join(' ');
-  const isGeneric = (s) => GENERIC_NAMES.has(nameKey(s).replace(/( \d+)+$/, ''));
-  const partyName = (p) => {
-    const name = String((p && p.name) || '');
-    const head = name.split(/[(\-–—\/,]/)[0];
-    return isGeneric(name) || (head !== name && isGeneric(head)) ? '' : nameKey(name);
+  const NUMBER_WORDS = new Set(['n', 'no', 'nr', 'nro', 'num', 'numero']);
+  const SHOP_WORDS = new Set(['loja', 'lojas', 'balcao', 'caixa']);
+  const isGeneric = (s) => {
+    const words = nameKey(s).split(' ').filter(Boolean);
+    const kept = words.filter((w, i) => !(NUMBER_WORDS.has(w) && /^\d+$/.test(words[i + 1] || '')));
+    while (kept.length > 1 && (/^\d+$/.test(kept[kept.length - 1]) || SHOP_WORDS.has(kept[kept.length - 1]))) kept.pop();
+    return GENERIC_NAMES.has(kept.join(' '));
   };
+  // A party's name key, '' when generic (remembered: every document asks).
+  const nameOf = remember((name) => {
+    // A hyphen is a separator only with a space beside it: "Cliente-Feliz" is one name.
+    const head = name.split(/[(–—\/,]|\s-|-\s/)[0];
+    return isGeneric(name) || (head !== name && isGeneric(head)) ? '' : nameKey(name);
+  });
+  const partyName = (p) => nameOf(String((p && p.name) || ''));
   function sameParty(a, b) {
     const na = partyNif(a);
     const nb = partyNif(b);
@@ -106,8 +117,16 @@
   // say which invoice a credit note belongs to, so each one is taken off the
   // same party's open invoices, earliest due first (credited, creditNotes on the
   // row). A party never owes less than nothing: credit beyond its open invoices
-  // is left out. `vat` is the IVA in what is still outstanding.
-  function openRows(docs, kind, today, linked) {
+  // is not moved to anyone else; it is listed in `leftover` ({ id, number,
+  // party, date, amount: what is left, total: what the note had open }, with
+  // `leftoverTotal`), and counts in no total. `vat` is the IVA in what is still
+  // outstanding.
+  //
+  // openDocs gives the open invoices of one kind (`rows`, in the order credit is
+  // taken off them: overdue first, then by due date and number) and the open
+  // credit notes on that side (`credits`, by date); the bank matcher nets with
+  // the same order.
+  function openDocs(docs, kind, today, linked) {
     const creditKind = kind === 'sale_invoice' ? 'sale_credit_note' : 'purchase_credit_note';
     const rows = [];
     const credits = [];
@@ -117,7 +136,7 @@
       const outstanding = (d.total || 0) - (d.paid_amount || 0);
       if (outstanding <= 0) continue;
       if (d.kind === creditKind) {
-        credits.push({ d, left: outstanding });
+        credits.push({ d, open: outstanding, left: outstanding });
         continue;
       }
       const { dueDate, dueAssumed } = dueOf(d);
@@ -125,13 +144,18 @@
       rows.push({
         id: d.id, number: d.number, party: d.party, date: d.date, due_date: d.due_date || null, dueDate, dueAssumed,
         outstanding, vat: vatTotal(d), overdue, daysOverdue: overdue ? diffDays(today, dueDate) : 0,
-        _total: d.total || 0,
+        _total: d.total || 0, _d: d,
       });
     }
     const key = (r) => r.dueDate || '';
     rows.sort((a, b) => (a.overdue !== b.overdue ? (a.overdue ? -1 : 1)
       : key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : String(a.number).localeCompare(String(b.number))));
     credits.sort((a, b) => (String(a.d.date || '') < String(b.d.date || '') ? -1 : String(a.d.date || '') > String(b.d.date || '') ? 1 : 0));
+    return { rows, credits };
+  }
+
+  function openRows(docs, kind, today, linked) {
+    const { rows, credits } = openDocs(docs, kind, today, linked);
     let credited = 0;
     for (const c of credits) {
       for (const r of rows) {
@@ -145,17 +169,20 @@
         credited += used;
       }
     }
+    const leftover = credits.filter((c) => c.left > 0)
+      .map((c) => ({ id: c.d.id, number: c.d.number, party: c.d.party, date: c.d.date, amount: c.left, total: c.open }));
+    const leftoverTotal = leftover.reduce((s, c) => s + c.amount, 0);
     const kept = [];
     let total = 0;
     let overdueTotal = 0;
-    for (const { _total, ...r } of rows) {
+    for (const { _total, _d, ...r } of rows) {
       if (r.outstanding <= 0) continue;
       if (_total > 0 && r.outstanding < _total) r.vat = Math.round((r.vat * r.outstanding) / _total);
       kept.push(r);
       total += r.outstanding;
       if (r.overdue) overdueTotal += r.outstanding;
     }
-    return { rows: kept, total, overdueTotal, credited };
+    return { rows: kept, total, overdueTotal, credited, leftover, leftoverTotal };
   }
 
   const owedToYou = (docs, today, { linkedDocIds } = {}) => openRows(docs, 'sale_invoice', today, linkedDocIds);
@@ -321,7 +348,21 @@
   // (overdue ones included) plus this period's payment so far (never
   // negative). toPay lists those payments with their own deadlines, oldest
   // first.
-  function ivaPeriod(docs, { period = 'quarter', today, payments } = {}) {
+  //
+  // creditMarks: optional { "<start>/<end>": mark }, the owner's word on the
+  // credit of the period from start to end (a credit is known by the period it
+  // came from). "refunded": a refund was asked for (CIVA art. 22), so it no
+  // longer goes into any return not filed yet (filing deadline today or later,
+  // and this period); returns already filed keep what they used. "carrying":
+  // it is still being carried, so it goes on past 12 months until used up.
+  // Without marks (or with any other value) the cautious default above holds.
+  // credits lists, oldest first, each earlier credit with something left that
+  // goes into this period's return (status "carried") and each one dropped
+  // over the last year by age ("dropped") or by its mark ("refunded"):
+  // { key, start, end, amount, status, mark, until }, amount being what was
+  // left of it then and until the start of the last period it can go into
+  // (null when marked "carrying").
+  function ivaPeriod(docs, { period = 'quarter', today, payments, creditMarks } = {}) {
     const month = monthOf(today);
     const [y, m] = month.split('-').map(Number);
     const step = period === 'month' ? 1 : 3;
@@ -343,12 +384,31 @@
     walk.forEach((p, i) => { p.due = dues[i]; });
     const current = { ...cur, due: totals.due };
     walk.push(current);
+    const marks = creditMarks && typeof creditMarks === 'object' ? creditMarks : {};
+    const markOf = (key) => {
+      const m = Object.prototype.hasOwnProperty.call(marks, key) ? marks[key] : null;
+      return m === 'refunded' || m === 'carrying' ? m : null;
+    };
+    const listedFrom = walk[Math.max(0, walk.length - (IVA_CARRY_MONTHS / step + 1))].start;
+    const listed = [];
+    const entry = (c, amount, status) => {
+      const mark = markOf(c.key);
+      return { key: c.key, start: c.from, end: c.end, amount, status, mark, until: mark === 'carrying' ? null : `${shiftMonth(monthOf(c.from), IVA_CARRY_MONTHS)}-01` };
+    };
     // The credit carried, as what is left of each period's excess (from: the
     // start of the period it came from; amount in positive cents), oldest first.
     let credits = [];
     for (const p of walk) {
       const oldest = `${shiftMonth(monthOf(p.start), -IVA_CARRY_MONTHS)}-01`;
-      credits = credits.filter((c) => c.from >= oldest);
+      const unfiled = p === current || p.filingDeadline >= today;
+      credits = credits.filter((c) => {
+        const mark = markOf(c.key);
+        const refunded = unfiled && mark === 'refunded';
+        if (!refunded && (c.from >= oldest || mark === 'carrying')) return true;
+        if (p.start >= listedFrom) listed.push(entry(c, c.amount, refunded || mark === 'refunded' ? 'refunded' : 'dropped'));
+        return false;
+      });
+      if (p === current) for (const c of credits) listed.push(entry(c, c.amount, 'carried'));
       let carry = 0;
       for (const c of credits) carry -= c.amount;
       const net = p.due + carry;
@@ -356,7 +416,7 @@
       p.payment = net > 0 ? net : 0;
       p.carryOut = net < 0 ? net : 0;
       if (p.due < 0) {
-        credits.push({ from: p.start, amount: -p.due });
+        credits.push({ from: p.start, end: p.end, key: `${p.start}/${p.end}`, amount: -p.due });
       } else {
         let owed = p.due;
         for (const c of credits) {
@@ -426,7 +486,7 @@
       start: cur.start, end: cur.end, charged: totals.charged, deductible: totals.deductible, due: totals.due,
       filingDeadline: cur.filingDeadline, paymentDeadline: cur.paymentDeadline, deadline: cur.filingDeadline,
       byRate: totals.byRate, carryIn: current.carryIn, payment: current.payment, carryOut: current.carryOut,
-      previous, toPay, totalDue,
+      previous, toPay, totalDue, credits: listed.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0)),
     };
   }
 
@@ -530,7 +590,11 @@
     }
     const avgMonthlyBurn = counted.length ? Math.round(outflow / counted.length) : 0;
     const months = avgMonthlyBurn > 0 ? Math.round((Math.max(0, cash) / avgMonthlyBurn) * 10) / 10 : null;
-    return { cash, avgMonthlyBurn, months };
+    // monthsCounted: how many complete months the average is of (0: no burn yet,
+    // not "no outflow"); countsFrom: with none yet, the day the first one counts.
+    const monthsCounted = counted.length;
+    const countsFrom = !monthsCounted && first !== null ? `${shiftMonth(first, 2)}-01` : null;
+    return { cash, avgMonthlyBurn, months, monthsCounted, countsFrom };
   }
 
   // Repayments of the loans tracked on off-budget accounts (account.loan, see
@@ -683,6 +747,13 @@
     const tokens = norm(name).split(' ').filter((t) => t.length >= 2 && !NAME_NOISE.has(t));
     return !tokens.length || tokens.join('').length < 3 ? null : tokens;
   });
+  // A name that tells its party apart in bank text: { key (partyName's), tokens }, or null
+  // when it is generic or too short.
+  const nameEntry = remember((name) => {
+    const key = nameOf(name);
+    const tokens = key ? nameTokens(name) : null;
+    return tokens ? { key, tokens } : null;
+  });
 
   // "FT 26/101" matches "FT26/101" (spaces and separators are optional) but not
   // inside a longer number such as "FT 26/1011". The pattern for a number, or
@@ -705,22 +776,99 @@
   // here, or one given to a call, matcher(tx, { linkedDocIds }), which replaces
   // it for that call (so one matcher serves a whole import while rows are
   // linked). Either way the answer is matchInvoice(tx, docs, { linkedDocIds }).
-  function invoiceMatcher(docs, { windowDays = 10, linkedDocIds } = {}) {
+  //
+  // An invoice that open credit notes reduce (as Owed to you and Bills to pay
+  // show it) also matches what is left after them: the credit is taken off as
+  // openRows does, at `today` (by default every dated invoice counts as due).
+  // matcher.nets(id) is true for the documents that share a credit note that
+  // way: taking one of them out can change what is left of the others.
+  function invoiceMatcher(docs, { windowDays = 10, linkedDocIds, today = '9999-12-31' } = {}) {
     const allNifs = new Set();
     const sides = { sale_invoice: [], purchase_invoice: [] };
+    // Every party with a name that tells it apart (generic ones never count), by the
+    // first of its name words ({ key, tokens }), and the NIFs seen with each name key
+    // (a NIF, or a Set of them when there are several).
+    const namedBy = new Map();
+    const nameNifs = new Map();
+    const noteSides = new Set();
     for (const d of live(docs)) {
       const nif = nifDigits(d.party);
       if (nif.length >= 5) allNifs.add(nif);
+      const p = d.party;
+      const e = p && p.name ? nameEntry(String(p.name)) : null;
+      if (e) {
+        const seen = nameNifs.get(e.key);
+        if (seen === undefined) {
+          nameNifs.set(e.key, nif.length >= 5 ? nif : '');
+          if (!namedBy.has(e.tokens[0])) namedBy.set(e.tokens[0], []);
+          namedBy.get(e.tokens[0]).push(e);
+        } else if (nif.length >= 5 && seen !== nif) {
+          if (seen instanceof Set) seen.add(nif);
+          else nameNifs.set(e.key, seen ? new Set([seen, nif]) : nif);
+        }
+      }
+      if ((d.kind === 'sale_credit_note' || d.kind === 'purchase_credit_note') && (d.status === 'open' || d.status === 'partial')) {
+        noteSides.add(d.kind === 'sale_credit_note' ? 'sale_invoice' : 'purchase_invoice');
+      }
       if ((d.kind !== 'sale_invoice' && d.kind !== 'purchase_invoice') || (d.status !== 'open' && d.status !== 'partial')) continue;
       const outstanding = (d.total || 0) - (d.paid_amount || 0);
       if (!(outstanding > 0)) continue;
       const party = d.party || {};
+      const tokens = party.name ? nameTokens(party.name) : null;
       sides[d.kind].push({
-        d, outstanding, nif,
-        tokens: party.name ? nameTokens(party.name) : null,
+        d, outstanding, nif, tokens,
+        own: { key: e ? e.key : '', tokens: new Set(tokens || []) },
         number: numberPattern(d.number),
         dates: [['due date', d.due_date], ['invoice date', d.date]].filter((x) => x[1]),
       });
+    }
+    const nameHasNif = (key, nif) => {
+      const seen = nameNifs.get(key);
+      return seen === nif || (seen instanceof Set && seen.has(nif));
+    };
+    // Credit notes: each open one with the open invoices of the same party, in the order
+    // openRows takes credit off them. What is left of each invoice depends on which of
+    // these are linked, so it is worked out per set of linked members, and remembered.
+    const nets = new Set();
+    const netting = { sale_invoice: null, purchase_invoice: null };
+    for (const kind of noteSides) {
+      const { rows, credits } = openDocs(docs, kind, today, null);
+      const byDoc = new Map(sides[kind].map((c) => [c.d, c]));
+      const plan = [];
+      for (const c of credits) {
+        const own = rows.filter((r) => sameParty(c.d.party, r.party)).map((r) => byDoc.get(r._d)).filter(Boolean);
+        if (!own.length) continue;
+        plan.push({ d: c.d, open: c.open, rows: own });
+        nets.add(c.d.id);
+        for (const r of own) nets.add(r.d.id);
+      }
+      const members = [...new Set(plan.flatMap((c) => [c.d.id, ...c.rows.map((r) => r.d.id)]))];
+      netting[kind] = plan.length ? { plan, members, cache: new Map() } : null;
+    }
+    // What is left of each credited candidate when `linked` are linked: Map candidate ->
+    // { left, notes }, only for those a credit note reduces.
+    function netted(kind, linked) {
+      const n = netting[kind];
+      if (!n) return null;
+      const sig = linked ? n.members.filter((id) => linked.has(id)).join('\n') : '';
+      if (n.cache.has(sig)) return n.cache.get(sig);
+      const out = new Map();
+      for (const c of n.plan) {
+        if (linked && linked.has(c.d.id)) continue;
+        let rest = c.open;
+        for (const r of c.rows) {
+          if (rest <= 0) break;
+          if (linked && linked.has(r.d.id)) continue;
+          const was = out.get(r) || { left: r.outstanding, notes: [] };
+          if (was.left <= 0) continue;
+          const used = Math.min(rest, was.left);
+          out.set(r, { left: was.left - used, notes: [...was.notes, c.d.number || 'a credit note'] });
+          rest -= used;
+        }
+      }
+      if (n.cache.size >= 1000) n.cache.clear();
+      n.cache.set(sig, out);
+      return out;
     }
     // The candidates of each side by amount: "an amount no other candidate shares"
     // counts only those not linked.
@@ -736,9 +884,13 @@
 
     // Suggest open invoices for a bank row. A suggestion needs identity evidence
     // (NIF, client name or invoice number) or an amount no other candidate on
-    // that side shares. Another known party's NIF in the text counts against it,
-    // and a tie at the top suggests nothing.
-    return function matcher(tx, call) {
+    // that side shares (the whole outstanding, or what is left after credit
+    // notes). Another known party's NIF in the text counts against it, and so
+    // does another known party's name (CO-7: a supplier's refund is not a
+    // client's payment) unless the document's own NIF or number is there too;
+    // a name inside the document's own party name is not another party. A tie
+    // at the top suggests nothing.
+    function matcher(tx, call) {
       const amount = Number(tx && tx.amount) || 0;
       if (!amount) return [];
       const linked = call && call.linkedDocIds != null ? call.linkedDocIds : linkedDocIds;
@@ -750,16 +902,23 @@
       const lower = raw.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
       const runs = new Set(raw.match(/\d+/g) || []);
       const knownInText = [...runs].filter((n) => allNifs.has(n));
-      const sameAmount = (byAmount[kind].get(Math.abs(amount)) || []).filter((c) => !isLinked(c)).length;
+      const namesInText = [];
+      for (const w of words) for (const e of namedBy.get(w) || []) if (e.tokens.every((t) => words.has(t))) namesInText.push(e);
+      const net = netted(kind, linked);
+      const want = Math.abs(amount);
+      let sameAmount = (byAmount[kind].get(want) || []).filter((c) => !isLinked(c)).length;
+      if (net) for (const v of net.values()) if (v.left === want) sameAmount++;
       const txMs = toMs(tx.date);
       const out = [];
       for (const c of sides[kind]) {
         if (isLinked(c)) continue;
-        const { d, outstanding, nif, tokens, number, dates: dated } = c;
+        const { d, outstanding, nif, tokens, own, number, dates: dated } = c;
         let score = 0;
         const why = [];
-        const exact = outstanding === Math.abs(amount);
-        if (exact) { score += 50; why.push('exact amount'); }
+        const left = net && net.get(c);
+        const exact = outstanding === want || (!!left && left.left === want);
+        if (outstanding === want) { score += 50; why.push('exact amount'); }
+        else if (exact) { score += 50; why.push(`exact amount less credit note${left.notes.length > 1 ? 's' : ''} ${left.notes.join(', ')}`); }
         const dates = dated.map(([label, date]) => ({ label, date, dist: Math.abs(Math.round((txMs - toMs(date)) / DAY)) }))
           .sort((a, c) => a.dist - c.dist);
         const near = dates[0];
@@ -768,17 +927,25 @@
           why.push(`${near.dist} day${near.dist === 1 ? '' : 's'} from the ${near.label} (${near.date})`);
         }
         let identity = false;
-        if (nif.length >= 5 && runs.has(nif)) { score += 40; identity = true; why.push('NIF in the description'); }
+        const nifHit = nif.length >= 5 && runs.has(nif);
+        const numberHit = !!number && number.test(lower);
+        if (nifHit) { score += 40; identity = true; why.push('NIF in the description'); }
         else if (tokens && tokens.every((t) => words.has(t))) { score += 25; identity = true; why.push('client name in the description'); }
-        if (number && number.test(lower)) { score += 30; identity = true; why.push('invoice number in the description'); }
+        if (numberHit) { score += 30; identity = true; why.push('invoice number in the description'); }
         if (knownInText.some((other) => other !== nif)) { score -= 100; why.push('NIF of a different party in the description'); }
+        if (!nifHit && !numberHit && namesInText.some((e) => e.key !== own.key && !(nif.length >= 5 && nameHasNif(e.key, nif)) && !e.tokens.every((t) => own.tokens.has(t)))) {
+          score -= 100;
+          why.push('name of a different party in the description');
+        }
         if (!identity && !(exact && sameAmount === 1)) continue;
         if (score >= 70) out.push({ id: d.id, number: d.number, party: d.party, score, reason: why.join(', '), _dist: near ? near.dist : 1e9 });
       }
       out.sort((a, b) => b.score - a.score || a._dist - b._dist || String(a.number).localeCompare(String(b.number)));
       if (out.length > 1 && out[0].score === out[1].score) return [];
       return out.map(({ _dist, ...m }) => m);
-    };
+    }
+    matcher.nets = (id) => nets.has(id);
+    return matcher;
   }
 
   // One bank row: invoiceMatcher(docs, opts)(tx). To match many rows against
