@@ -7682,6 +7682,29 @@ check('print-register-says-how-many', async (page, ctx) => {
   }
 });
 
+// Flaky-check follow-up: the drawer focuses Amount 30 ms after it opens; a field the person has
+// already moved to keeps focus (what they type stays there). Left alone, Amount gets it as before.
+check('tx-drawer-keeps-moved-focus', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const open = () => clickVisible(page, '[data-action="new-tx"]');
+  try {
+    await page.evaluate(() => {
+      [...document.querySelectorAll('[data-action="new-tx"]')].find((b) => b.getClientRects().length).click();
+      document.querySelector('#tx-form input[name="note"]').focus();
+    });
+    await page.waitForTimeout(200);
+    const moved = await page.evaluate(() => document.activeElement && document.activeElement.name);
+    await page.evaluate(() => document.getElementById('tx-dialog').close());
+    await open();
+    await page.waitForTimeout(200);
+    const plain = await page.evaluate(() => document.activeElement && document.activeElement.name);
+    if (moved !== 'note') throw new Error(`focus moved from Note to ${moved} after the drawer opened`);
+    if (plain !== 'amount') throw new Error(`the drawer opened with focus on ${plain}, not Amount`);
+  } finally {
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+  }
+});
+
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
   const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });

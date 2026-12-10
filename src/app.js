@@ -3800,7 +3800,13 @@
     syncKind();
     syncFutureHint();
     if (!$('#tx-dialog').open) { $('#tx-dialog').showModal(); Sounds.play('whoosh'); }
-    setTimeout(() => f.amount.focus(), 30);
+    // Amount first, unless the user already moved to another field of the form meanwhile.
+    const opened = document.activeElement;
+    setTimeout(() => {
+      const now = document.activeElement;
+      if (now !== opened && now !== f.amount && f.contains(now)) return;
+      f.amount.focus();
+    }, 30);
     syncTxInvoice();
     refreshFinanceIfStale().catch(() => null).then((docs) => { if (docs) syncTxInvoice(); });
   }
