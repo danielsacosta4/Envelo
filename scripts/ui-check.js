@@ -7705,6 +7705,89 @@ check('tx-drawer-keeps-moved-focus', async (page, ctx) => {
   }
 });
 
+// VS-18: the setup guide's Personal / Business toggle fills its track at 390 px, each label on one line.
+check('welcome-starter-toggle-fits', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.theme !== 'light' || ctx.width !== 390) return;
+  try {
+    await pressAction(page, 'open-welcome');
+    await page.waitForSelector('#welcome-dialog[open] #w-next', { timeout: 3000 });
+    await page.click('#w-next');
+    await page.waitForSelector('#w-acct', { timeout: 3000 });
+    await page.click('#w-next');
+    await page.waitForSelector('#welcome-body .segmented', { timeout: 3000 });
+    const r = await page.evaluate(() => {
+      const seg = document.querySelector('#welcome-body .segmented');
+      const inner = seg.clientWidth;
+      const used = [...seg.querySelectorAll('label')].reduce((t, l) => t + l.getBoundingClientRect().width, 0);
+      const lines = [...seg.querySelectorAll('span')].map((s) => {
+        const rg = document.createRange();
+        rg.selectNodeContents(s);
+        return [s.textContent, new Set([...rg.getClientRects()].map((q) => Math.round(q.top))).size];
+      });
+      return { inner, used, lines };
+    });
+    if (r.used < r.inner - 2) throw new Error(`the toggle fills ${Math.round(r.used)} of its ${r.inner}px`);
+    const wrapped = r.lines.filter(([, n]) => n > 1);
+    if (wrapped.length) throw new Error(`wraps: ${wrapped.map(([t, n]) => `"${t}" on ${n} lines`).join(', ')}`);
+  } finally {
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+  }
+});
+
+// VS-18: the Recap never goes back before the budget's first month with anything in it, and a
+// brand-new budget gets a plain empty state instead of a celebrated empty month.
+check('recap-not-before-first-month', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const B = require('../src/budget.js');
+  const api = new URL(page.url()).origin;
+  // The demo budget: ‹ stops at its first month.
+  const first = await page.evaluate(async () => {
+    const { budget } = await (await fetch('/api/budget')).json();
+    return [...budget.transactions.map((t) => t.date.slice(0, 7)), ...Object.keys(budget.assignments)].sort()[0];
+  });
+  try {
+    await pressAction(page, 'open-recap');
+    await page.waitForFunction(() => !document.getElementById('view-recap').hidden, null, { timeout: 3000 });
+    let shownMonth = null;
+    for (let i = 0; i < 80; i++) {
+      const nav = await page.evaluate(() => {
+        const bs = [...document.querySelectorAll('#recap [data-action="recap-month"]')];
+        const prev = bs.find((b) => b.textContent.trim().startsWith('‹'));
+        const next = bs.find((b) => b.textContent.trim().endsWith('›'));
+        return { prev: prev ? prev.dataset.month : null, next: next ? next.dataset.month : null };
+      });
+      if (!nav.prev) { shownMonth = nav.next ? B.shiftMonth(nav.next, -1) : null; break; }
+      if (nav.prev < first) throw new Error(`the Recap offers ${nav.prev}, before the budget's first month ${first}`);
+      await page.click(`#recap [data-action="recap-month"][data-month="${nav.prev}"]`);
+    }
+    if (shownMonth !== first) throw new Error(`going back stopped at ${shownMonth}, not at the first month ${first}`);
+  } finally {
+    await navTo(page, 'budget');
+  }
+  // A brand-new budget, opened on the Recap.
+  const u = await ownAccount(api, 'recapnew', B.create(), 'addlink');
+  const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addCookies(u.cookieFor(api));
+  try {
+    const p = await context.newPage();
+    await p.goto(`${api}/#recap`);
+    await p.waitForSelector('#app:not([hidden])', { timeout: 8000 });
+    await p.waitForTimeout(400);
+    await p.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    await p.waitForFunction(() => !document.getElementById('view-recap').hidden, null, { timeout: 3000 });
+    const r = await p.evaluate(() => ({
+      text: document.getElementById('recap').textContent.replace(/\s+/g, ' '),
+      nav: document.querySelectorAll('#recap [data-action="recap-month"]').length,
+      month: new Date().toLocaleString(undefined, { month: 'long' }),
+    }));
+    if (!r.text.includes(`Your first recap arrives at the end of ${r.month}`)) throw new Error(`a new budget's Recap reads "${r.text.slice(0, 160)}"`);
+    if (/Nothing was overspent|You kept/.test(r.text)) throw new Error('a new budget\'s Recap reports on a month before it existed');
+    if (r.nav) throw new Error('a new budget\'s Recap offers other months');
+  } finally {
+    await context.close();
+  }
+});
+
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
   const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });

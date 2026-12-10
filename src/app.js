@@ -5366,9 +5366,9 @@
     } else if (w.step === 2) {
       body.innerHTML = `${dots}<h2>Pick some envelopes</h2>
         <p>Start with a few ready-made groups. Rename, delete or add envelopes any time.</p>
-        ${F ? `<div class="segmented" role="radiogroup" aria-label="Starter">
+        ${F ? `<div class="segmented two" role="radiogroup" aria-label="Starter">
           <label><input type="radio" name="w-kind" value="personal" ${w.kind === 'personal' ? 'checked' : ''}><span>Personal</span></label>
-          <label><input type="radio" name="w-kind" value="business" ${w.kind === 'business' ? 'checked' : ''}><span>Business (Portugal)</span></label></div>` : ''}
+          <label><input type="radio" name="w-kind" value="business" ${w.kind === 'business' ? 'checked' : ''}><span>Business (PT)</span></label></div>` : ''}
         <div class="templates" id="w-personal" ${w.kind === 'business' ? 'hidden' : ''}>${TEMPLATES.map((t) => `<div class="template"><label class="check"><input type="checkbox" data-tpl="${esc(t.group)}" ${w.templates.has(t.group) ? 'checked' : ''}><span>${esc(t.group)}</span></label>
           <p>${esc(t.envelopes.join(', '))}</p></div>`).join('')}</div>
         ${F ? `<div id="w-business" ${w.kind === 'business' ? '' : 'hidden'}>
@@ -5458,8 +5458,24 @@
       <button type="button" class="icon" data-action="dismiss-recap" aria-label="Dismiss">&times;</button></span></div>`;
   }
 
+  // The first month with anything in it (a transaction or money assigned), or null for none.
+  function firstDataMonth() {
+    let first = null;
+    for (const t of budget.transactions) { const tm = t.date.slice(0, 7); if (!first || tm < first) first = tm; }
+    for (const k of Object.keys(budget.assignments || {})) if (!first || k < first) first = k;
+    return first;
+  }
+
   function renderRecap() {
     const m = recapMonth || B.shiftMonth(thisMonth(), -1);
+    // No recap of the months before the budget had anything in it: a plain note instead.
+    const first = firstDataMonth();
+    if (!first || m < first) {
+      const start = first && first > thisMonth() ? first : thisMonth();
+      $('#recap').innerHTML = `<div class="recap"><section class="card hero-card"><h2>Monthly recap</h2>
+        <p>Your first recap arrives at the end of ${esc(fmtMonthLong(start))}.</p></section></div>`;
+      return;
+    }
     const r = B.recap(budget, m);
     const [y] = m.split('-');
     const sk = streaksFor(m);
@@ -5473,7 +5489,7 @@
       <section class="card hero-card">
         <div class="row" style="justify-content:space-between">
           <h2>Monthly recap</h2>
-          <span class="row"><button type="button" class="btn sm" data-action="recap-month" data-month="${prevM}">‹ ${esc(fmtMonth(prevM))}</button>
+          <span class="row">${prevM >= first ? `<button type="button" class="btn sm" data-action="recap-month" data-month="${prevM}">‹ ${esc(fmtMonth(prevM))}</button>` : ''}
           ${nextM < thisMonth() ? `<button type="button" class="btn sm" data-action="recap-month" data-month="${nextM}">${esc(fmtMonth(nextM))} ›</button>` : ''}</span>
         </div>
         <div class="recap-title">${esc(fmtMonthLong(m))} ${esc(y)}</div>
@@ -5491,7 +5507,8 @@
           <span class="hint">${o.carried ? 'carried into next month' : 'taken from next month\'s Ready to Assign'}</span></span>
           <span class="chip neg">${esc(money(-o.amount))}</span></li>`).join('')}</ul>
           <p class="hint">Total ${esc(money(r.overspent.reduce((t, o) => t + o.amount, 0)))}.</p>`
-          : '<p class="status good">✓ Nothing was overspent</p><p>Every envelope stayed within what it had. 🎉</p>'}
+          : r.transactions ? '<p class="status good">✓ Nothing was overspent</p><p>Every envelope stayed within what it had. 🎉</p>'
+          : '<p class="hint">Nothing was spent this month.</p>'}
         ${r.hints.map((h) => `<div class="hint-box"><span><b>${esc(h.name)}</b> was overspent in ${h.months} of the last 4 months.
           Raise its target to <b>${esc(money(h.suggest))}</b> a month?</span>
           <button type="button" class="btn sm" data-action="apply-hint" data-id="${esc(h.id)}" data-amount="${h.suggest}">Set ${esc(money(h.suggest))}/month</button></div>`).join('')}
