@@ -147,7 +147,15 @@ database to `/var/lib/envelo/backups/` first and keeps the running version in
 30 seconds, it puts the previous version back and says the update was rolled
 back. Settings in `/etc/envelo/envelo.env` are kept: `update` only changes the
 keys it manages and leaves every other line alone. The data folder is always
-`/var/lib/envelo`.
+`/var/lib/envelo`. The service runs with extra systemd sandboxing; on a
+container where Envelo only starts without it, it is left off.
+
+**The first update from 0.3.x has no rollback.** That update is run by the
+`update` command 0.3.x installed, which does not keep the previous version
+(the rollback above comes with 0.4.0). Before it, take a snapshot of the
+container on the Proxmox host (`pct snapshot <id> pre-040`), or copy
+`/etc/envelo/secret.key` and `/var/lib/envelo` off the container. `envelo
+backup` only exists from 0.4.0 on, so it cannot make this copy.
 
 `envelo` runs admin commands on the server (as root):
 
@@ -162,7 +170,7 @@ keys it manages and leaves every other line alone. The data folder is always
 | `envelo delete-user <email>` | delete an account and its data |
 | `envelo backup [folder]` | save the database, receipts and encryption key to `envelo-backup-YYYYMMDD-HHMMSS.tar.gz` (default folder `/root`) |
 | `envelo restore <file>` | put such a backup back |
-| `envelo health` | show the version, last save, newest backup and free disk space; warns, and exits non-zero, if the newest backup is older than 36 hours or less than 1 GB is free (or Envelo does not answer) |
+| `envelo health` | show the version, last save, newest backup and free disk space; warns, and exits non-zero, if there is data but no backup, the last save is more than 24 hours newer than the newest backup (daily backups have stopped), or less than 1 GB is free (or Envelo does not answer). An idle Envelo makes no new backups, and that is not a warning |
 
 `envelo backup` holds the encryption key, so it can be read by anyone who has
 it: copy it off the container to somewhere safe. `envelo restore` first checks
@@ -213,9 +221,14 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
   make a new key. If the data cannot be
   read, the error says whether it is a permission problem, a file that was
   cut short (restore a backup) or a key that does not match (check `KEY_FILE`).
-- `GET /api/health` (no sign-in, nothing personal) reports the version, the
-  last successful save (`lastWriteAt`), the newest backup (`lastBackupAt`,
-  `backupAgeHours`) and free disk space (`freeDiskBytes`).
+- `GET /api/health` (no sign-in, nothing personal) answers `{ ok, version }`.
+  Only to the machine itself (a connection from `127.0.0.1` or `::1`, as
+  `envelo health` makes) does it also report the last successful save
+  (`lastWriteAt`), the newest backup (`lastBackupAt`, `backupAgeHours`) and
+  free disk space (`freeDiskBytes`). That is decided by the connection's own
+  address: `X-Forwarded-For` never counts, even with `TRUST_PROXY`, and a
+  request a proxy on the same machine forwards for someone else gets no
+  details either.
 - Saves carry a revision number. If another device saved first, the save is
   refused and the app shows the latest version, so devices never silently
   overwrite each other. Open tabs keep an event stream (`/api/events`) and
@@ -232,8 +245,12 @@ offer `GET /api/finance/feed?limit=500[&since=<cursor>]` (no `since` on the
 first call) and `GET /api/finance/health`, read with a token of scope
 `finance:read`.
 
-- `GET /api/crm`: `{ configured, url, lastSyncAt, lastError, documentCount,
-  health, healthAt, healthError, running }`. The token is never sent back.
+- `GET /api/crm`: `{ configured, url, lastSyncAt, lastError, skipped,
+  lastWarning, documentCount, health, healthAt, healthError, running }`. The
+  token is never sent back. `skipped` is how many documents the last sync
+  left out because they were not valid (0 when none), and `lastWarning` says
+  so and names the first one, e.g. "Skipped 2 documents the CRM sent in a form
+  Envelo can't read (first: moloni:FT 26/9: bad due date)" (null when none).
 - `PUT /api/crm` with `{ url, token }`: the URL is `http(s)://host[:port]`
   (no path, no user name or password, e.g. `http://192.168.1.65:8080`); the
   token is 1 to 512 characters. A different URL starts reading from the
@@ -252,9 +269,15 @@ seconds and at most 10 MB (4 KB for the health check); redirects are not
 followed. A run reads at most 50 pages and saves its progress every 10 pages;
 the next run goes on from there. Documents are checked strictly (ids,
 sources, kinds, statuses, real dates, whole non-negative cents within the
-budget's limits, EUR only); one bad document refuses its whole page, keeps
-what was stored and names the document in `lastError`. Voided documents stay,
-with status `void`. Each user keeps at most 50,000 documents and 32 MB: past
+budget's limits, EUR only). An empty `due_date`, `paid_at`, `url`,
+`party.nif` or `party.country` counts as missing. Times may be written
+`2026-12-09T10:00:00Z` or `2026-12-09 10:00:00`; one without a zone is UTC,
+and they are stored as `YYYY-MM-DDTHH:MM:SS` with `Z` or the offset. A
+document that is still not valid is left out (counted in `skipped`, named in
+`lastWarning`) and the sync goes on past it. If more than half of a page is
+not valid, the CRM is sending documents wrong: that page is refused, what was
+stored is kept, and `lastError` names the first bad document; the sync tries
+that page again next time. Voided documents stay, with status `void`. Each user keeps at most 50,000 documents and 32 MB: past
 that the oldest paid and void documents are dropped first, and if only open
 ones are left the sync stops with an error.
 
