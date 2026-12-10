@@ -47,8 +47,8 @@ The screenshots use a made-up household budget.
 
 ## Features
 
-- Envelopes with six target types (monthly, weekly, refill, balance, balance
-  by a date, repeating bill). Shortfalls show in red; "Fund all targets" fills
+- Envelopes with seven target types (monthly, weekly, refill, balance, balance
+  by a date, repeating bill, and a percent of each month's income). Shortfalls show in red; "Fund all targets" fills
   them from Ready to Assign.
 - Accounts with starting balances, transfers between accounts, and
   reconciling against your bank balance.
@@ -89,8 +89,15 @@ The screenshots use a made-up household budget.
 - Attach a receipt photo (stored as WebP) or a PDF to any transaction, kept encrypted.
 - A monthly recap (including what was overspent and envelopes that keep
   running short), streaks, and a setup guide for new budgets.
-- Poster design with 16 group colours, three fonts, sounds (off by default)
-  and a celebration when every euro has a job.
+- Two looks: **Studio** (the default: a sidebar, summary cards, a clean
+  envelope table and a details panel for each envelope) and **Classic** (the
+  poster look with thick borders, 16 group colours and a font choice). The
+  choice is per device, in Settings → Look and feel → Style. Sounds are off
+  by default, and there is a celebration when every euro has a job.
+- A **Company** page for a business budget: connect your CRM to see what
+  clients owe you, bills to pay, IVA per period with its deadlines, profit,
+  runway and a 90-day forecast. A business starter template is in the setup
+  guide, and bank CSV imports suggest which open invoice a payment belongs to.
 - Installs as an app on your phone and keeps working offline (over HTTPS).
 - Two-step sign-in with an authenticator app, recovery codes, password
   changes that sign out other devices, and account deletion.
