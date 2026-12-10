@@ -351,6 +351,14 @@ data, and it never appears in answers or logs.
   address with fewer failures of its own, so a stranger cannot lock out or
   stall the owner: the right password (and code) from elsewhere still gets
   in. IPv6 clients count by their /64. `envelo unlock <email>` clears an account's counts.
+  An attempt counts from the moment it starts, so requests sent all at once
+  are limited exactly like ones sent one by one. At most two password checks
+  run at a time (the rest wait their turn), so a burst of sign-ins slows
+  only sign-ins, never the rest of the app.
+- **Request sizes**: a whole budget may be up to 50 MB, receipts 3 MB (PDFs
+  10 MB) and an Actual import 50 MB; every other request (sign-in, sign-up,
+  settings) at most 64 KB, refused before it is read when it says it is
+  larger. A malformed address (`//`, a bad `%` escape) gets a 400.
 - **Two-step sign-in** changes need the password and sign out other devices.
   Settings has "Sign out everywhere else".
 - **Requests from other sites** are refused: writes must be `application/json`
