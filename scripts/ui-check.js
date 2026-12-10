@@ -3830,30 +3830,34 @@ check('schedule-repeating-transfer', async (page, ctx) => {
 
 // ---- 0.4.1: ledger (APP-LEDGER) ----
 // Saves are answered without reaching the server (the server keeps the demo budget). With `rows`,
-// GET /api/budget also gets a fictional account with that many transactions. done() removes the
-// routes and reloads the demo.
-async function ledgerMock(page, { rows = 0 } = {}) {
+// GET /api/budget also gets a fictional account with that many transactions; with `rules`, that
+// many fictional monthly bills due in the next days. done() removes the routes and reloads the demo.
+async function ledgerMock(page, { rows = 0, rules = 0 } = {}) {
   const B = require('../src/budget.js');
   const out = { budget: null, id: null };
   await page.route('**/api/budget', async (r) => {
     if (r.request().method() === 'PUT') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ revision: 9000, savedAt: new Date().toISOString() }) });
-    if (!rows || r.request().method() !== 'GET') return r.fallback();
+    if ((!rows && !rules) || r.request().method() !== 'GET') return r.fallback();
     const res = await r.fetch();
     const body = await res.json();
     if (!out.budget) { // the page may ask more than once: always the same budget
-      const acct = B.addAccount(body.budget, { name: 'Big account', balance: 100000, date: isoDay(-1700) });
+      const acct = rows ? B.addAccount(body.budget, { name: 'Big account', balance: 100000, date: isoDay(-1700) }) : null;
       const env = body.budget.envelopes[0];
+      for (let i = 0; i < rules; i++) {
+        B.addRecurring(body.budget, { kind: 'spend', payee: `Fictional Bill ${i}`, amount: 1000 + i, envelopeId: env.id,
+          accountId: body.budget.accounts[0].id, freq: 'monthly', every: 1, next: isoDay(1 + i) });
+      }
       for (let i = 0; i < rows; i++) {
         body.budget.transactions.push({ id: `big-${i}`, date: isoDay(-1 - (i % 1500)), payee: i % 50 === 7 ? `Zebra Kiosk ${i}` : `Loja Teste ${i % 300}`, note: '',
           amount: i % 7 ? -(100 + ((i * 37) % 9000)) : 25000 + i, accountId: acct.id, envelopeId: i % 7 ? env.id : null });
       }
       out.budget = body.budget;
-      out.id = acct.id;
+      out.id = acct && acct.id;
     }
     body.budget = out.budget;
     return r.fulfill({ response: res, body: JSON.stringify(body) });
   });
-  if (rows) {
+  if (rows || rules) {
     await page.reload();
     await page.waitForSelector('[data-view="budget"]', { state: 'attached' });
     await page.waitForTimeout(400);
@@ -4097,6 +4101,78 @@ check('drawer-delete-focus', async (page, ctx) => {
     ids = await registerDeleteIds(page);
     await drawerDelete(ids[ids.length - 1], 'keyboard');
     await expectFocus(ids, ids.length - 1, 'keyboard delete of the last row from the drawer');
+  } finally {
+    await mock.done();
+  }
+});
+
+// The drawer's Delete on a scheduled bill does the same: focus goes to the next bill's ×, else
+// the one before, else the page's heading when the list itself goes away; never <body>. With the
+// mouse it does not scroll the page.
+check('drawer-delete-rule-focus', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await ledgerMock(page, { rules: 6 });
+  const ruleIds = (list) => page.$$eval(`#${list} [data-action="remove-recurring"]`, (els) => [...new Set(els.map((e) => e.dataset.id))]);
+  const focused = () => page.evaluate(() => {
+    const el = document.activeElement;
+    return { tag: el.tagName, action: el.dataset.action || '', id: el.dataset.id || '', list: el.closest('ul[id]') ? el.closest('ul[id]').id : '', text: (el.textContent || '').trim().slice(0, 20) };
+  });
+  const showView = async (v) => {
+    await page.evaluate((x) => { const els = [...document.querySelectorAll(`[data-view="${x}"]`)]; (els.find((e) => e.offsetParent) || els[0]).click(); }, v);
+    await page.waitForFunction((x) => !document.getElementById(`view-${x}`).hidden, v, { timeout: 3000 });
+    await page.waitForTimeout(150);
+  };
+  const drawerDelete = async (list, id, how) => {
+    const opener = `#${list} [data-action="edit-rule"][data-id="${id}"]`;
+    if (how === 'keyboard') {
+      await page.focus(opener);
+      await page.keyboard.press('Enter');
+    } else { // opened where it is, without scrolling it into view first
+      await page.evaluate((s) => document.querySelector(s).click(), opener);
+    }
+    await page.waitForSelector('#tx-dialog[open] #tx-delete:not([hidden])', { timeout: 3000 });
+    await page.waitForFunction(() => document.activeElement && document.activeElement.name === 'amount', null, { timeout: 3000 }); // the drawer focuses Amount itself
+    const before = await page.evaluate(() => document.scrollingElement.scrollTop);
+    if (how === 'keyboard') {
+      await page.focus('#tx-delete');
+      await page.keyboard.press('Enter');
+    } else {
+      await page.click('#tx-delete');
+    }
+    await page.waitForFunction(() => !document.querySelector('#tx-dialog[open]'), null, { timeout: 3000 });
+    await page.waitForTimeout(100);
+    return { before, after: await page.evaluate(() => document.scrollingElement.scrollTop) };
+  };
+  const expectNext = async (list, ids, i, what) => {
+    const left = new Set(await ruleIds(list));
+    if (left.has(ids[i])) throw new Error(`${what}: the scheduled bill was not deleted`);
+    const want = [...ids.slice(i + 1), ...ids.slice(0, i).reverse()].find((x) => left.has(x));
+    const f = await focused();
+    if (f.list !== list || f.action !== 'remove-recurring' || f.id !== want) throw new Error(`${what}: focus is ${JSON.stringify(f)}, expected the × of ${want}`);
+  };
+  try {
+    // Accounts page, "Coming up and repeating": keyboard, on the second bill, then on the last.
+    await showView('accounts');
+    let ids = await ruleIds('recurring-list');
+    if (ids.length < 7) throw new Error(`fixture: ${ids.length} scheduled bills`);
+    await drawerDelete('recurring-list', ids[1], 'keyboard');
+    await expectNext('recurring-list', ids, 1, 'keyboard delete of a scheduled bill');
+    ids = await ruleIds('recurring-list');
+    await drawerDelete('recurring-list', ids[ids.length - 1], 'keyboard');
+    await expectNext('recurring-list', ids, ids.length - 1, 'keyboard delete of the last scheduled bill');
+    // Budget page, "Coming up" card: the mouse does not scroll.
+    await showView('budget');
+    ids = await ruleIds('upcoming-list');
+    if (ids.length < 4) throw new Error(`fixture: the Coming up card shows ${ids.length} bills`);
+    const s = await drawerDelete('upcoming-list', ids[2], 'mouse');
+    await expectNext('upcoming-list', ids, 2, 'mouse delete of a scheduled bill');
+    if (s.after !== s.before) throw new Error(`a mouse delete of a scheduled bill scrolled the page (${s.before} -> ${s.after})`);
+    // The last bill on the card: the card goes away, and focus goes to the page's heading.
+    for (ids = await ruleIds('upcoming-list'); ids.length > 1; ids = await ruleIds('upcoming-list')) await drawerDelete('upcoming-list', ids[0], 'keyboard');
+    await drawerDelete('upcoming-list', ids[0], 'keyboard');
+    if (await page.$('#upcoming-list')) throw new Error('fixture: the Coming up card is still shown');
+    const f = await focused();
+    if (f.tag !== 'H2' || f.text !== 'Envelopes') throw new Error(`after the card's last bill, focus is ${JSON.stringify(f)}, not the page's heading`);
   } finally {
     await mock.done();
   }

@@ -1477,21 +1477,26 @@
   }
   // The transaction drawer's delete closes it and redraws the list it was opened from, so the
   // opener is gone. Focus goes back to the opener's row if it is still listed, else where deleting
-  // that row from its list would put it (above), never to <body>. A mouse delete does not scroll.
-  let txOpener = null; // the edit-tx button that opened the drawer
+  // that row from its list would put it (above), else the page's heading; never to <body>.
+  // A mouse delete does not scroll.
+  let txOpener = null; // the edit-tx or edit-rule button that opened the drawer
   function focusAfterDrawerDelete(ev) {
     const opener = txOpener;
     const item = opener && opener.isConnected ? opener.closest('tr, li') : null;
     if (!item || !item.parentElement || !item.parentElement.id) return () => {}; // e.g. the envelope details refocus themselves
     const listId = item.parentElement.id;
-    const id = opener.dataset.id;
+    const { id, action } = opener.dataset;
+    const rowDelete = action === 'edit-rule' ? 'remove-recurring' : 'delete-tx';
     const preventScroll = ev.detail > 0 || !!ev.pointerType;
-    const near = focusAfterRowDelete(item.querySelector('[data-action="delete-tx"]') || opener, { preventScroll });
+    const near = focusAfterRowDelete(item.querySelector(`[data-action="${rowDelete}"]`) || opener, { preventScroll });
+    const lost = () => !document.activeElement || document.activeElement === document.body;
     return () => {
       const list = document.getElementById(listId);
-      const again = list && list.querySelector(`[data-action="edit-tx"][data-id="${CSS.escape(id)}"]`);
-      if (again && (!document.activeElement || document.activeElement === document.body)) again.focus({ preventScroll });
+      const again = list && list.querySelector(`[data-action="${CSS.escape(action)}"][data-id="${CSS.escape(id)}"]`);
+      if (again && lost()) again.focus({ preventScroll });
       else near();
+      const heading = lost() && [...document.querySelectorAll('.page-h')].find(isShown); // the list itself went away
+      if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll }); }
     };
   }
 
@@ -1536,7 +1541,7 @@
     $('#side-upcoming').innerHTML = `<section class="card side-card side-upcoming">
       <div class="card-head"><h2>Coming up</h2><span class="hint">next 30 days</span></div>
       <p class="upcoming-sum">${inSum ? `<span class="in">+${esc(money(inSum))} in</span>` : ''}${outSum ? `<span>−${esc(money(outSum))} out</span>` : ''}</p>
-      <ul class="tx-list">${items.slice(0, 5).map((u) => ruleRow(rules.get(u.ruleId), u.date)).join('')}</ul>
+      <ul class="tx-list" id="upcoming-list">${items.slice(0, 5).map((u) => ruleRow(rules.get(u.ruleId), u.date)).join('')}</ul>
       ${items.length > 5 ? `<button type="button" class="link" data-view="accounts">All ${items.length} coming up →</button>` : ''}
     </section>`;
   }
@@ -2977,12 +2982,14 @@
       case 'edit-target': openTarget(btn.dataset.id); break;
       case 'edit-tx': editTransaction(btn.dataset.id); txOpener = btn; break;
       case 'new-tx': openTx({ envelopeId: btn.dataset.envelope || null }); break;
-      case 'edit-rule': editRule(btn.dataset.id); break;
+      case 'edit-rule': editRule(btn.dataset.id); txOpener = btn; break;
       case 'delete-editing-tx': {
         if (editingRule) {
           const r = (budget.recurring || []).find((x) => x.id === editingRule);
+          const refocus = r ? focusAfterDrawerDelete(ev) : () => {};
           $('#tx-dialog').close();
           if (r && attempt(() => B.removeRecurring(budget, r.id), `${r.freq === 'once' ? 'Cancelled' : 'Stopped'} ${r.payee || 'a scheduled transaction'}`)) Sounds.play('crumple');
+          refocus();
           break;
         }
         const t = budget.transactions.find((x) => x.id === editingTx);
