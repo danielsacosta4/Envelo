@@ -2246,6 +2246,7 @@
     document.getElementById('boot')?.remove(); // the loading screen is done (CSS hides it too, but not in browsers without :has)
     // A session ends (signed out, expired, account deleted): what is still on its way for it
     // is ignored, and the service worker's copies of its data go, whatever the way out.
+    const leaving = account ? account.email : '';
     if (account) {
       sessionEpoch++;
       forgetCachedData();
@@ -2257,8 +2258,7 @@
     stopLive();
     shares = { outgoing: [], incoming: [] };
     document.querySelectorAll('.nav-shared').forEach((el) => { el.hidden = true; });
-    rememberNav('shared', false);
-    rememberNav('company', false);
+    if (leaving) { rememberNav('shared', false, leaving); rememberNav('company', false, leaving); }
     forgetCrm();
     currentView = 'budget';
     budget = B.create();
@@ -2292,14 +2292,17 @@
 
   // Company and Shared appear once their data is known. This browser remembers what it saw last time, so
   // the sidebar draws them at first paint instead of pushing the account list down twice a moment later.
-  const NAV_HINT_KEY = 'envelo.nav.';
-  function rememberNav(page, show) {
-    try { if (show) localStorage.setItem(NAV_HINT_KEY + page, '1'); else localStorage.removeItem(NAV_HINT_KEY + page); } catch { /* storage blocked: the page just pops in */ }
+  // The hint is kept per account (like envelo.cheered.<email>), and only written for the account that is signed in.
+  const navHintKey = (page, email) => `envelo.nav.${page}.${email}`;
+  function rememberNav(page, show, email = account ? account.email : '') {
+    if (!email || (account && account.email !== email) || (!account && show)) return;
+    try { if (show) localStorage.setItem(navHintKey(page, email), '1'); else localStorage.removeItem(navHintKey(page, email)); } catch { /* storage blocked: the page just pops in */ }
   }
   function restoreNav() {
+    if (!account) return;
     for (const page of ['company', 'shared']) {
       let on = false;
-      try { on = localStorage.getItem(NAV_HINT_KEY + page) === '1'; } catch { /* ignore */ }
+      try { on = localStorage.getItem(navHintKey(page, account.email)) === '1'; } catch { /* ignore */ }
       if (on) document.querySelectorAll(`.nav-${page}`).forEach((el) => { el.hidden = false; });
     }
   }
@@ -4246,12 +4249,16 @@
 
   async function loadShares() {
     if (!account) return;
+    const who = account.email;
     const before = JSON.stringify(shares);
+    let got;
     try {
-      shares = await api('GET', '/api/shares');
+      got = await api('GET', '/api/shares');
     } catch {
       return;
     }
+    if (!account || account.email !== who) return; // signed out (or someone else signed in) while this was on its way
+    shares = got;
     // Nothing shared, before or now (most budgets): nothing to redraw (the first load drew once).
     const same = !shares.incoming.length && JSON.stringify(shares) === before;
     await Promise.all(shares.incoming.map(async (sh) => {
@@ -4264,7 +4271,7 @@
     }));
     for (const id of Object.keys(sharedData)) if (!shares.incoming.some((sh) => sh.id === id)) delete sharedData[id];
     document.querySelectorAll('.nav-shared').forEach((el) => { el.hidden = !shares.incoming.length; });
-    rememberNav('shared', shares.incoming.length > 0);
+    rememberNav('shared', shares.incoming.length > 0, who);
     if (currentView === 'shared' && !shares.incoming.length) currentView = 'budget';
     else if (same) return;
     render();

@@ -374,6 +374,10 @@
 @media (max-width: 899px), (pointer: coarse) {
   :root[data-style="studio"] :is(input, select, textarea):not([type="checkbox"], [type="radio"], [type="range"], [type="file"]) { font-size: 16px !important; }
 }
+/* ...except the Budget Assigned amount from 900px: a 5-digit figure must fit its 88px column (it is 16px below 900px already). */
+@media (min-width: 900px) and (pointer: coarse) {
+  :root[data-style="studio"] #envelope-rows input.amt { font-size: 14.5px !important; }
+}
 
 /* VIS-28: a very long amount shortens (its full value is in the tooltip) instead of overlapping its neighbour. */
 :root[data-style="studio"] #envelope-rows .gh .tot { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

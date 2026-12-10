@@ -7309,6 +7309,41 @@ check('studio-envelope-numbers-fit-columns', async (page, ctx) => {
   if (bad.length) throw new Error(bad.join(' | '));
 });
 
+// VIS-26 review: the sidebar hint belongs to the account, so another person on the same browser does not see the previous
+// person's Shared entry, and blocked storage only means the entry pops in as before.
+check('studio-nav-hint-per-account', async (page, ctx) => {
+  if (!studioOnce(ctx, 'settings')) return;
+  const base = new URL(page.url()).origin;
+  const owner = await shareSetup(base);
+  const member = await acctSession(base, SHARE_MEMBER);
+  const a = await acctPage(page, ctx, member);
+  try {
+    await a.p.waitForFunction(() => [...document.querySelectorAll('.nav-shared')].some((e) => !e.hidden), null, { timeout: 5000 });
+    const keys = await a.p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('envelo.nav.')));
+    if (keys.join() !== `envelo.nav.shared.${SHARE_MEMBER}`) throw new Error(`hint keys: ${keys.join() || 'none'}`);
+    // The owner signs in on the same browser (same storage); their shares answer never comes.
+    await a.context.clearCookies();
+    await a.context.addCookies([{ name: owner.slice(0, owner.indexOf('=')), value: owner.slice(owner.indexOf('=') + 1), url: base }]);
+    await a.context.route('**/api/shares*', () => {});
+    await a.p.reload();
+    await a.p.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    const shown = await a.p.evaluate(() => [...document.querySelectorAll('.nav-shared')].some((e) => !e.hidden && e.getClientRects().length));
+    if (shown) throw new Error('the previous account\'s Shared entry shows for another account');
+  } finally {
+    await a.context.close();
+  }
+  const b = await acctPage(page, ctx, member);
+  try {
+    await b.context.addInitScript(() => { const boom = () => { throw new Error('blocked'); }; Storage.prototype.getItem = boom; Storage.prototype.setItem = boom; Storage.prototype.removeItem = boom; });
+    await b.p.reload();
+    await b.p.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    await b.p.waitForFunction(() => [...document.querySelectorAll('.nav-shared')].some((e) => !e.hidden), null, { timeout: 5000 });
+    if (b.errors.length) throw new Error(`page errors with blocked storage: ${b.errors.join(' | ')}`);
+  } finally {
+    await b.context.close();
+  }
+});
+
 // Studio form fields are 16px at 701-899px (iOS zooms into smaller ones on focus).
 check('studio-fields-16px-tablet', async (page, ctx) => {
   if (ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
