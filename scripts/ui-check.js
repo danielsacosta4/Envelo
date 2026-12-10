@@ -2506,9 +2506,12 @@ check('company-iva-earlier-period', async (page, ctx) => {
           want: {
             label: 'IVA to pay',
             value: eur(iva.totalDue),
-            sub: dates.length <= 1 ? `pay by ${fmtDate(dates[0] || iva.paymentDeadline)}` : dates.map((d) => `${eur(byDate.get(d))} by ${fmtDate(d)}`).join(' · '),
+            // An overdue return "was due" its date (for 60 days at most).
+            sub: dates.length <= 1 ? ((dates[0] || iva.paymentDeadline) < today ? `was due ${fmtDate(dates[0])}` : `pay by ${fmtDate(dates[0] || iva.paymentDeadline)}`)
+              : dates.map((d) => `${eur(byDate.get(d))} ${d < today ? 'was due' : 'by'} ${fmtDate(d)}`).join(' · '),
             lines: [
-              ...due.map((p) => `plus ${eur(p.payment)} still due for ${name(p.start)} (${net(p) ? `${net(p)}; ` : ''}pay by ${fmtDate(p.paymentDeadline)}), if not paid yet`),
+              ...due.map((p) => (p.overdue ? `Overdue: ${eur(p.payment)} for ${name(p.start)} was due ${fmtDate(p.paymentDeadline)}, if not paid yet`
+                : `plus ${eur(p.payment)} still due for ${name(p.start)} (${net(p) ? `${net(p)}; ` : ''}pay by ${fmtDate(p.paymentDeadline)}), if not paid yet`)),
               ...shown.filter((p) => !p.payment).map((p) => `${name(p.start)}: nothing to pay${net(p) ? ` (${net(p)})` : ''}${p.carryOut ? `, ${eur(-p.carryOut)} credit carried into the next return` : ''}`),
               `${eur(iva.totalDue)} to pay in all`,
             ],
@@ -4246,6 +4249,7 @@ check('company-sync-keeps-focus', async (page, ctx) => {
       const b = document.querySelector(s);
       const a = document.activeElement;
       return { text: b ? b.textContent.trim() : null, aria: b && b.getAttribute('aria-disabled'), disabled: !!(b && b.disabled), focused: !!b && a === b,
+        pointer: b ? getComputedStyle(b).pointerEvents : null,
         active: a ? `${a.tagName.toLowerCase()}${a.id ? `#${a.id}` : ''}${a.dataset && a.dataset.action ? `[${a.dataset.action}]` : ''}` : '' };
     }, sel);
     const run = async (where, sel) => {
@@ -4256,6 +4260,8 @@ check('company-sync-keeps-focus', async (page, ctx) => {
         .catch(() => { throw new Error(`${where}: no "Syncing…" state`); });
       const busy = await state(sel);
       if (busy.disabled || busy.aria !== 'true') throw new Error(`${where}: while syncing the button is ${JSON.stringify(busy)}`);
+      // No hover or press look while busy (Classic's press offset included).
+      if (busy.pointer !== 'none') throw new Error(`${where}: the busy button still takes the pointer (${busy.pointer})`);
       if (!busy.focused) throw new Error(`${where}: the focus moved to ${busy.active || 'nothing'} while syncing`);
       await page.keyboard.press('Enter'); // ignored while the sync runs
       await page.waitForTimeout(250);
@@ -4265,6 +4271,7 @@ check('company-sync-keeps-focus', async (page, ctx) => {
       await page.waitForTimeout(300); // the documents are fetched again
       const idle = await state(sel);
       if (!idle.focused) throw new Error(`${where}: the focus moved to ${idle.active || 'nothing'} after the sync`);
+      if (idle.pointer === 'none') throw new Error(`${where}: Sync now cannot be clicked after the sync`);
     };
     await coOpen(page, 'company');
     await coState(page, 'ready');
@@ -4395,6 +4402,61 @@ check('company-iva-paid-period', async (page, ctx) => {
     if (r.value !== await m(62100)) throw new Error(`tile shows ${r.value}, expected ${await m(62100)}`);
     // 621.00 to pay; the envelope holds 300.00 less the 69.00 paid = 231.00.
     if (!r.aside.startsWith(`Set aside ${await m(39000)} more`)) throw new Error(`aside "${r.aside}"`);
+  });
+
+  // Review round 1: the same envelope paid 300.00 to Segurança Social instead (not the return's
+  // amount, so nothing counts as paid), and a return a few months back is past its payment date
+  // with no payment seen: it is listed as overdue and counted, inside the IVA section.
+  const F = require('../src/finance.js');
+  const T = coDay(0);
+  const payments = [{ date: T, amount: 30000 }];
+  let docs = null;
+  let want = null;
+  for (const k of [3, 4]) {
+    const d = `${B.shiftMonth(T.slice(0, 7), -k)}-15`;
+    const list = [...coDocs({ earlier: true }), { ...coDocs()[5], id: 'moloni:FT 26/280', number: 'FT 26/280', party: { name: 'Cliente Antigo Lda', nif: '500000007', country: 'PT' },
+      date: d, due_date: d, net: 20000, vat: [{ rate: 23, base: 20000, amount: 4600 }], total: 24600, status: 'paid', paid_amount: 24600, paid_at: d }];
+    const r = F.ivaPeriod(list, { period: 'month', today: T, payments });
+    const late = r.previous.find((p) => p.overdue);
+    if (late) { docs = list; want = { late, totalDue: r.totalDue, unpaid: r.previous.filter((p) => p.payment > 0 && !p.overdue && !p.paid) }; break; }
+  }
+  if (!docs) throw new Error('fixture: no overdue return three or four months back');
+  if (want.late.payment !== 4600 || want.totalDue !== 4600 + 6900 + 62100) throw new Error(`fixture: ${JSON.stringify(want)}`);
+  const other = coBudget();
+  const env = other.envelopes.find((e) => /IVA a entregar/.test(e.name));
+  B.addTransaction(other, { kind: 'spend', date: T, payee: 'Segurança Social', amount: 30000, envelopeId: env.id, accountId: other.accounts[0].id });
+  await withCompany(page, ctx, { docs, budget: JSON.parse(JSON.stringify(other)) }, async () => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    await page.click('#co-iva [data-action="co-iva-period"][data-period="month"]');
+    await page.waitForFunction(() => /this month/.test(document.getElementById('co-iva-h').textContent), null, { timeout: 3000 });
+    const r = await page.evaluate(([late, total]) => {
+      const t = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : '');
+      const eur = (c) => Budget.formatMoney(c, 'EUR');
+      const fmtDate = (d) => { const [y, mo, day] = d.split('-').map(Number); const o = { day: 'numeric', month: 'short' }; if (y !== new Date().getFullYear()) o.year = 'numeric'; return new Date(y, mo - 1, day).toLocaleDateString(undefined, o); };
+      const name = (start) => { const [y, mo] = start.split('-').map(Number); return new Date(y, mo - 1, 1).toLocaleString(undefined, { month: 'long', year: 'numeric' }); };
+      const tile = [...document.querySelectorAll('#co-kpis .co-kpi')].find((k) => /IVA/.test(t(k.querySelector('.co-kpi-label'))));
+      const iva = document.getElementById('co-iva');
+      return {
+        value: t(tile && tile.querySelector('.co-kpi-value')), sub: t(tile && tile.querySelector('.co-kpi-sub')),
+        more: t(document.getElementById('co-iva-more')), aside: t(document.getElementById('co-iva-aside')),
+        inIva: !!iva.querySelector('.co-prev-late'),
+        want: {
+          line: `Overdue: ${eur(late.payment)} for ${name(late.start)} was due ${fmtDate(late.paymentDeadline)}, if not paid yet`,
+          sub: `${eur(late.payment)} was due ${fmtDate(late.paymentDeadline)}`, value: eur(total),
+        },
+      };
+    }, [want.late, want.totalDue]);
+    const m = async (c) => coMoney(page, c);
+    if (/paid from/.test(r.more)) throw new Error(`Segurança Social's payment counted as IVA: "${r.more}"`);
+    if (!r.more.includes(r.want.line) || !r.inIva) throw new Error(`no overdue line "${r.want.line}" in "${r.more}"`);
+    if (!/still due for .+, if not paid yet/.test(r.more)) throw new Error(`last month's return is not asked for: "${r.more}"`);
+    if (r.value !== r.want.value) throw new Error(`tile shows ${r.value}, expected ${r.want.value}`);
+    if (!r.sub.startsWith(r.want.sub)) throw new Error(`tile says "${r.sub}", expected it to start "${r.want.sub}"`);
+    // 736.00 to pay; the envelope's 300.00 went to Segurança Social.
+    if (!r.aside.startsWith(`Set aside ${await m(want.totalDue)} more`) || !/if not paid yet/.test(r.aside)) throw new Error(`aside "${r.aside}"`);
+    await page.locator('#co-iva').screenshot({ path: path.join(SHOTS, 'company-iva-overdue.png') });
+    await page.locator('#co-kpis').screenshot({ path: path.join(SHOTS, 'company-kpis-overdue.png') });
   });
 });
 

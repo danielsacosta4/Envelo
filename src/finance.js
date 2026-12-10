@@ -65,9 +65,24 @@
 
   // Two parties are the same when their NIFs match (country prefix and spaces
   // ignored) or, when one has no NIF, their names do (accents, case and
-  // "Lda"-like words ignored).
-  const partyNif = (p) => String((p && p.nif) || '').replace(/\D/g, '');
-  const partyName = (p) => norm(p && p.name).split(' ').filter((t) => t && !NAME_NOISE.has(t)).join(' ');
+  // "Lda"-like words ignored). The final-consumer NIF 999999990 (and any
+  // all-9s NIF) is shared by every walk-in customer, so it counts as no NIF;
+  // and a generic name ("Consumidor final", "Cliente") or no name never
+  // matches, so one consumer's credit note never reduces another's invoice.
+  const partyNif = (p) => {
+    const nif = String((p && p.nif) || '').replace(/\D/g, '');
+    return nif === '999999990' || /^9+$/.test(nif) ? '' : nif;
+  };
+  const GENERIC_NAMES = new Set([
+    'consumidor final', 'consumidor', 'consumidores', 'consumidor indiferenciado', 'cliente final', 'cliente', 'clientes',
+    'cliente diverso', 'clientes diversos', 'cliente indiferenciado', 'cliente generico', 'diversos', 'venda a dinheiro',
+    'final consumer', 'consumer', 'customer', 'customers', 'walk in customer', 'guest', 'cash sale',
+    'fornecedor', 'fornecedores', 'fornecedor diverso', 'fornecedores diversos', 'supplier', 'suppliers',
+  ]);
+  const partyName = (p) => {
+    const key = norm(p && p.name).split(' ').filter((t) => t && !NAME_NOISE.has(t)).join(' ');
+    return GENERIC_NAMES.has(key) ? '' : key;
+  };
   function sameParty(a, b) {
     const na = partyNif(a);
     const nb = partyNif(b);
@@ -236,9 +251,18 @@
   // 12 months), so Envelo never lets it hide a payment.
   const IVA_CARRY_MONTHS = 12;
 
+  // A payment from the IVA envelope can pay a return only when it is dated after
+  // the period ended and no later than this many days after its payment deadline.
+  const IVA_PAY_GRACE_DAYS = 30;
+  // A return with no payment seen stays listed (overdue, "if not paid yet", and
+  // counted) for this many days after its payment deadline; after that it is
+  // taken as dealt with.
+  const IVA_OVERDUE_DAYS = 60;
+
   // The period that contains `today` and the earlier periods whose payment
   // deadline has not passed yet (`previous`, oldest first: a monthly filer can
-  // owe two or three earlier months).
+  // owe two or three earlier months), plus the returns that are overdue with no
+  // payment seen (overdue: true, for IVA_OVERDUE_DAYS after their deadline).
   //
   // Portuguese IVA credit only moves forward: a return with more deductible
   // than charged IVA carries the excess into the next return ("crédito a
@@ -252,15 +276,19 @@
   // are those so far.
   //
   // payments: optional [{ date, amount }], money spent (positive cents) from the
-  // envelope IVA is kept in. An earlier period counts as paid (paid: true,
-  // paidOn) when that spending, dated after the period ended and by today,
-  // covers its payment. Spending goes to periods oldest first, so a payment for
-  // a closed period never counts as paying a later one. Without it (or when it
-  // does not cover a period), paid is false: the payment may not be made yet.
+  // envelope IVA is kept in, which may pay other things too. Each period, oldest
+  // first, looks only at the spending dated after it ended, by today and no more
+  // than IVA_PAY_GRACE_DAYS after its payment deadline, not used by an older
+  // period. It counts as paid (paid: true, paidOn) only when one of those
+  // amounts equals its payment exactly, or when all of them add up to it
+  // exactly; a payment pays one period at most. Anything else, or no payments,
+  // is paid: false: the payment may not be made yet, so it is still counted.
+  // When unsure, Envelo asks to set aside more, never less.
   //
   // totalDue is what is still to pay: the unpaid payments of earlier periods
-  // plus this period's payment so far (never negative). toPay lists those
-  // payments with their own deadlines, soonest first.
+  // (overdue ones included) plus this period's payment so far (never
+  // negative). toPay lists those payments with their own deadlines, oldest
+  // first.
   function ivaPeriod(docs, { period = 'quarter', today, payments } = {}) {
     const month = monthOf(today);
     const [y, m] = month.split('-').map(Number);
@@ -284,40 +312,40 @@
       carry = p.carryOut;
     }
 
-    // What left the IVA envelope since each period ended, oldest period first.
+    // What left the IVA envelope, matched to returns by amount and date.
     const spent = (Array.isArray(payments) ? payments : [])
-      .filter((x) => x && typeof x.date === 'string' && x.date <= today && Number(x.amount) > 0)
-      .map((x) => ({ date: x.date, left: Math.round(Number(x.amount)) }))
+      .filter((x) => x && typeof x.date === 'string' && ISO_DAY.test(x.date) && x.date <= today && Number(x.amount) > 0)
+      .map((x) => ({ date: x.date, amount: Math.round(Number(x.amount)), used: false }))
       .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-    const take = (p, upTo) => {
-      let need = upTo;
-      let last = null;
-      for (const s of spent) {
-        if (need <= 0) break;
-        if (s.date <= p.end || s.left <= 0) continue;
-        const used = Math.min(s.left, need);
-        s.left -= used;
-        need -= used;
-        last = s.date;
+    // The date the return was paid on, or null.
+    const paidOn = (p) => {
+      if (!(p.payment > 0)) return null;
+      const last = addDays(p.paymentDeadline, IVA_PAY_GRACE_DAYS);
+      const pool = spent.filter((s) => !s.used && s.date > p.end && s.date <= last);
+      const one = pool.find((s) => s.amount === p.payment);
+      if (one) {
+        one.used = true;
+        return one.date;
       }
-      return last;
+      if (pool.length > 1 && pool.reduce((t, s) => t + s.amount, 0) === p.payment) {
+        for (const s of pool) s.used = true;
+        return pool[pool.length - 1].date;
+      }
+      return null;
     };
     const previous = [];
     for (const p of periods) {
       if (p === current) continue;
+      const on = paidOn(p);
       const open = p.paymentDeadline >= today;
-      if (!open) {
-        // Filed and due already: taken as paid on time, from this spending if it was.
-        if (p.payment > 0) take(p, p.payment);
-        continue;
-      }
-      const available = spent.reduce((s, x) => s + (x.date > p.end ? x.left : 0), 0);
-      const paid = p.payment > 0 && available >= p.payment;
+      // Past its deadline: listed while it may still be unpaid, for a while; else taken as dealt with.
+      const overdue = !open && !on && p.payment > 0 && today <= addDays(p.paymentDeadline, IVA_OVERDUE_DAYS);
+      if (!open && !overdue) continue;
       const row = {
-        start: p.start, end: p.end, due: p.due, carryIn: p.carryIn, payment: p.payment, carryOut: p.carryOut, paid,
+        start: p.start, end: p.end, due: p.due, carryIn: p.carryIn, payment: p.payment, carryOut: p.carryOut, paid: !!on, overdue,
         filingDeadline: p.filingDeadline, paymentDeadline: p.paymentDeadline,
       };
-      if (paid) row.paidOn = take(p, p.payment);
+      if (on) row.paidOn = on;
       previous.push(row);
     }
     const toPay = [...previous.filter((p) => !p.paid), current]
@@ -575,6 +603,10 @@
   // NIF digits, name words and number pattern, and every NIF the documents know.
   // matcher(tx) then suggests documents for one row: a row's NIFs are its runs
   // of digits, so a NIF counts only as a whole number (not inside a longer one).
+  // Documents already linked to a transaction are never suggested: the set given
+  // here, or one given to a call, matcher(tx, { linkedDocIds }), which replaces
+  // it for that call (so one matcher serves a whole import while rows are
+  // linked). Either way the answer is matchInvoice(tx, docs, { linkedDocIds }).
   function invoiceMatcher(docs, { windowDays = 10, linkedDocIds } = {}) {
     const allNifs = new Set();
     const sides = { sale_invoice: [], purchase_invoice: [] };
@@ -582,7 +614,6 @@
       const nif = nifDigits(d.party);
       if (nif.length >= 5) allNifs.add(nif);
       if ((d.kind !== 'sale_invoice' && d.kind !== 'purchase_invoice') || (d.status !== 'open' && d.status !== 'partial')) continue;
-      if (linkedDocIds && linkedDocIds.has(d.id)) continue;
       const outstanding = (d.total || 0) - (d.paid_amount || 0);
       if (!(outstanding > 0)) continue;
       const party = d.party || {};
@@ -593,20 +624,27 @@
         dates: [['due date', d.due_date], ['invoice date', d.date]].filter((x) => x[1]),
       });
     }
-    const amountCounts = {};
+    // The candidates of each side by amount: "an amount no other candidate shares"
+    // counts only those not linked.
+    const byAmount = {};
     for (const [kind, list] of Object.entries(sides)) {
-      const counts = new Map();
-      for (const c of list) counts.set(c.outstanding, (counts.get(c.outstanding) || 0) + 1);
-      amountCounts[kind] = counts;
+      const m = new Map();
+      for (const c of list) {
+        if (!m.has(c.outstanding)) m.set(c.outstanding, []);
+        m.get(c.outstanding).push(c);
+      }
+      byAmount[kind] = m;
     }
 
     // Suggest open invoices for a bank row. A suggestion needs identity evidence
     // (NIF, client name or invoice number) or an amount no other candidate on
     // that side shares. Another known party's NIF in the text counts against it,
     // and a tie at the top suggests nothing.
-    return function matcher(tx) {
+    return function matcher(tx, call) {
       const amount = Number(tx && tx.amount) || 0;
       if (!amount) return [];
+      const linked = call && call.linkedDocIds != null ? call.linkedDocIds : linkedDocIds;
+      const isLinked = (c) => !!linked && linked.has(c.d.id);
       const kind = amount > 0 ? 'sale_invoice' : 'purchase_invoice';
       const raw = `${tx.payee || ''} ${tx.memo || ''}`;
       const text = norm(raw);
@@ -614,10 +652,12 @@
       const lower = raw.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
       const runs = new Set(raw.match(/\d+/g) || []);
       const knownInText = [...runs].filter((n) => allNifs.has(n));
-      const sameAmount = amountCounts[kind].get(Math.abs(amount)) || 0;
+      const sameAmount = (byAmount[kind].get(Math.abs(amount)) || []).filter((c) => !isLinked(c)).length;
       const txMs = toMs(tx.date);
       const out = [];
-      for (const { d, outstanding, nif, tokens, number, dates: dated } of sides[kind]) {
+      for (const c of sides[kind]) {
+        if (isLinked(c)) continue;
+        const { d, outstanding, nif, tokens, number, dates: dated } = c;
         let score = 0;
         const why = [];
         const exact = outstanding === Math.abs(amount);

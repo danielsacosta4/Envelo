@@ -104,17 +104,24 @@ test('ivaPeriod: earlier periods still to pay are listed and counted in totalDue
   const docs = [
     doc('sale_invoice', '2026-08-10', [{ rate: 23, base: 100000 }]), // Q3: 23000
     doc('purchase_invoice', '2026-09-10', [{ rate: 23, base: 80000 }]), // Q3: -18400  => 4600
-    doc('sale_invoice', '2026-05-10', [{ rate: 23, base: 100000 }]), // Q2: payment 25 Sep has passed
+    doc('sale_invoice', '2026-05-10', [{ rate: 23, base: 100000 }]), // Q2: 23000, payment 25 Sep has passed; paid 20 Sep
     doc('sale_invoice', '2026-11-02', [{ rate: 23, base: 10000 }]), // Q4: 2300
   ];
-  const r = F.ivaPeriod(docs, { period: 'quarter', today: '2026-11-15' });
+  const payments = [{ date: '2026-09-20', amount: 23000 }];
+  const r = F.ivaPeriod(docs, { period: 'quarter', today: '2026-11-15', payments });
   assert.equal(r.due, 2300);
   assert.equal(r.previous.length, 1);
-  assert.deepEqual(r.previous[0], { start: '2026-07-01', end: '2026-09-30', due: 4600, carryIn: 0, payment: 4600, carryOut: 0, paid: false, filingDeadline: '2026-11-20', paymentDeadline: '2026-11-25' });
+  assert.deepEqual(r.previous[0], { start: '2026-07-01', end: '2026-09-30', due: 4600, carryIn: 0, payment: 4600, carryOut: 0, paid: false, overdue: false, filingDeadline: '2026-11-20', paymentDeadline: '2026-11-25' });
   assert.equal(r.totalDue, 6900);
   assert.deepEqual(F.ivaSetAside(r, 1000), { setAsideMore: 5900 });
-  // Once the payment deadline passes the period drops off.
-  assert.deepEqual(F.ivaPeriod(docs, { period: 'quarter', today: '2026-11-26' }).previous, []);
+  // Once the payment deadline passes with no payment seen, the period is overdue (still counted)...
+  const after = F.ivaPeriod(docs, { period: 'quarter', today: '2026-11-26', payments });
+  assert.deepEqual(after.previous.map((p) => [p.start, p.payment, p.overdue]), [['2026-07-01', 4600, true]]);
+  assert.equal(after.totalDue, 6900);
+  // ...and once it is paid it drops off.
+  assert.deepEqual(F.ivaPeriod(docs, { period: 'quarter', today: '2026-11-26', payments: [...payments, { date: '2026-11-24', amount: 4600 }] }).previous, []);
+  // Without Q2's payment seen, Q2 is overdue too until 60 days after 25 Sep (24 Nov).
+  assert.deepEqual(F.ivaPeriod(docs, { period: 'quarter', today: '2026-11-15' }).previous.map((p) => [p.start, p.overdue]), [['2026-04-01', true], ['2026-07-01', false]]);
 });
 
 test('ivaPeriod: a monthly filer can have two earlier months unpaid', () => {
@@ -122,11 +129,15 @@ test('ivaPeriod: a monthly filer can have two earlier months unpaid', () => {
     doc('sale_invoice', '2026-10-05', [{ rate: 23, base: 10000 }]), // Oct 2300, payment 28 Dec
     doc('sale_invoice', '2026-11-05', [{ rate: 23, base: 20000 }]), // Nov 4600, payment 25 Jan
     doc('sale_invoice', '2026-12-05', [{ rate: 23, base: 30000 }]), // Dec 6900
-    doc('sale_invoice', '2026-09-05', [{ rate: 23, base: 50000 }]), // Sep: paid by 25 Nov
+    doc('sale_invoice', '2026-09-05', [{ rate: 23, base: 50000 }]), // Sep 11500: paid on 24 Nov, by its 25 Nov deadline
   ];
-  const r = F.ivaPeriod(docs, { period: 'month', today: '2026-12-10' });
+  const r = F.ivaPeriod(docs, { period: 'month', today: '2026-12-10', payments: [{ date: '2026-11-24', amount: 11500 }] });
   assert.deepEqual(r.previous.map((p) => [p.start, p.due]), [['2026-10-01', 2300], ['2026-11-01', 4600]]);
   assert.equal(r.totalDue, 6900 + 4600 + 2300);
+  // No payment seen for September: overdue and counted.
+  const unseen = F.ivaPeriod(docs, { period: 'month', today: '2026-12-10' });
+  assert.deepEqual(unseen.previous.map((p) => [p.start, p.due, p.overdue]), [['2026-09-01', 11500, true], ['2026-10-01', 2300, false], ['2026-11-01', 4600, false]]);
+  assert.equal(unseen.totalDue, 6900 + 4600 + 2300 + 11500);
 });
 
 test('ivaSetAside: plans against the total of all unpaid periods', () => {
@@ -172,7 +183,8 @@ test('matchInvoice: a NIF with a country prefix matches with or without the pref
 });
 
 test('ivaSetAside: how much more to put in the IVA envelope, never negative', () => {
-  const r = F.ivaPeriod(q4Docs(), { period: 'quarter', today: '2026-11-15' });
+  // Q2's 2,300.00 was paid from the envelope on 18 Sep (by its 25 Sep deadline).
+  const r = F.ivaPeriod(q4Docs(), { period: 'quarter', today: '2026-11-15', payments: [{ date: '2026-09-18', amount: 230000 }] });
   assert.deepEqual(F.ivaSetAside(r, 10000), { setAsideMore: 8600 });
   assert.deepEqual(F.ivaSetAside(r, 18600), { setAsideMore: 0 });
   assert.deepEqual(F.ivaSetAside(r, 99999), { setAsideMore: 0 });
@@ -631,7 +643,7 @@ test('ivaPeriod: an IVA credit from the period just before carries until this pe
     doc('purchase_invoice', '2026-08-10', [{ rate: 23, base: 100000 }]), // Q3: a 23000 credit
     doc('sale_invoice', '2026-11-02', [{ rate: 23, base: 200000 }]), // Q4: 46000
   ];
-  const q3 = { start: '2026-07-01', end: '2026-09-30', due: -23000, carryIn: 0, payment: 0, carryOut: -23000, paid: false, filingDeadline: '2026-11-20', paymentDeadline: '2026-11-25' };
+  const q3 = { start: '2026-07-01', end: '2026-09-30', due: -23000, carryIn: 0, payment: 0, carryOut: -23000, paid: false, overdue: false, filingDeadline: '2026-11-20', paymentDeadline: '2026-11-25' };
   const before = F.ivaPeriod(docs, { period: 'quarter', today: '2026-11-15' });
   assert.deepEqual(before.previous, [q3]);
   assert.deepEqual([before.carryIn, before.payment], [-23000, 23000]);
@@ -1170,4 +1182,147 @@ test('forecast: loans paid from outside the budget, paid off or on budget are no
   const short = make({ owed: 30000 });
   assert.equal(short.find((p) => p.date === '2027-01-03').balance, 300000 - 28500 - 28500);
   assert.equal(end(short), 300000 - 28500 - 30000);
+});
+
+// ---- 0.4.1 review, round 1 ----
+
+// I8: a return counts as paid only from IVA-envelope spending in its own window (after the period
+// ended, up to 30 days after its payment deadline) that is exactly its payment, or adds up to it
+// exactly. A payment pays one return at most. When unsure, it is still to pay.
+const q4AndQ1 = () => [
+  doc('sale_invoice', '2026-11-10', [{ rate: 23, base: 80870 }]), // Q4 2026: 18600, pay by 25 Feb 2027
+  doc('sale_invoice', '2027-01-20', [{ rate: 23, base: 20000 }]), // Q1 2027 so far: 4600
+];
+
+test('ivaPeriod: a paid return stays paid when the earlier returns of the year were paid elsewhere', () => {
+  // The reviewer's case: 2026's Q1-Q3 returns were paid from the bank, Q4's from the IVA envelope on 12 Feb.
+  const docs = [
+    doc('sale_invoice', '2026-02-10', [{ rate: 23, base: 304348 }]), // Q1 2026: 70000
+    doc('sale_invoice', '2026-05-10', [{ rate: 23, base: 260870 }]), // Q2 2026: 60000
+    doc('sale_invoice', '2026-08-10', [{ rate: 23, base: 217391 }]), // Q3 2026: 50000
+    ...q4AndQ1(),
+  ];
+  const r = F.ivaPeriod(docs, { period: 'quarter', today: '2027-02-15', payments: [{ date: '2027-02-12', amount: 18600 }] });
+  assert.deepEqual(r.previous.map((p) => [p.start, p.payment, p.paid, p.paidOn, p.overdue]), [['2026-10-01', 18600, true, '2027-02-12', false]]);
+  assert.equal(r.totalDue, 4600);
+  assert.deepEqual(F.ivaSetAside(r, 23200 - 18600), { setAsideMore: 0 });
+});
+
+test('ivaPeriod: other spending from the compared envelope never makes a return look paid', () => {
+  const at = (payments) => F.ivaPeriod(q4AndQ1(), { period: 'quarter', today: '2027-02-15', payments });
+  // "Impostos" also paid Segurança Social (300.00 on 20 Jan): Q4's 186.00 is still to pay by 25 Feb.
+  const ss = at([{ date: '2027-01-20', amount: 30000 }]);
+  assert.deepEqual(ss.previous.map((p) => [p.payment, p.paid, p.paymentDeadline]), [[18600, false, '2027-02-25']]);
+  assert.equal(ss.totalDue, 23200);
+  assert.deepEqual(F.ivaSetAside(ss, 60000 - 30000), { setAsideMore: 0 }); // the envelope still holds 300.00
+  assert.deepEqual(F.ivaSetAside(ss, 0), { setAsideMore: 23200 });
+  // Payments that do not add up exactly: not paid.
+  assert.equal(at([{ date: '2027-01-20', amount: 30000 }, { date: '2027-02-12', amount: 18000 }]).totalDue, 23200);
+  // The exact payment beside other spending is found.
+  const paid = at([{ date: '2027-01-20', amount: 30000 }, { date: '2027-02-12', amount: 18600 }]);
+  assert.deepEqual(paid.previous.map((p) => [p.paid, p.paidOn]), [[true, '2027-02-12']]);
+  assert.equal(paid.totalDue, 4600);
+});
+
+test('ivaPeriod: two payments that add up exactly pay a return; one outside its window does not', () => {
+  const at = (today, payments) => F.ivaPeriod(q4AndQ1(), { period: 'quarter', today, payments });
+  const two = at('2027-02-15', [{ date: '2027-02-02', amount: 10000 }, { date: '2027-02-12', amount: 8600 }]);
+  assert.deepEqual(two.previous.map((p) => [p.paid, p.paidOn]), [[true, '2027-02-12']]);
+  assert.equal(two.totalDue, 4600);
+  // 1.00 short, or paid before the quarter ended: not paid.
+  assert.equal(at('2027-02-15', [{ date: '2027-02-02', amount: 10000 }, { date: '2027-02-12', amount: 8500 }]).totalDue, 23200);
+  assert.equal(at('2027-02-15', [{ date: '2026-12-30', amount: 18600 }]).totalDue, 23200);
+  // Up to 30 days after the 25 Feb deadline (27 Mar) a payment still counts; later, the return is overdue.
+  const late = at('2027-03-27', [{ date: '2027-03-27', amount: 18600 }]);
+  assert.deepEqual(late.previous, []);
+  assert.equal(late.totalDue, 4600);
+  const tooLate = at('2027-03-28', [{ date: '2027-03-28', amount: 18600 }]);
+  assert.deepEqual(tooLate.previous.map((p) => [p.start, p.paid, p.overdue]), [['2026-10-01', false, true]]);
+  assert.equal(tooLate.totalDue, 23200);
+});
+
+test('ivaPeriod: an overdue return with no payment seen stays counted for 60 days after its deadline', () => {
+  const docs = [doc('sale_invoice', '2026-08-10', [{ rate: 23, base: 434783 }])]; // Q3 2026: 100000, pay by 25 Nov
+  const at = (today, payments) => F.ivaPeriod(docs, { period: 'quarter', today, payments });
+  const q3 = (r) => r.previous.filter((p) => p.start === '2026-07-01').map((p) => [p.payment, p.paid, p.overdue, p.paymentDeadline]);
+  assert.deepEqual(q3(at('2026-11-25')), [[100000, false, false, '2026-11-25']]);
+  // The day after its deadline: overdue, still counted, with its own date.
+  const next = at('2026-11-26');
+  assert.deepEqual(q3(next), [[100000, false, true, '2026-11-25']]);
+  assert.equal(next.totalDue, 100000);
+  assert.deepEqual(next.toPay, [{ start: '2026-07-01', end: '2026-09-30', amount: 100000, paymentDeadline: '2026-11-25' }]);
+  assert.deepEqual(F.ivaSetAside(next, 40000), { setAsideMore: 60000 });
+  // 60 days after (24 Jan 2027) it still is; 61 days after it is taken as dealt with.
+  assert.deepEqual(q3(at('2027-01-24')), [[100000, false, true, '2026-11-25']]);
+  assert.equal(at('2027-01-24').totalDue, 100000);
+  assert.deepEqual(q3(at('2027-01-25')), []);
+  assert.equal(at('2027-01-25').totalDue, 0);
+  // Paid on time, or late within its window: gone once its deadline has passed.
+  for (const [today, date] of [['2026-12-05', '2026-11-20'], ['2026-12-20', '2026-12-18']]) {
+    const r = at(today, [{ date, amount: 100000 }]);
+    assert.deepEqual(q3(r), [], date);
+    assert.equal(r.totalDue, 0, date);
+  }
+  // Not the exact amount: still overdue.
+  assert.equal(at('2026-12-05', [{ date: '2026-11-20', amount: 99000 }]).totalDue, 100000);
+});
+
+test('ivaPeriod: one payment pays one return at most, the oldest first', () => {
+  const docs = [
+    doc('sale_invoice', '2026-10-05', [{ rate: 23, base: 20000 }]), // October: 4600, pay by 28 Dec
+    doc('sale_invoice', '2026-11-05', [{ rate: 23, base: 20000 }]), // November: 4600, pay by 25 Jan
+  ];
+  const one = F.ivaPeriod(docs, { period: 'month', today: '2026-12-20', payments: [{ date: '2026-12-15', amount: 4600 }] });
+  assert.deepEqual(one.previous.map((p) => [p.start, p.paid]), [['2026-10-01', true], ['2026-11-01', false]]);
+  assert.equal(one.totalDue, 4600);
+  const both = F.ivaPeriod(docs, { period: 'month', today: '2026-12-20', payments: [{ date: '2026-12-15', amount: 4600 }, { date: '2026-12-18', amount: 4600 }] });
+  assert.deepEqual(both.previous.map((p) => [p.start, p.paid, p.paidOn]), [['2026-10-01', true, '2026-12-15'], ['2026-11-01', true, '2026-12-18']]);
+  assert.equal(both.totalDue, 0);
+});
+
+test('credit notes: the final-consumer NIF and generic names never net one customer against another', () => {
+  const party = (name, nif = '999999990') => ({ name, nif, country: 'PT' });
+  const sale = (n, p, base) => doc('sale_invoice', '2026-11-20', [{ rate: 23, base }], { id: `moloni:FT 26/${n}`, number: `FT 26/${n}`, party: p, due_date: '2026-12-20' });
+  const note = (n, p, base) => doc('sale_credit_note', '2026-11-25', [{ rate: 23, base }], { id: `moloni:NC 26/${n}`, number: `NC 26/${n}`, party: p, due_date: null });
+  const docs = [
+    sale(1, party('Consumidor final'), 10000), note(1, party('Consumidor Final'), 2000), // generic name and NIF: never netted
+    sale(2, party('Maria Exemplo'), 5000), note(2, party('Maria Exemplo'), 1000), // the same named consumer: netted by name
+    sale(3, party('João Fictício', '999999999'), 5000), note(3, party('Ana Demo'), 1000), // different consumers
+    sale(4, party('Cliente', ''), 5000), note(4, party('Cliente', null), 1000), // no NIF and a generic name
+    sale(5, party('Oficina Exemplo Lda', '500000001'), 5000), note(5, party('Oficina Exemplo', 'PT 500 000 001'), 1000), // a real NIF still nets
+  ];
+  const r = F.owedToYou(docs, '2026-12-01');
+  const by = Object.fromEntries(r.rows.map((row) => [row.number, [row.outstanding, row.credited || 0]]));
+  assert.deepEqual(by['FT 26/1'], [12300, 0]);
+  assert.deepEqual(by['FT 26/2'], [6150 - 1230, 1230]);
+  assert.deepEqual(by['FT 26/3'], [6150, 0]);
+  assert.deepEqual(by['FT 26/4'], [6150, 0]);
+  assert.deepEqual(by['FT 26/5'], [6150 - 1230, 1230]);
+  assert.equal(r.credited, 2460);
+});
+
+// For the bank-import preview: one matcher per pool, the linked documents passed on each call.
+test('invoiceMatcher: a linkedDocIds given to a call replaces the one it was built with', () => {
+  let compared = 0;
+  for (let seed = 1; seed <= 300; seed++) {
+    const { docs, rows, windowDays } = matchFixture(seed);
+    const r = rng(seed * 7919);
+    const opts = windowDays === undefined ? {} : { windowDays };
+    const built = new Set(docs.filter(() => r() < 0.3).map((d) => d.id));
+    const match = F.invoiceMatcher(docs, { ...opts, linkedDocIds: built });
+    for (const tx of rows) {
+      const now = new Set(docs.filter(() => r() < 0.3).map((d) => d.id));
+      assert.deepEqual(match(tx, { linkedDocIds: now }), F.matchInvoice(tx, docs, { ...opts, linkedDocIds: now }), `seed ${seed}`);
+      assert.deepEqual(match(tx), F.matchInvoice(tx, docs, { ...opts, linkedDocIds: built }), `seed ${seed}`);
+      compared++;
+    }
+  }
+  assert.equal(compared, 3600);
+  const C = { name: 'Oficina Exemplo Lda', nif: '500000001', country: 'PT' };
+  const inv = doc('sale_invoice', '2026-11-20', [{ rate: 23, base: 100000 }], { id: 'moloni:FT 26/150', number: 'FT 26/150', party: C });
+  const tx = { date: '2026-11-21', amount: 123000, payee: 'TRF OFICINA EXEMPLO' };
+  const m = F.invoiceMatcher([inv]);
+  assert.deepEqual(m(tx).map((s) => s.id), ['moloni:FT 26/150']);
+  assert.deepEqual(m(tx, { linkedDocIds: new Set(['moloni:FT 26/150']) }), []);
+  assert.deepEqual(m(tx).map((s) => s.id), ['moloni:FT 26/150']); // a later call without one: the build-time set again
 });
