@@ -3437,17 +3437,23 @@ test('a sender over the invite cap loses an expired link before a live one', asy
   try {
     const owner = client(s.base);
     await owner('POST', '/api/register', { email: 'owner@example.com', password: 'longenough1' });
-    const first = await owner('POST', '/api/invites', { email: 'first@example.com' });
-    assert.equal(first.status, 200);
-    // 15 days later the first link has expired; then 49 more are made, and one past the cap.
-    const later = realNow() + 15 * 864e5;
-    Date.now = () => later;
-    await owner('POST', '/api/invites', { email: 'oldest-live@example.com' });
-    for (let i = 0; i < 49; i++) await owner('POST', '/api/invites', { email: `more-${i}@example.com` });
+    // The oldest link is still live; the expired one comes after it (made
+    // with the clock 15 days back, so its 14 days are already over).
+    assert.equal((await owner('POST', '/api/invites', { email: 'live-old@example.com' })).status, 200);
+    Date.now = () => realNow() - 15 * 864e5;
+    assert.equal((await owner('POST', '/api/invites', { email: 'expired@example.com' })).status, 200);
+    Date.now = realNow;
+    const before = (await owner('GET', '/api/invites')).body.items;
+    assert.deepEqual(before.map((i) => [i.email, i.status]), [['live-old@example.com', 'waiting'], ['expired@example.com', 'expired']]);
+    // Up to the cap, then one past it.
+    for (let i = 0; i < 48; i++) await owner('POST', '/api/invites', { email: `more-${i}@example.com` });
+    assert.equal((await owner('GET', '/api/invites')).body.invites.length, 50);
+    await owner('POST', '/api/invites', { email: 'one-more@example.com' });
     const list = (await owner('GET', '/api/invites')).body.invites;
     assert.equal(list.length, 50);
-    assert.ok(!list.includes('first@example.com'), 'the expired link went first');
-    assert.equal(list[0], 'oldest-live@example.com');
+    assert.ok(!list.includes('expired@example.com'), 'the expired link went first');
+    assert.equal(list[0], 'live-old@example.com', 'the oldest live link stays');
+    assert.equal(list[49], 'one-more@example.com');
   } finally {
     Date.now = realNow;
     await s.close();
