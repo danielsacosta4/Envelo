@@ -372,6 +372,15 @@ class HttpError extends Error {
   }
 }
 
+// A date a member of a share typed: a real day with a year from 1900 to 2200,
+// the range the owner's own transactions take (budget.js). The form's date
+// field takes a year like 0226, and one such row upsets every month's figures.
+function checkMemberDate(v) {
+  if (!realDate(v)) throw new HttpError(400, 'Date must be YYYY-MM-DD.');
+  const year = Number(v.slice(0, 4));
+  if (year < 1900 || year > 2200) throw new HttpError(400, 'Year must be between 1900 and 2200.');
+}
+
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 
 // Passwords: scrypt, run off the main thread so a login never stalls other
@@ -2299,7 +2308,7 @@ function createApp({
       if (!Number.isInteger(amount) || amount <= 0 || amount > MAX_MEMBER_CENTS) throw new HttpError(400, 'Enter an amount to add.');
       if (!sh.envelopeIds.includes(body?.envelopeId) || !budget.envelopes.some((e) => e.id === body.envelopeId)) throw new HttpError(400, 'Pick one of the shared envelopes.');
       if (!budget.accounts.some((a) => a.id === body?.accountId && !a.offBudget)) throw new HttpError(400, 'Pick the account the money went into.');
-      if (!realDate(body?.date)) throw new HttpError(400, 'Date must be YYYY-MM-DD.');
+      checkMemberDate(body?.date);
       budget.transactions.push({
         id: crypto.randomUUID(),
         date: body.date,
@@ -2330,7 +2339,7 @@ function createApp({
       if (req.method === 'POST' && sharedMatch[2] && !sharedMatch[3]) {
         const amount = Number(body?.amount);
         if (!Number.isInteger(amount) || amount <= 0 || amount > MAX_MEMBER_CENTS) throw new HttpError(400, 'Enter an amount.');
-        if (!realDate(body?.date)) throw new HttpError(400, 'Date must be YYYY-MM-DD.');
+        checkMemberDate(body?.date);
         if (!sh.envelopeIds.includes(body?.envelopeId)) throw new HttpError(400, 'Pick one of the shared envelopes.');
         if (!budget.accounts.some((a) => a.id === body?.accountId && !a.offBudget)) throw new HttpError(400, 'Pick an account.');
         let tx;

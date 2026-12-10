@@ -393,6 +393,38 @@ test('sharing envelopes: members see only those, and can add spending when allow
   }
 });
 
+test('a member cannot add money or spending with a mistyped year like 0226', async () => {
+  const s = await start();
+  try {
+    const owner = client(s.base);
+    const member = client(s.base);
+    await owner('POST', '/api/register', { email: 'owner@example.com', password: 'longenough1' });
+    await member('POST', '/api/register', { email: 'member@example.com', password: 'longenough1' });
+    await owner('PUT', '/api/budget', sharedBudget());
+    const id = (await owner('POST', '/api/shares', { member: 'member@example.com', envelopeIds: ['e1'], role: 'edit' })).body.share.id;
+    const before = (await owner('GET', '/api/budget')).body;
+    // The form's date field takes 0226; one such row made every month show year 226's figures.
+    for (const date of ['0226-10-06', '1899-12-31', '2201-01-01', '2226-10-06']) {
+      for (const route of ['money', 'transactions']) {
+        const r = await member('POST', `/api/shared/${id}/${route}`, { date, amount: 500, envelopeId: 'e1', accountId: 'a1', payee: 'Market' });
+        assert.equal(r.status, 400, `${route} ${date}`);
+        assert.equal(r.body.error, 'Year must be between 1900 and 2200.', `${route} ${date}`);
+      }
+    }
+    const after = (await owner('GET', '/api/budget')).body;
+    assert.equal(after.revision, before.revision);
+    assert.deepEqual(after.budget, before.budget);
+    // The first and last years allowed still work.
+    for (const date of ['1900-01-01', '2200-12-31']) {
+      for (const route of ['money', 'transactions']) {
+        assert.equal((await member('POST', `/api/shared/${id}/${route}`, { date, amount: 500, envelopeId: 'e1', accountId: 'a1', payee: 'Market' })).status, 201, `${route} ${date}`);
+      }
+    }
+  } finally {
+    await s.close();
+  }
+});
+
 test('open tabs get live events when the budget changes', async () => {
   const s = await start();
   try {
