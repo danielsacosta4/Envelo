@@ -352,3 +352,21 @@
 :root[data-style="studio"] .chart-svg:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 /* VIS-10: the Reports table fits on desktop: the envelope names wrap instead of widening the table. */
 #report .report-table :is(td, th):first-child { white-space: normal; min-width: 12ch; overflow-wrap: anywhere; }
+/* A11Y-11 (VIS-9): the recap banner's × keeps dark ink on the yellow in the dark theme too. */
+#recap-banner .icon { color: #161616; }
+/* A11Y-12 (VS-11): Classic small text at 4.5:1 on every light row tint; the dark theme keeps its colours. */
+:root[data-style="classic"] .stamp.done { color: #17744a; }
+:root[data-style="classic"] .stamp.over { color: #b8281a; }
+:root[data-style="classic"] .bottom-nav button.active { color: #c4351b; }
+:root[data-theme="dark"][data-style="classic"] .stamp.done { color: var(--fund-full); }
+:root[data-theme="dark"][data-style="classic"] .stamp.over { color: var(--bad); }
+:root[data-theme="dark"][data-style="classic"] .bottom-nav button.active { color: var(--coral); }
+@media (prefers-color-scheme: dark) {
+  :root[data-style="classic"]:not([data-theme="light"]) .stamp.done { color: var(--fund-full); }
+  :root[data-style="classic"]:not([data-theme="light"]) .stamp.over { color: var(--bad); }
+  :root[data-style="classic"]:not([data-theme="light"]) .bottom-nav button.active { color: var(--coral); }
+}
+@media print {
+  :root[data-theme="dark"][data-style="classic"] .stamp.done, :root[data-style="classic"]:not([data-theme="light"]) .stamp.done { color: #17744a; }
+  :root[data-theme="dark"][data-style="classic"] .stamp.over, :root[data-style="classic"]:not([data-theme="light"]) .stamp.over { color: #b8281a; }
+}

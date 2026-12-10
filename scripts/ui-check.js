@@ -7761,6 +7761,75 @@ check('a11y-auth-switch', async (page, ctx) => {
   }
 });
 
+// Text contrast (A11Y-12, VS-11, A11Y-11, VIS-9) on every page, plus the recap, and the non-text
+// colours: partly funded bars (A11Y-13), chart series (VS-13) and the recap banner's ×.
+const a11yTextScan = () => {
+  const parse = (c) => { const m = c.match(/[\d.]+/g).map(Number); return { r: m[0], g: m[1], b: m[2], a: m.length > 3 ? m[3] : 1 }; };
+  const over = (f, b) => ({ r: f.r * f.a + b.r * (1 - f.a), g: f.g * f.a + b.g * (1 - f.a), b: f.b * f.a + b.b * (1 - f.a), a: 1 });
+  const lum = (c) => [c.r, c.g, c.b].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const ratio = (a, b) => { const x = lum(a); const y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const bgOf = (el) => { const chain = []; for (let e = el; e; e = e.parentElement) chain.push(getComputedStyle(e)); let bg = { r: 255, g: 255, b: 255, a: 1 }; for (let i = chain.length - 1; i >= 0; i--) { const c = parse(chain[i].backgroundColor); if (c.a > 0) bg = over(c, bg); } return bg; };
+  const opac = (el) => { let o = 1; for (let e = el; e; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity); return o; };
+  const out = [];
+  const seen = new Set();
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let n;
+  while ((n = w.nextNode())) {
+    const el = n.parentElement;
+    if (!n.textContent.trim() || !el || seen.has(el) || !el.getClientRects().length) continue;
+    // Not shown, decorative or a logotype (WCAG 1.4.3 exempts brand names).
+    if (el.closest('[hidden], script, style, .sr-only, [inert], svg, dialog:not([open]), .side-brand, [aria-hidden="true"], [disabled], [aria-disabled="true"]')) continue;
+    const cs = getComputedStyle(el);
+    const o = opac(el);
+    if (cs.visibility === 'hidden' || o === 0) continue;
+    let hasImg = false;
+    for (let e = el; e; e = e.parentElement) if (getComputedStyle(e).backgroundImage !== 'none') { hasImg = true; break; }
+    seen.add(el);
+    const bg = bgOf(el);
+    const fg = parse(cs.color); fg.a *= o;
+    const rt = ratio(over(fg, bg), bg);
+    const px = parseFloat(cs.fontSize); const bold = parseInt(cs.fontWeight, 10) >= 700;
+    const need = px >= 24 || (px >= 18.66 && bold) ? 3 : 4.5;
+    if (rt < need - 0.005 && !hasImg) out.push(`"${n.textContent.trim().slice(0, 24)}" ${rt.toFixed(2)}:1 (${px}px, needs ${need})`);
+    else if (rt < need - 0.005 && hasImg) out.push(`"${n.textContent.trim().slice(0, 24)}" on an image/gradient ${rt.toFixed(2)}:1`);
+  }
+  return out;
+};
+check('a11y-contrast', async (page, ctx) => {
+  if (ctx.width === 1000 && ctx.theme === 'dark') return;
+  const scan = async (where) => (await page.evaluate(`(${a11yTextScan.toString()})()`)).map((s) => `${where}: ${s}`);
+  const bad = await scan(ctx.view);
+  const nonText = await page.evaluate((fn) => {
+    const ratio = new Function(`return (${fn})()`)();
+    const out = [];
+    const surf = (el) => { for (let q = el; q; q = q.parentElement) { const b = getComputedStyle(q).backgroundColor; if (!/rgba\(.*, 0\)$/.test(b) && b !== 'transparent') return b; } return 'rgb(255, 255, 255)'; };
+    for (const bar of document.querySelectorAll('#view-budget:not([hidden]) .tbar.fund-partial')) {
+      const fill = getComputedStyle(bar.querySelector('i')).backgroundColor;
+      const track = surf(bar);
+      const card = surf(bar.parentElement);
+      if (ratio(fill, track) < 3 || ratio(fill, card) < 3) { out.push(`partly funded bar ${fill}: ${ratio(fill, track).toFixed(2)} on its track, ${ratio(fill, card).toFixed(2)} on the card`); break; }
+    }
+    if (!document.getElementById('view-reports').hidden) {
+      const card = surf(document.querySelector('#view-reports .card'));
+      for (let k = 1; k <= 7; k++) {
+        const p = document.createElement('i'); p.style.color = `var(--series-${k})`; document.querySelector('#view-reports .card').appendChild(p);
+        const c = getComputedStyle(p).color; p.remove();
+        if (ratio(c, card) < 3) out.push(`chart series ${k} ${c} is ${ratio(c, card).toFixed(2)}:1 on the card`);
+      }
+    }
+    return out;
+  }, contrastFn.toString());
+  bad.push(...nonText);
+  if (ctx.view === 'reports' && ctx.width !== 1000) {
+    await page.click('#view-reports [data-action="open-recap"]');
+    await page.waitForFunction(() => !document.getElementById('view-recap').hidden, null, { timeout: 3000 });
+    await page.waitForTimeout(200);
+    bad.push(...await scan('recap'));
+    await a11yClickView(page, 'reports');
+  }
+  if (bad.length) throw new Error(bad.slice(0, 6).join('; ') + (bad.length > 6 ? ` (+${bad.length - 6} more)` : ''));
+});
+
 // VIS-10 + A11Y-5: the Reports table fits on desktop; the tables that can scroll sideways are
 // named regions the keyboard can reach.
 check('a11y-report-table', async (page, ctx) => {
@@ -7798,6 +7867,28 @@ check('a11y-charts', async (page, ctx) => {
   await page.evaluate(() => document.activeElement && document.activeElement.blur());
   if (await page.evaluate(() => { const t = document.getElementById('chart-tip'); return t && !t.hidden; })) bad.push('the values stay shown after the chart loses focus');
   if (bad.length) throw new Error(bad.join('; '));
+});
+
+// Parked 0.4.1 minor: the Assigned field of a funded envelope shows a 3:1 focus indicator in every
+// style and theme (an outline, a ring or a border), read once its transition has run.
+check('a11y-fund-full-focus', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width === 1000) return;
+  const sel = '#envelope-rows input.amt.fund-full';
+  if (!await page.locator(sel).count()) throw new Error('fixture: no funded envelope shown');
+  await page.keyboard.press('Shift');
+  await page.locator(sel).first().focus();
+  await page.waitForTimeout(300);
+  const r = await page.evaluate((fn) => {
+    const ratio = new Function(`return (${fn})()`)();
+    const el = document.activeElement; const cs = getComputedStyle(el);
+    let surf = 'rgb(255, 255, 255)';
+    for (let q = el.parentElement; q; q = q.parentElement) { const b = getComputedStyle(q).backgroundColor; if (!/rgba\(.*, 0\)$/.test(b) && b !== 'transparent') { surf = b; break; } }
+    const shadow = cs.boxShadow === 'none' ? null : (cs.boxShadow.match(/rgba?\([^)]*\)/) || [null])[0];
+    const ring = cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0 ? ratio(cs.outlineColor, surf) : 0;
+    return { best: Math.max(ring, shadow ? ratio(shadow, surf) : 0, ratio(cs.borderBottomColor, surf)), cs: `${cs.outlineStyle} ${cs.outlineColor} / ${cs.boxShadow}`, surf };
+  }, contrastFn.toString());
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  if (r.best < 3) throw new Error(`focused funded Assigned field: best indicator ${r.best.toFixed(2)}:1 (${r.cs} on ${r.surf})`);
 });
 
 async function main() {

@@ -15,7 +15,7 @@
   --edge: #d5d1c6; --shadow: transparent; --field: #ffffff;
   --good: #17744a; --bad: #d02a1a; --amber: #e0a100;
   --yellow: #fff1bd; --tile: #f6f4ee; --flash: #e3f5eb; --mint: #f1f8f4; --goal-card: #e3f5eb; --loan-card: #ece8fb;
-  --fund-full: #1f8a5b; --fund-partial: #e0a100; --fund-none: #d02a1a; --chip-ok-bg: #1f8a5b;
+  --fund-full: #1f8a5b; --fund-partial: #a87300; --fund-none: #d02a1a; --chip-ok-bg: #1f8a5b;
   --pop-shadow: 0 12px 40px rgba(22, 23, 26, .16), 0 2px 8px rgba(22, 23, 26, .06);
   /* Focus colour: a deeper coral, so the ring is 3:1 or better on the page ground, group headers, banners and tinted cards, light and dark. */
   --focus-c: #d93a1a;

@@ -10,12 +10,12 @@
 
 :root {
   --bw: 3px; --bw-thin: 2px; --shadow-x: 4px; --shadow-y: 4px; --radius: 0px; --radius-lg: 0px;
-  --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #eda100;
-  --series-5: #e87ba4; --series-6: #008300; --series-7: #6250d6;
+  --series-1: #2a78d6; --series-2: #eb6834; --series-3: #12895f; --series-4: #b57a00;
+  --series-5: #c94f80; --series-6: #008300; --series-7: #6250d6;
   --paper: #f4efe4; --card: #fffdf8; --card-2: #f7f2e8; --ink: #161616; --muted: #6b655a; --rule: #d8cfbb;
   --edge: #161616; --shadow: #161616; --field: #fff;
   --coral: #ff5a3c; --yellow: #ffd23f; --good: #1f7a50; --bad: #d7301f; --amber: #ffb000;
-  --fund-full: #1f8a5b; --fund-partial: #e6a000; --fund-none: #ff5a3c;
+  --fund-full: #1f8a5b; --fund-partial: #a87300; --fund-none: #ff5a3c;
   --flash: #b6f0cc; --chip-ok-bg: #1f8a5b; --tile: #fffdf8; --goal-card: #6fdcae; --loan-card: #c9b8ff; --mint: #dcf7eb;
   --row-pad: 13px; --row-font: 17px;
   --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -244,7 +244,7 @@ label.check input { margin-top: 1px; flex: none; }
 .gh .tot.neg { color: #8a1a10; }
 .gh .g-act { text-align: right; }
 .gh .g-act .icon-text { color: #161616; opacity: 0; transition: opacity .15s; }
-.gh:hover .g-act .icon-text, .gh:focus-within .g-act .icon-text { opacity: .8; }
+.gh:hover .g-act .icon-text, .gh:focus-within .g-act .icon-text { opacity: 1; }
 :root[data-theme="dark"] .gh, :root[data-theme="dark"] .gh .tot.neg { color: #fff; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .gh, :root:not([data-theme="light"]) .gh .tot.neg { color: #fff; } :root:not([data-theme="light"]) .gh .g-act .icon-text { color: #fff; } }
 :root[data-theme="dark"] .gh .g-act .icon-text { color: #fff; }
@@ -572,8 +572,8 @@ table.register td.neg { color: var(--bad); }
 /* Recap */
 .recap { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 24px; }
 .recap > * { grid-column: span 2; }
-.recap .hero-card { grid-column: 1 / -1; background: var(--coral); color: #fff; background-image: radial-gradient(rgba(0,0,0,.13) 1.2px, transparent 1.5px); background-size: 9px 9px; }
-.recap .hero-card h2 { color: var(--yellow); }
+.recap .hero-card { grid-column: 1 / -1; background: var(--coral); color: #161616; background-image: radial-gradient(rgba(0,0,0,.13) 1.2px, transparent 1.5px); background-size: 9px 9px; }
+.recap .hero-card h2 { color: #161616; }
 .recap-title { font: var(--display-style) var(--display-weight) 64px/1 var(--font-num); letter-spacing: var(--display-track); margin: 4px 0 8px; text-shadow: var(--shadow-x) var(--shadow-y) 0 #161616; }
 .recap .wide { grid-column: span 3; }
 .recap .full { grid-column: 1 / -1; }
@@ -627,8 +627,8 @@ table.register td.neg { color: var(--bad); }
 .milestones { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .milestones li { border: calc(var(--bw-thin) * 1.25) solid var(--rule); padding: 6px 8px; font-size: 12px; color: var(--muted); }
 .milestones li b { display: block; font: var(--display-style) 700 20px/1.1 var(--font-num); color: var(--ink); }
-.milestones li.hit { border-color: var(--edge); background: var(--fund-full); color: #fff; transform: rotate(-1.5deg); box-shadow: calc(var(--shadow-x) * 0.75) calc(var(--shadow-y) * 0.75) 0 var(--shadow); }
-.milestones li.hit b { color: #fff; }
+.milestones li.hit { border-color: var(--edge); background: var(--good); color: var(--paper); transform: rotate(-1.5deg); box-shadow: calc(var(--shadow-x) * 0.75) calc(var(--shadow-y) * 0.75) 0 var(--shadow); }
+.milestones li.hit b { color: var(--paper); }
 /* Phones: two milestones a row, so an amount such as €10,000.00 fits its tile (as in Studio). */
 @media (max-width: 480px) { .milestones { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .goal-forecast p { margin: 0; font-size: 14px; line-height: 1.5; }
@@ -824,7 +824,7 @@ input.amt.pulse { animation: pulse-in .5s cubic-bezier(.3,1.5,.5,1); }
   .group { box-shadow: calc(var(--shadow-x) * 1.25) calc(var(--shadow-y) * 1.25) 0 var(--shadow); }
   .gh { grid-template-columns: minmax(0, 1fr) auto auto; padding: 10px 14px; }
   .gh .tot:not(.tot-avail) { display: none; }
-  .gh .g-act .icon-text { opacity: .8; }
+  .gh .g-act .icon-text { opacity: 1; }
   .group-toggle { font-size: 15px; }
   .env { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; padding: 12px 14px; }
   .env > .env-cell, .env > .fund-cell { grid-column: 1 / -1; }
