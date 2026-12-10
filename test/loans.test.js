@@ -138,3 +138,26 @@ test('interest paid: without a Starting balance the money drawn before the first
   const plain = [{ amount: -1000000, date: '2026-01-05', payee: 'Car dealer' }, ...txs.slice(1), topUp];
   assert.equal(L.loanStatus(loan, plain, { today: '2026-07-10' }).interestPaid, 23879);
 });
+
+test('interest paid: a loan paid out in parts, one after the first repayment, is still the loan itself (FINAL I1, re-review O1)', () => {
+  // No Starting balance; 10,000.00 at 6% paid out as 6,000.00 on 5 Jan and 4,000.00 on 20 Mar, both
+  // as transfers to Checking, with 50.00 repaid on the 5th of each month from February: 259.10 in all.
+  const loan = { rate: 6, payment: 5000, original: 1000000, startDate: '2026-01-05' };
+  const txs = [{ amount: -600000, date: '2026-01-05', transferId: 'T0', payee: 'Transfer to Checking' }];
+  let owed = 600000;
+  let interest = 0;
+  for (let i = 0; i < 6; i++) {
+    const m = `2026-${String(i + 2).padStart(2, '0')}`;
+    const due = Math.round((owed * 6) / 1200);
+    interest += due;
+    owed += due - 5000;
+    txs.push({ amount: -due, date: `${m}-04`, payee: 'Interest', adjustment: true });
+    txs.push({ amount: 5000, date: `${m}-05`, transferId: `P${i}`, payee: 'Transfer from Checking' });
+    if (m === '2026-03') {
+      owed += 400000;
+      txs.push({ amount: -400000, date: '2026-03-20', transferId: 'T1', payee: 'Transfer to Checking' });
+    }
+  }
+  assert.equal(interest, 25910);
+  assert.equal(L.loanStatus(loan, txs, { today: '2026-08-01' }).interestPaid, 25910);
+});

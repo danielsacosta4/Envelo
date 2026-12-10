@@ -135,8 +135,11 @@
     const starts = transactions.filter((t) => t.payee === 'Starting balance' && !t.transferId);
     // Money drawn on the loan later (a top-up, a refinance) raises what is owed
     // but is not interest, so it is added to what was owed at the start.
-    // Without a Starting balance the account opened at 0, so money drawn before
-    // the first repayment is the loan itself (at least the original amount).
+    // Without a Starting balance the account opened at 0. When the loan money
+    // left it by transfer before the first repayment, every transfer drawn is
+    // the loan (paid out in parts, perhaps), up to at least the original amount;
+    // when nothing was drawn by transfer before then (the loan was a plain row),
+    // a transfer drawn after the first repayment is a top-up on top of it.
     const drawdowns = transactions.filter((t) => t.amount < 0 && t.transferId);
     const sum = (list) => -list.reduce((s, t) => s + t.amount, 0);
     let openingOwed;
@@ -144,7 +147,8 @@
     else if (original) {
       const firstPaid = transactions.filter((t) => t.amount > 0).reduce((d, t) => (!d || t.date < d ? t.date : d), null);
       const later = (t) => firstPaid !== null && t.date > firstPaid;
-      openingOwed = Math.max(original, sum(drawdowns.filter((t) => !later(t)))) + sum(drawdowns.filter(later));
+      const before = sum(drawdowns.filter((t) => !later(t)));
+      openingOwed = before > 0 ? Math.max(original, sum(drawdowns)) : original + sum(drawdowns.filter(later));
     } else openingOwed = original;
     const interestPaid = original ? Math.max(0, Math.min(paidIn, paidIn - (openingOwed - owed))) : null;
     if (owed <= 0) {
