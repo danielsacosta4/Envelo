@@ -6074,10 +6074,13 @@ async function ownTabs(page, prefix, mode = {}, again = null) {
   const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
   await withoutLocks(context, mode);
   await context.addCookies(u.cookieFor(api));
-  const failPuts = (p) => p.route(/\/api\/budget/, (r) => (r.request().method() === 'PUT' ? r.abort('connectionreset') : r.continue()));
+  // unroute removes a route only when given the same matcher: failPuts and unfail share this one.
+  const budgetUrl = /\/api\/budget/;
+  const failPuts = (p) => p.route(budgetUrl, (r) => (r.request().method() === 'PUT' ? r.abort('connectionreset') : r.continue()));
+  const unfail = (p) => p.unroute(budgetUrl); // the tab's saves reach the server again
   const ready = async (p) => { await p.waitForSelector('#app:not([hidden])', { timeout: 8000 }); await p.waitForTimeout(500); };
   return {
-    u, api, context, failPuts, ready,
+    u, api, context, failPuts, unfail, ready,
     // A tab; `failing`: its saves fail (no connection to the server).
     open: async ({ failing = false, init = null } = {}) => {
       const p = await context.newPage();
@@ -6247,7 +6250,7 @@ check('closed-tab-leaves-no-stale-copy', async (page, ctx, mode = {}) => {
     await t.closeFailing(C);
     await t.set(Bt, 'Rent', '333');
     await Bt.waitForTimeout(1200);
-    await Bt.unroute('**/api/budget');
+    await t.unfail(Bt);
     await Bt.evaluate(() => window.dispatchEvent(new Event('online')));
     await Bt.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent), null, { timeout: 8000 })
       .catch(() => { throw new Error('the tab did not save once back online'); });
@@ -6322,7 +6325,7 @@ check('reload-after-failed-save-leaves-no-copy', async (page, ctx, mode = {}) =>
     await A.waitForTimeout(1200);
     // Its last save on the way out fails too; the reloaded page reaches the server.
     await A.evaluate(() => { const f = window.fetch; window.fetch = (url, o) => (o && o.method === 'PUT' ? Promise.reject(new TypeError('Failed to fetch')) : f(url, o)); });
-    await A.unroute('**/api/budget');
+    await t.unfail(A);
     await A.reload();
     await t.ready(A);
     await A.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent), null, { timeout: 8000 })
@@ -6372,7 +6375,7 @@ check('duplicate-tab-keeps-originals-edit', async (page, ctx, mode = {}) => {
     await A.waitForTimeout(1200);
     await t.closeFailing(A);
     if (!await t.holding(D, 'Rent', 44400)) throw new Error("the original tab's unsent Rent 444 is in no copy once it is closed");
-    await D.unroute('**/api/budget');
+    await t.unfail(D);
     await D.evaluate(() => window.dispatchEvent(new Event('online')));
     await D.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent), null, { timeout: 8000 })
       .catch(() => { throw new Error('the duplicate did not save once back online'); });
@@ -6402,7 +6405,7 @@ check('duplicate-tab-signed-out-keeps-edit', async (page, ctx, mode = {}) => {
     const D = await t.open({ failing: true, init: `try { sessionStorage.setItem('envelo.tab', ${JSON.stringify(id)}); } catch (e) { /* blocked */ }` });
     await t.set(D, 'Eating out', '555');
     await D.waitForTimeout(1500);
-    await D.unroute('**/api/budget');
+    await t.unfail(D);
     await D.route('**/api/budget', (r) => (r.request().method() === 'PUT' ? r.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"Not signed in."}' }) : r.continue()));
     await D.evaluate(() => window.dispatchEvent(new Event('online')));
     await D.waitForSelector('#auth:not([hidden])', { timeout: 9000 }).catch(() => { throw new Error('the duplicate did not show the sign-in screen after a 401'); });
@@ -6465,7 +6468,7 @@ check('waiting-tab-stores-copy-again', async (page, ctx, mode = {}) => {
     B.setAssigned(other, t.u.month, t.u.ids.Rent, 11100);
     const put = await fetch(`${t.api}/api/budget`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: t.u.cookie, Origin: t.api, 'If-Match': String(s.revision) }, body: JSON.stringify(other) });
     if (put.status !== 200) throw new Error(`the other device's save: ${put.status}`);
-    await Bt.unroute('**/api/budget');
+    await t.unfail(Bt);
     await Bt.evaluate(() => window.dispatchEvent(new Event('online')));
     await Bt.waitForFunction(() => document.getElementById('conflict-dialog').open, null, { timeout: 9000 })
       .catch(() => { throw new Error('the tab was not asked which version to keep'); });
