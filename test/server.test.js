@@ -2614,3 +2614,31 @@ test('a burst of sign-ins from many addresses does not hold up the app\'s own fi
     await s.close();
   }
 });
+
+test('a sign-in body over 64 KB is refused before it is read; the server sets connection limits', async () => {
+  const s = await start();
+  try {
+    const http = require('node:http');
+    // Says 5 MB, sends 1 KB, and waits for the answer.
+    const status = await new Promise((resolve) => {
+      const req = http.request({
+        host: '127.0.0.1', port: Number(new URL(s.base).port), method: 'POST', path: '/api/login', agent: false,
+        headers: { 'Content-Type': 'application/json', 'Content-Length': 5 * 1024 * 1024 },
+      }, (res) => { res.resume(); resolve(res.statusCode); req.destroy(); });
+      req.on('error', () => {});
+      req.write(`{"email":"x@example.com","password":"${'x'.repeat(1000)}`);
+      setTimeout(() => { resolve('no answer'); req.destroy(); }, 3000).unref();
+    });
+    assert.equal(status, 413);
+    const over = await fetch(`${s.base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'x@example.com', password: 'x'.repeat(70 * 1024) }) });
+    assert.equal(over.status, 413);
+    assert.equal((await fetch(`${s.base}/api/health`)).status, 200);
+  } finally {
+    await s.close();
+  }
+  const app = createApp({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-test-')), publicDir: ROOT });
+  assert.ok(app.maxConnections >= 1000 && app.maxConnections <= 10000, String(app.maxConnections));
+  assert.ok(app.headersTimeout > 0 && app.headersTimeout <= 30000, String(app.headersTimeout));
+  assert.ok(app.requestTimeout > 0 && app.requestTimeout <= 300000, String(app.requestTimeout));
+  app.close();
+});

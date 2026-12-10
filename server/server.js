@@ -28,7 +28,16 @@ const VERSION = (() => {
 const COOKIE = 'envelo_session';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SESSION_MS = 30 * DAY_MS;
-const MAX_BODY_BYTES = 5 * 1024 * 1024;
+// Every JSON request except a whole budget is small (sign-in, two-step codes,
+// settings): anything bigger, even from someone not signed in, is refused
+// before it is held in memory.
+const MAX_BODY_BYTES = 64 * 1024;
+// Connections: plenty for every live-update stream (STREAMS_TOTAL) and the
+// requests beside them. Request headers must arrive within 20 seconds; a whole
+// request (a large budget or import on a slow line) within 5 minutes.
+const MAX_CONNECTIONS = 2000;
+const HEADERS_TIMEOUT_MS = 20 * 1000;
+const REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
 // A whole budget: about 150,000 transactions. A reverse proxy in front needs
 // a body limit at least this big (nginx: client_max_body_size 50m).
 const MAX_BUDGET_BYTES = 50 * 1024 * 1024;
@@ -1003,6 +1012,8 @@ function createApp({
     const tooLarge = () => new HttpError(413, limit === MAX_BUDGET_BYTES
       ? `This budget is too large to save (the limit is ${Math.round(limit / 1048576)} MB).`
       : 'Request is too large.');
+    // A body that says it is too large is refused before any of it is read.
+    if (Number(req.headers['content-length']) > limit) throw tooLarge();
     return new Promise((resolve, reject) => {
       const chunks = [];
       let size = 0;
@@ -2346,6 +2357,9 @@ function createApp({
       }
     });
   });
+  server.maxConnections = MAX_CONNECTIONS;
+  server.headersTimeout = HEADERS_TIMEOUT_MS;
+  server.requestTimeout = REQUEST_TIMEOUT_MS;
 
   server.on('close', () => {
     clearInterval(heartbeat);
