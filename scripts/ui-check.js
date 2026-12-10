@@ -4031,8 +4031,9 @@ const registerScroll = (page) => page.evaluate(() => {
 });
 
 // I30: deleting from the transaction drawer puts focus where deleting the row from its list would:
-// the next row's ×, else the one before; never <body>. With the mouse it does not scroll the page,
-// even when that × is below the fold; nor does a mouse click on a row's own ×.
+// from the keyboard the next row's ×, else the one before; never <body>. With the mouse (final
+// review A-I1) it goes to the register's table, never another row's ×, and does not scroll the
+// page, even when the next row is below the fold; nor does a mouse click on a row's own ×.
 check('drawer-delete-focus', async (page, ctx) => {
   if (!MATCH_ONCE(ctx)) return;
   const mock = await openBigAccount(page, 60);
@@ -4063,6 +4064,11 @@ check('drawer-delete-focus', async (page, ctx) => {
     const f = await focusedControl(page);
     if (f.rows !== 'register-rows' || f.action !== 'delete-tx' || f.id !== want) throw new Error(`${what}: focus is ${JSON.stringify(f)}, expected the delete button of ${want}`);
   };
+  const expectOnTable = async (ids, i, what) => {
+    if ((await registerDeleteIds(page)).includes(ids[i])) throw new Error(`${what}: the transaction was not deleted`);
+    const f = await page.evaluate(() => { const el = document.activeElement; return { tag: el.tagName, action: el.dataset.action || '', id: el.dataset.id || '', table: el.contains(document.getElementById('register-rows')) }; });
+    if (f.tag !== 'TABLE' || !f.table) throw new Error(`${what}: focus is ${JSON.stringify(f)}, expected the register's table`);
+  };
   try {
     // Keyboard, on the second row.
     let ids = await registerDeleteIds(page);
@@ -4070,7 +4076,7 @@ check('drawer-delete-focus', async (page, ctx) => {
     await drawerDelete(ids[1], 'keyboard');
     await expectFocus(ids, 1, 'keyboard delete from the drawer');
     // Mouse, on a row cut in half by the bottom of the window: the next row's × takes its place,
-    // half hidden, and focusing it must not scroll it into view.
+    // half hidden. Focus goes to the table, and that must not scroll either.
     // Scrolls the row's × to sit across the bottom of the window; returns the middle of its visible half.
     const cutByFold = (id) => page.evaluate((x) => {
       const del = document.querySelector(`#register-rows [data-action="delete-tx"][data-id="${x}"]`);
@@ -4083,7 +4089,7 @@ check('drawer-delete-focus', async (page, ctx) => {
     const i = 15;
     if (!await cutByFold(ids[i])) throw new Error('fixture: the row is not cut by the bottom of the window');
     const s = await drawerDelete(ids[i], 'mouse');
-    await expectFocus(ids, i, 'mouse delete from the drawer');
+    await expectOnTable(ids, i, 'mouse delete from the drawer');
     if (s.after !== s.before) throw new Error(`a mouse delete from the drawer scrolled the page (${s.before} -> ${s.after})`);
     // The same from the list: a mouse click on the visible half of a row's own ×.
     ids = await registerDeleteIds(page);
@@ -4094,7 +4100,7 @@ check('drawer-delete-focus', async (page, ctx) => {
     await page.mouse.click(at.x, at.y);
     await page.waitForFunction((x) => !document.querySelector(`#register-rows [data-action="delete-tx"][data-id="${x}"]`), ids[j], { timeout: 3000 });
     await page.waitForTimeout(100);
-    await expectFocus(ids, j, "mouse click on a row's ×");
+    await expectOnTable(ids, j, "mouse click on a row's ×");
     const after = await registerScroll(page);
     if (after !== before) throw new Error(`a mouse click on a row's × scrolled the page (${before} -> ${after})`);
     // The last row: the one before it.
@@ -4106,9 +4112,9 @@ check('drawer-delete-focus', async (page, ctx) => {
   }
 });
 
-// The drawer's Delete on a scheduled bill does the same: focus goes to the next bill's ×, else
-// the one before, else the page's heading when the list itself goes away; never <body>. With the
-// mouse it does not scroll the page.
+// The drawer's Delete on a scheduled bill does the same: from the keyboard focus goes to the next
+// bill's ×, else the one before, else the page's heading when the list itself goes away; never
+// <body>. With the mouse it goes to the list, never another bill's ×, and does not scroll the page.
 check('drawer-delete-rule-focus', async (page, ctx) => {
   if (!MATCH_ONCE(ctx)) return;
   const mock = await ledgerMock(page, { rules: 6 });
@@ -4160,12 +4166,14 @@ check('drawer-delete-rule-focus', async (page, ctx) => {
     ids = await ruleIds('recurring-list');
     await drawerDelete('recurring-list', ids[ids.length - 1], 'keyboard');
     await expectNext('recurring-list', ids, ids.length - 1, 'keyboard delete of the last scheduled bill');
-    // Budget page, "Coming up" card: the mouse does not scroll.
+    // Budget page, "Coming up" card: the mouse puts focus on the list and does not scroll.
     await showView('budget');
     ids = await ruleIds('upcoming-list');
     if (ids.length < 4) throw new Error(`fixture: the Coming up card shows ${ids.length} bills`);
     const s = await drawerDelete('upcoming-list', ids[2], 'mouse');
-    await expectNext('upcoming-list', ids, 2, 'mouse delete of a scheduled bill');
+    if ((await ruleIds('upcoming-list')).includes(ids[2])) throw new Error('mouse delete of a scheduled bill: it was not deleted');
+    const fm = await focused();
+    if (fm.tag !== 'UL' || fm.list !== 'upcoming-list') throw new Error(`mouse delete of a scheduled bill: focus is ${JSON.stringify(fm)}, expected the Coming up list`);
     if (s.after !== s.before) throw new Error(`a mouse delete of a scheduled bill scrolled the page (${s.before} -> ${s.after})`);
     // The last bill on the card: the card goes away, and focus goes to the page's heading.
     for (ids = await ruleIds('upcoming-list'); ids.length > 1; ids = await ruleIds('upcoming-list')) await drawerDelete('upcoming-list', ids[0], 'keyboard');
@@ -4210,6 +4218,80 @@ check('delete-hold-enter-once', async (page, ctx) => {
   } finally {
     await mock.done();
   }
+});
+
+// Final review A-I1 and A-m1: a mouse click on a row's × (account register, Transactions), on the
+// drawer's Delete (a transaction or a scheduled bill) or on "Show more" leaves no unseen focus on
+// another row's button, so a following Space (to scroll) deletes or opens nothing more.
+check('click-delete-then-space-once', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await ledgerMock(page, { rows: 250, rules: 4 });
+  const idsIn = (list, action) => page.$$eval(`#${list} [data-action="${action}"]`, (els) => [...new Set(els.map((e) => e.dataset.id))]);
+  const stray = () => page.evaluate(() => {
+    const a = document.activeElement;
+    return a && a.dataset && a.dataset.action ? `${a.tagName}[${a.dataset.action}] ${a.dataset.id || ''}` : '';
+  });
+  const showView = async (v) => {
+    await page.evaluate((x) => { const els = [...document.querySelectorAll(`[data-view="${x}"]`)]; (els.find((e) => e.offsetParent) || els[0]).click(); }, v);
+    await page.waitForFunction((x) => !document.getElementById(`view-${x}`).hidden, v, { timeout: 3000 });
+    await page.waitForTimeout(150);
+  };
+  const bad = [];
+  // Clicks `clicker`, which deletes `id` from `list` (a transfer takes its other leg with it), then
+  // presses Space: focus is on no other action, nothing more is deleted and no drawer opens.
+  const clickThenSpace = async (what, list, action, id, clicker) => {
+    await clicker();
+    await page.waitForFunction(([l, a, x]) => !document.querySelector(`#${l} [data-action="${a}"][data-id="${x}"]`) && !document.querySelector('dialog[open]'), [list, action, id], { timeout: 3000 });
+    await page.waitForTimeout(100);
+    const s = await stray();
+    if (s) bad.push(`${what}: focus is on ${s}`);
+    const clicked = await idsIn(list, action);
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(300);
+    const left = new Set(await idsIn(list, action));
+    const more = clicked.filter((x) => !left.has(x));
+    if (more.length) bad.push(`${what}, then Space: ${more.length} more deleted (${more.join(', ')})`);
+    if (await page.$('dialog[open]')) { bad.push(`${what}, then Space: a dialog opened`); await page.keyboard.press('Escape'); }
+  };
+  const drawerDelete = (list, opener, id) => async () => {
+    await page.click(`#${list} [data-action="${opener}"][data-id="${id}"]`);
+    await page.waitForSelector('#tx-dialog[open] #tx-delete:not([hidden])', { timeout: 3000 });
+    await page.click('#tx-delete');
+  };
+  try {
+    await page.evaluate((id) => document.querySelector(`[data-action="open-account"][data-id="${id}"]`).click(), mock.id);
+    await page.waitForFunction(() => !document.getElementById('view-account').hidden, null, { timeout: 3000 });
+    let ids = await idsIn('register-rows', 'delete-tx');
+    if (ids.length !== 200) throw new Error(`fixture: the register shows ${ids.length} rows`);
+    await clickThenSpace("register: a click on a row's ×", 'register-rows', 'delete-tx', ids[2],
+      () => page.click(`#register-rows [data-action="delete-tx"][data-id="${ids[2]}"]`));
+    ids = await idsIn('register-rows', 'delete-tx');
+    await clickThenSpace("register: the drawer's Delete clicked", 'register-rows', 'delete-tx', ids[3], drawerDelete('register-rows', 'edit-tx', ids[3]));
+    // Show more, clicked: then Space opens no drawer.
+    await page.click('#register-more');
+    await page.waitForFunction(() => document.querySelectorAll('#register-rows [data-action="delete-tx"]').length > 200, null, { timeout: 3000 });
+    const s = await stray();
+    if (s) bad.push(`a click on Show more: focus is on ${s}`);
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(300);
+    if (await page.$('dialog[open]')) { bad.push('a click on Show more, then Space: a dialog opened'); await page.keyboard.press('Escape'); }
+    // Transactions.
+    await showView('search');
+    ids = await idsIn('search-rows', 'delete-tx');
+    if (ids.length < 5) throw new Error(`fixture: Transactions shows ${ids.length} rows`);
+    await clickThenSpace("Transactions: a click on a row's ×", 'search-rows', 'delete-tx', ids[1],
+      () => page.click(`#search-rows [data-action="delete-tx"][data-id="${ids[1]}"]`));
+    // A scheduled bill, from the drawer.
+    await showView('accounts');
+    ids = await idsIn('recurring-list', 'remove-recurring');
+    if (ids.length < 4) throw new Error(`fixture: ${ids.length} scheduled bills`);
+    await clickThenSpace("scheduled bills: the drawer's Delete clicked", 'recurring-list', 'remove-recurring', ids[1], drawerDelete('recurring-list', 'edit-rule', ids[1]));
+  } finally {
+    await savedToMock(page);
+    await showView('budget'); // the reload opens the page it is on
+    await mock.done();
+  }
+  if (bad.length) throw new Error(bad.join('; '));
 });
 
 // Tables and headings the app focuses itself (tabindex="-1") show no ring after a mouse action, and

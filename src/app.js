@@ -1451,7 +1451,17 @@
         <button type="button" class="btn sm" id="register-more">Show ${Math.min(REGISTER_PAGE, total - shown).toLocaleString()} more</button>
         <span class="hint">Showing the newest ${shown.toLocaleString()} of ${total.toLocaleString()}</span></td></tr>`;
   }
-  // "Show more" adds the next (older) rows under the ones shown, and focus moves to the first of them.
+  // A click from a mouse, a pen or a touch (not Enter or Space on the focused button).
+  const byPointer = (ev) => !!ev && (ev.detail > 0 || !!ev.pointerType);
+  // Focus a list's table (or the list itself) without making it a tab stop.
+  function focusList(list, preventScroll) {
+    const box = list.closest('table') || list;
+    box.tabIndex = -1;
+    box.focus({ preventScroll });
+  }
+  // "Show more" adds the next (older) rows under the ones shown. From the keyboard, focus moves to
+  // the first of them; a mouse click or tap puts it on the table (an unseen focus on a row's button
+  // would let Space open it) and does not scroll.
   $('#register-rows').addEventListener('click', (ev) => {
     if (!ev.target.closest('#register-more')) return;
     const from = registerShown.limit;
@@ -1460,22 +1470,26 @@
     more.insertAdjacentHTML('beforebegin', registerShown.rows.slice(from, registerShown.limit).map((r) => registerRow(r, registerShown.names)).join(''));
     more.insertAdjacentHTML('afterend', registerMoreRow());
     more.remove();
+    if (byPointer(ev)) { focusList($('#register-rows'), true); return; }
     const first = $('#register-rows').children[from];
     const target = first && first.querySelector('[data-action="edit-tx"]');
     if (target) target.focus();
   });
 
-  // Deleting a row from a list (an account's register, Transactions) redraws the list. Focus then
-  // goes to the delete button of the next row, else the previous row, else the table; not <body>.
-  // `btn` may also be another per-row button (the same button on the next row, else the list).
-  // Call before the change; run what it returns after the redraw.
-  function focusAfterRowDelete(btn, { preventScroll = false } = {}) {
+  // Deleting a row from a list (an account's register, Transactions) redraws the list. From the
+  // keyboard, focus then goes to the delete button of the next row, else the previous row, else
+  // the table; not <body>. A mouse click or tap puts it on the table, never on another row's button
+  // (an unseen focus there would let the next Space or Enter delete a second row), and does not
+  // scroll. `btn` may also be another per-row button (the same button on the next row, else the
+  // list); `ev` is the click. Call before the change; run what it returns after the redraw.
+  function focusAfterRowDelete(btn, ev) {
     const list = btn.closest('tbody[id], ul[id]');
     if (!list) return () => {};
+    const pointer = byPointer(ev);
     const action = btn.dataset.action;
     const buttons = [...list.querySelectorAll(`[data-action="${CSS.escape(action)}"]`)];
     const at = buttons.indexOf(btn);
-    const order = [...buttons.slice(at + 1), ...buttons.slice(0, Math.max(at, 0)).reverse()].map((b) => b.dataset.id);
+    const order = pointer ? [] : [...buttons.slice(at + 1), ...buttons.slice(0, Math.max(at, 0)).reverse()].map((b) => b.dataset.id);
     const listId = list.id;
     return () => {
       const now = document.getElementById(listId);
@@ -1483,17 +1497,15 @@
       if (document.activeElement && document.activeElement !== document.body) return;
       for (const id of order) {
         const next = now.querySelector(`[data-action="${CSS.escape(action)}"][data-id="${CSS.escape(id)}"]`);
-        if (next) { next.focus({ preventScroll }); return; }
+        if (next) { next.focus(); return; }
       }
-      const box = now.closest('table') || now;
-      box.tabIndex = -1;
-      box.focus({ preventScroll });
+      focusList(now, pointer);
     };
   }
   // The transaction drawer's delete closes it and redraws the list it was opened from, so the
   // opener is gone. Focus goes back to the opener's row if it is still listed, else where deleting
-  // that row from its list would put it (above), else the page's heading; never to <body>.
-  // A mouse delete does not scroll.
+  // that row from its list would put it (above: the next row's × from the keyboard, the list after
+  // a mouse click or tap), else the page's heading; never to <body>. A mouse delete does not scroll.
   let txOpener = null; // the edit-tx or edit-rule button that opened the drawer
   function focusAfterDrawerDelete(ev) {
     const opener = txOpener;
@@ -1502,8 +1514,8 @@
     const listId = item.parentElement.id;
     const { id, action } = opener.dataset;
     const rowDelete = action === 'edit-rule' ? 'remove-recurring' : 'delete-tx';
-    const preventScroll = ev.detail > 0 || !!ev.pointerType;
-    const near = focusAfterRowDelete(item.querySelector(`[data-action="${rowDelete}"]`) || opener, { preventScroll });
+    const preventScroll = byPointer(ev);
+    const near = focusAfterRowDelete(item.querySelector(`[data-action="${rowDelete}"]`) || opener, ev);
     const lost = () => !document.activeElement || document.activeElement === document.body;
     return () => {
       const list = document.getElementById(listId);
@@ -2991,7 +3003,7 @@
       case 'delete-tx': {
         const t = budget.transactions.find((x) => x.id === btn.dataset.id);
         if (!t) break;
-        const refocus = focusAfterRowDelete(btn, { preventScroll: ev.detail > 0 || !!ev.pointerType }); // a mouse delete does not scroll
+        const refocus = focusAfterRowDelete(btn, ev); // a mouse delete leaves focus on the list and does not scroll
         if (attempt(() => B.removeTransaction(budget, t.id), `Deleted ${t.payee || 'transaction'} ${money(t.amount)}`)) Sounds.play('crumple');
         refocus();
         break;
