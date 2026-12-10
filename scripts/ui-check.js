@@ -5538,6 +5538,74 @@ check('two-tabs-keep-unsent-copy', async (page, ctx) => {
   }
 });
 
+// Review of I19: a save still on its way when the person signs out, answered after someone else
+// has signed in on the same tab, changes nothing for the new person: not their revision (no false
+// "changed on another device"), and not the service worker's offline copy of their budget.
+// Runs on localhost (the service worker only registers there) with two fictional accounts.
+check('late-save-answer-after-sign-out', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const api = new URL(page.url()).origin;
+  const local = api.replace('127.0.0.1', 'localhost');
+  const month = new Date().toISOString().slice(0, 7);
+  const u1 = await ownAccount(api, 'late-first');
+  const second = demoBudget({ month });
+  second.currency = 'USD';
+  second.envelopes = second.envelopes.slice(0, 3);
+  const u2 = await ownAccount(api, 'late-second', second);
+  const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addCookies(u1.cookieFor(local));
+  const p = await context.newPage();
+  const cached = () => p.evaluate(async () => {
+    const r = await caches.match('/api/budget');
+    if (!r) return null;
+    const j = await r.json();
+    return { currency: j.budget && j.budget.currency, envelopes: j.budget && j.budget.envelopes.length };
+  });
+  let release;
+  const answer = new Promise((r) => { release = r; });
+  let held = false;
+  try {
+    await p.goto(`${local}/`);
+    await p.waitForSelector('#app:not([hidden])', { timeout: 8000 });
+    await p.waitForFunction(() => navigator.serviceWorker && navigator.serviceWorker.controller, null, { timeout: 10000 });
+    await p.reload(); // the service worker now keeps /api/budget
+    await p.waitForSelector('#app:not([hidden])', { timeout: 8000 });
+    await p.waitForTimeout(600);
+    await p.route('**/api/budget', async (route) => {
+      if (route.request().method() !== 'PUT' || held) return route.continue();
+      held = true;
+      const res = await route.fetch(); // the server takes it...
+      await answer; // ...and the answer comes back late
+      await route.fulfill({ response: res }).catch(() => {});
+    });
+    const i = p.locator(`#envelope-rows input[data-env="${u1.ids.Groceries}"]`);
+    await i.fill('401');
+    await i.press('Tab');
+    await p.waitForFunction(() => /Saving/.test(document.getElementById('sync').textContent), null, { timeout: 3000 }).catch(() => {});
+    await p.waitForTimeout(600);
+    await p.evaluate(() => document.querySelector('[data-action="logout"]').click());
+    await p.waitForSelector('#auth:not([hidden])', { timeout: 8000 });
+    await p.fill('#auth-form input[name="email"]', u2.email);
+    await p.fill('#auth-password', 'fictional-password-1');
+    await p.click('#auth-submit');
+    await p.waitForSelector('#app:not([hidden])', { timeout: 8000 });
+    await p.waitForTimeout(800);
+    release();
+    await p.waitForTimeout(1500);
+    const copy = await cached();
+    if (copy && copy.currency !== 'USD') throw new Error(`after the late answer the offline copy is the first person's budget (${copy.currency}, ${copy.envelopes} envelopes)`);
+    // The second person's next change saves, with no version choice.
+    const mine = p.locator(`#envelope-rows input[data-env="${u2.ids[second.envelopes[0].name]}"]`);
+    await mine.fill('12');
+    await mine.press('Tab');
+    await p.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent), null, { timeout: 6000 })
+      .catch(async () => { throw new Error(`the second person's change after the late answer: "${await p.textContent('#sync')}"${await p.evaluate(() => document.getElementById('conflict-dialog').open) ? ' with a version choice' : ''}`); });
+  } finally {
+    release();
+    await context.close();
+  }
+});
+
 // ---- runner ----
 
 // 0.4.1 CSS-STUDIO: every text input shows a focus indicator (outline, ring or border change) that stands

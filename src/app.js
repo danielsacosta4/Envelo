@@ -174,6 +174,9 @@
   let saveTimer = null;
   let inFlight = false;
   let dirty = false;
+  // Counts sessions in this tab (it goes up when one ends): a save, or a write of the offline
+  // copy, started in an earlier session must not act on the next one.
+  let sessionEpoch = 0;
   // Set while the conflict dialog waits for a choice: nothing is sent until then.
   let conflictPending = false;
 
@@ -269,6 +272,15 @@
     inFlight = true;
     dirty = false;
     const body = budgetJSON();
+    // An answer that comes after the session ended (signed out; maybe someone else has signed in
+    // on this tab since) belongs to nobody here: it changes nothing, not the revision, not the
+    // copies kept on this device and not the service worker's offline copy.
+    const epoch = sessionEpoch;
+    const ended = () => {
+      if (epoch === sessionEpoch) return false;
+      if (dirty && !saveTimer) scheduleSave(); // the new session's own changes, as after any save
+      return true;
+    };
     const saved = (rev, savedAt) => {
       revision = rev;
       dropOwnPending();
@@ -278,8 +290,10 @@
     };
     try {
       const res = await api('PUT', '/api/budget', body, { 'If-Match': String(revision) });
+      if (ended()) return;
       saved(res.revision, res.savedAt);
     } catch (err) {
+      if (ended()) return;
       if (err.status === 409 && sameCopy(err.data, body)) {
         // The server already holds this very copy: an earlier try reached it but its answer was
         // lost on the way back (the connection dropped). Nothing to choose: it is saved.
@@ -2122,6 +2136,12 @@
 
   let authMode = 'login';
   function showAuth(message = '') {
+    // A session ends (signed out, expired, account deleted): what is still on its way for it
+    // is ignored, and the service worker's copies of its data go, whatever the way out.
+    if (account) {
+      sessionEpoch++;
+      forgetCachedData();
+    }
     account = null;
     invalidateFinance();
     stopLive();
@@ -2406,13 +2426,15 @@
 
   // The service worker keeps the last budget it fetched, for opening Envelo offline. After a save
   // that copy is out of date: it is replaced, so an offline reload shows what was saved, with its
-  // revision, and not the copy from when the page was opened.
+  // revision, and not the copy from when the page was opened. Only while the session that saved
+  // it lasts: signing out removes the copy, and a late write must not bring it back.
   function refreshCachedBudget(body, rev, savedAt) {
     if (!window.caches || !navigator.serviceWorker || !navigator.serviceWorker.controller) return;
+    const epoch = sessionEpoch;
     const text = `{"budget":${body},"savedAt":${JSON.stringify(savedAt || null)},"revision":${Number(rev) || 0}}`;
     caches.keys().then((names) => Promise.all(names.filter((n) => n.startsWith('envelo-')).map(async (n) => {
       const c = await caches.open(n);
-      if (await c.match('/api/budget')) await c.put('/api/budget', new Response(text, { headers: { 'Content-Type': 'application/json' } }));
+      if (await c.match('/api/budget') && epoch === sessionEpoch) await c.put('/api/budget', new Response(text, { headers: { 'Content-Type': 'application/json' } }));
     }))).catch(() => { /* storage blocked */ });
   }
 
