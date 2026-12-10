@@ -128,7 +128,7 @@ Environment variables:
 | `ALLOWED_HOSTS`  | unset          | The host names people open Envelo at, comma-separated (`ALLOWED_HOSTS=budget.example.com,envelo.example.net`; any case, any port). When it is set, Envelo refuses requests for any other name (a site on the internet could point its own name at your server: DNS rebinding). Always answered: `PUBLIC_ORIGIN`'s name, `localhost`, IP addresses, one-word names (`envelo`, a Docker service), names ending in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal` or `.localdomain`; `/api/health` answers whatever the name. From a proxy listed in `TRUST_PROXY` (not with `1`), a request also passes when the last name in `X-Forwarded-Host` is itself listed (or is `PUBLIC_ORIGIN`'s); have the proxy set that header itself, as in Nginx `proxy_set_header X-Forwarded-Host $host;`. Wildcards (`*.example.com`) are not accepted: list each name. A value that is not a list of host names stops Envelo with a message saying so (`systemctl status envelo`). Unset, every name is answered, as before, and `envelo health` notes that. The installers never set it: add the line to `/etc/envelo/envelo.env` yourself (then `systemctl restart envelo`); `update` keeps it |
 | `REGISTRATION`   | `invite`       | Who may create an account after the first one: `open`, `invite` or `closed` |
 | `RECEIPT_QUOTA_MB` | `200`        | Space for photos and PDFs per person                 |
-| `CRM_LOCAL_NETWORK` | `owner`     | Who may connect a CRM on the server's own network (a LAN address like `http://192.168.1.65:8080`, or a name that leads there): `owner` (the first account) or `everyone`; any other value counts as `owner`. Other addresses are open to everyone |
+| `CRM_LOCAL_NETWORK` | unset       | Who may connect a CRM on the server's own network (a LAN address like `http://192.168.1.65:8080`, or a name that leads there). Unset: every account while sign-up is invite-only or closed; with open sign-up, the owner (the first account) and the accounts that had a CRM when 0.4.2 first ran (`envelo health` notes this). `owner`: only those, whatever sign-up is. `everyone`: every account. Any other value counts as `owner`. Other addresses are open to everyone. Set it in `/etc/envelo/envelo.env`, then `systemctl restart envelo`; `update` keeps it |
 | `KEY_FILE`       | `DATA_DIR/secret.key` | Encryption key for the data (the installers use `/etc/envelo/secret.key`) |
 
 To install on a Proxmox VE host in a new container, run this on the host as root:
@@ -433,13 +433,14 @@ data, and it never appears in answers or logs.
 - **CRM token**: it is encrypted with the server key, so anyone with a backup
   that includes `secret.key` (as `envelo backup` does) can open it. When you
   disconnect the CRM, also revoke the token in the CRM.
-- **CRM address**: only the owner (the first account) can point the CRM at an
-  address on the server's own network (loopback, LAN, link-local), checked
-  again on every sync, also when a name leads there; a connection another
-  account saved before 0.4.2 keeps its address. `CRM_LOCAL_NETWORK=everyone`
-  lifts this. Any account can still make the server call a public address
-  (only `GET` to the two finance paths), so keep sign-up closed or invite-only
-  (`REGISTRATION`), as it is by default.
+- **CRM address**: with open sign-up, only the owner (the first account) and
+  the accounts that had a CRM when 0.4.2 first ran can point the CRM at an
+  address on the server's own network (loopback, LAN, link-local), checked on
+  every connect and sync, also when a name leads there. With invite-only or
+  closed sign-up every account can, as before; `CRM_LOCAL_NETWORK` changes
+  this (see the table above). Any account can still make the server call a
+  public address (only `GET` to the two finance paths), so keep sign-up closed
+  or invite-only (`REGISTRATION`), as it is by default.
 - `update` installs the newest code of the branch in `REF`, so only trust a
   repository you control. Settings are read as plain values (never run), and a
   GitHub token for a private repository is only visible to root.

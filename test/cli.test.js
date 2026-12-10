@@ -696,3 +696,13 @@ test('health prints the setup notes Envelo gives (ALLOWED_HOSTS, TRUST_PROXY); t
   for (const n of notes) assert.ok(r.stdout.includes(`Note: ${n}`), r.stdout);
   assert.doesNotMatch(r.stdout, /Note: (42|\[object)/);
 });
+
+test('health prints the server\'s notes (CO-12: who may use a CRM on the local network) without failing', async () => {
+  const s = makeInstall();
+  const note = 'Sign-up is open, so only the owner\'s account can connect a CRM on this server\'s own network. Set CRM_LOCAL_NETWORK=everyone.';
+  const r = await withHealth({ ...goodHealth(), notes: [note, 42, ''] }, (port) => run(['health'], { ...s.env, PORT: port }));
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.ok(r.stdout.includes(`Note: ${note}`), r.stdout);
+  assert.equal((r.stdout.match(/Note:/g) || []).length, 1, r.stdout);
+  assert.doesNotMatch(r.stdout + r.stderr, /warning/i);
+});

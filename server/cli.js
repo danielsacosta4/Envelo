@@ -141,9 +141,9 @@ async function health() {
   } else {
     console.log('Free disk:      unknown');
   }
-  // Advice about how Envelo is set up (ALLOWED_HOSTS, TRUST_PROXY): worth
-  // acting on, but not a fault, so it does not fail the check.
-  for (const n of Array.isArray(h.notes) ? h.notes : []) if (typeof n === 'string') console.log(`Note: ${n}`);
+  // Advice about how Envelo is set up (ALLOWED_HOSTS, TRUST_PROXY, who may use a CRM on this
+  // network): worth acting on, but not a fault, so it does not fail the check.
+  for (const n of Array.isArray(h.notes) ? h.notes : []) if (typeof n === 'string' && n) console.log(`Note: ${n}`);
   for (const w of warnings) console.log(`Warning: ${w}`);
   return warnings.length === 0;
 }
