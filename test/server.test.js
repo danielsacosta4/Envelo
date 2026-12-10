@@ -698,22 +698,25 @@ test('invite-only sign-up: the first account, then only invited emails', async (
     const stranger = await client(s.base)('POST', '/api/register', { email: 'stranger@example.com', password: 'longenough1' });
     assert.equal(stranger.status, 403);
     assert.equal((await client(s.base)('GET', '/api/registration')).body.mode, 'invite');
-    assert.equal((await owner('POST', '/api/invites', { email: 'Friend@Example.com' })).status, 200);
+    const inv = await owner('POST', '/api/invites', { email: 'Friend@Example.com' });
+    assert.equal(inv.status, 200);
     assert.deepEqual((await owner('GET', '/api/invites')).body.invites, ['friend@example.com']);
-    assert.equal((await client(s.base)('POST', '/api/register', { email: 'friend@example.com', password: 'longenough1' })).status, 201);
+    assert.equal((await client(s.base)('POST', '/api/register', { email: 'friend@example.com', password: 'longenough1', invite: inviteToken(inv.body) })).status, 201);
     // Used up.
     assert.deepEqual((await owner('GET', '/api/invites')).body.invites, []);
-    // Sharing invites too, without saying whether the email has an account.
+    // Sharing invites too: the link comes with the share.
     await owner('PUT', '/api/budget', sampleBudget());
     const sh = await owner('POST', '/api/shares', { member: 'partner@example.com', envelopeIds: ['e1'] });
     assert.equal(sh.body.registered, undefined);
-    assert.equal((await client(s.base)('POST', '/api/register', { email: 'partner@example.com', password: 'longenough1' })).status, 201);
+    assert.equal((await client(s.base)('POST', '/api/register', { email: 'partner@example.com', password: 'longenough1', invite: inviteToken(sh.body.invite) })).status, 201);
     // The admin can close sign-up entirely.
     const token = fs.readFileSync(path.join(s.dataDir, 'admin.token'), 'utf8');
     const admin = (cmd, body) => fetch(`${s.base}/api/admin/${cmd}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Token': token }, body: JSON.stringify(body) });
-    assert.equal((await admin('invite', { email: 'late@example.com' })).status, 200);
+    const late = await admin('invite', { email: 'late@example.com' });
+    assert.equal(late.status, 200);
+    const lateToken = inviteToken(await late.json());
     assert.equal((await admin('registration', { mode: 'closed' })).status, 200);
-    assert.equal((await client(s.base)('POST', '/api/register', { email: 'late@example.com', password: 'longenough1' })).status, 403);
+    assert.equal((await client(s.base)('POST', '/api/register', { email: 'late@example.com', password: 'longenough1', invite: lateToken })).status, 403);
   } finally {
     await s.close();
   }
@@ -2246,5 +2249,220 @@ test('a documents file without an owner stamp counts as missing', async () => {
   } finally {
     console.warn = orig;
     await t.close();
+  }
+});
+
+// ---- 0.4.1: invites are one-time links ------------------------------------
+
+// The token from an invite answer ({ path: '/?invite=<token>', ... }).
+function inviteToken(answer) {
+  const m = /^\/\?invite=([A-Za-z0-9_-]{43})$/.exec(answer && answer.path);
+  assert.ok(m, `no invite link in ${JSON.stringify(answer)}`);
+  return m[1];
+}
+
+test('an invite is a one-time link for one email: forged, expired, reused or someone else\'s link gets 403', async () => {
+  const s = await start({ registration: 'invite' });
+  const realNow = Date.now;
+  try {
+    const owner = client(s.base);
+    await owner('POST', '/api/register', { email: 'owner@example.com', password: 'longenough1' });
+    const inv = await owner('POST', '/api/invites', { email: 'friend@example.com' });
+    assert.equal(inv.status, 200);
+    const token = inviteToken(inv.body);
+    const days = (Date.parse(inv.body.expiresAt) - Date.now()) / 864e5;
+    assert.ok(days > 13.9 && days <= 14, `expires in ${days} days`);
+    const reg = (email, invite) => client(s.base)('POST', '/api/register', { email, password: 'longenough1', ...(invite === undefined ? {} : { invite }) });
+    // The email alone is not enough any more.
+    assert.equal((await reg('friend@example.com')).status, 403);
+    // A made-up link, or a cut one.
+    assert.equal((await reg('friend@example.com', 'A'.repeat(43))).status, 403);
+    assert.equal((await reg('friend@example.com', token.slice(0, 20))).status, 403);
+    // Someone else with the link: it is bound to the invited email.
+    const other = await reg('other@example.com', token);
+    assert.equal(other.status, 403);
+    assert.match(other.body.error, /different email/);
+    // Only the hash is kept on the server.
+    const raw = fs.readFileSync(path.join(s.dataDir, 'db.json'));
+    assert.ok(!raw.includes(Buffer.from(token)));
+    // The invited person, with the link.
+    assert.equal((await reg('Friend@Example.com', token)).status, 201);
+    // Used once: it is gone.
+    const again = await reg('friend2@example.com', token);
+    assert.equal(again.status, 403);
+    assert.match(again.body.error, /expired or was already used/);
+    // After 14 days it no longer works.
+    const late = inviteToken((await owner('POST', '/api/invites', { email: 'late@example.com' })).body);
+    Date.now = () => realNow() + 14 * 864e5 + 60000;
+    assert.equal((await reg('late@example.com', late)).status, 403);
+    const listed = (await owner('GET', '/api/invites')).body.items.find((i) => i.email === 'late@example.com');
+    assert.equal(listed.status, 'expired');
+    Date.now = realNow;
+    // A new link for the same email replaces the old one.
+    const first = inviteToken((await owner('POST', '/api/invites', { email: 'twice@example.com' })).body);
+    const second = inviteToken((await owner('POST', '/api/invites', { email: 'twice@example.com' })).body);
+    assert.equal((await reg('twice@example.com', first)).status, 403);
+    assert.equal((await reg('twice@example.com', second)).status, 201);
+    // A bad escape in the address is a bad request, not a server error.
+    assert.equal((await owner('DELETE', '/api/invites/%E0%A4%A')).status, 400);
+  } finally {
+    Date.now = realNow;
+    await s.close();
+  }
+});
+
+test('registering an invited email without the link does not get what was shared; the link attaches it', async () => {
+  const s = await start(); // open sign-up: anyone can register any email
+  try {
+    const owner = client(s.base);
+    await owner('POST', '/api/register', { email: 'owner@example.com', password: 'longenough1' });
+    await owner('PUT', '/api/budget', sampleBudget());
+    const made = await owner('POST', '/api/shares', { member: 'partner@example.com', role: 'edit', envelopeIds: ['e1'] });
+    assert.equal(made.status, 200);
+    assert.equal(made.body.share.pending, true);
+    const token = inviteToken(made.body.invite);
+    const id = made.body.share.id;
+    const out = (await owner('GET', '/api/shares')).body.outgoing[0];
+    assert.equal(out.pending, true);
+    assert.equal(out.invite.status, 'waiting');
+
+    // Whoever registers the address first gets an account, but not the share.
+    const squatter = client(s.base);
+    assert.equal((await squatter('POST', '/api/register', { email: 'partner@example.com', password: 'longenough1' })).status, 201);
+    assert.deepEqual((await squatter('GET', '/api/shares')).body.incoming, []);
+    assert.equal((await squatter('GET', `/api/shared/${id}`)).status, 404);
+    const spend = { date: '2026-10-05', payee: 'Outsider', amount: 99999, envelopeId: 'e1', accountId: 'a1' };
+    assert.equal((await squatter('POST', `/api/shared/${id}/transactions`, spend)).status, 404);
+    assert.equal((await squatter('POST', `/api/shared/${id}/money`, { ...spend, payee: undefined })).status, 404);
+    assert.equal((await squatter('DELETE', `/api/shares/${id}`)).status, 404);
+    // Still waiting, for the owner.
+    assert.equal((await owner('GET', '/api/shares')).body.outgoing[0].pending, true);
+
+    // A signed-in account with another email cannot use the link...
+    const stranger = client(s.base);
+    await stranger('POST', '/api/register', { email: 'stranger@example.com', password: 'longenough1' });
+    const wrong = await stranger('POST', '/api/invites/accept', { invite: token });
+    assert.equal(wrong.status, 403);
+    assert.deepEqual((await stranger('GET', '/api/shares')).body.incoming, []);
+    assert.equal((await stranger('POST', '/api/invites/accept', { invite: 'B'.repeat(43) })).status, 403);
+    // ...and trying does not use it up. Signing in to the invited email through the link does.
+    const info = await client(s.base)('POST', '/api/invites/check', { invite: token });
+    assert.equal(info.status, 200);
+    assert.equal(info.body.email, 'partner@example.com');
+    assert.equal(info.body.from, 'owner@example.com');
+    assert.equal(info.body.sharing, true);
+    const partner = client(s.base);
+    await partner('POST', '/api/login', { email: 'partner@example.com', password: 'longenough1' });
+    const ok = await partner('POST', '/api/invites/accept', { invite: token });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.shares.length, 1);
+    assert.equal((await partner('GET', '/api/shares')).body.incoming.length, 1);
+    assert.equal((await partner('GET', `/api/shared/${id}`)).status, 200);
+    assert.equal((await owner('GET', '/api/shares')).body.outgoing[0].pending, undefined);
+    assert.equal((await partner('POST', '/api/invites/accept', { invite: token })).status, 403);
+    assert.equal((await client(s.base)('POST', '/api/invites/check', { invite: token })).status, 403);
+
+    // Registering through the link attaches it at once.
+    const made2 = await owner('POST', '/api/shares', { member: 'new@example.com', envelopeIds: ['e1'] });
+    const fresh = client(s.base);
+    assert.equal((await fresh('POST', '/api/register', { email: 'new@example.com', password: 'longenough1', invite: inviteToken(made2.body.invite) })).status, 201);
+    assert.equal((await fresh('GET', '/api/shares')).body.incoming.length, 1);
+    // Sharing with an email that already has an account works as before: at once, no link.
+    const direct = await owner('POST', '/api/shares', { member: 'stranger@example.com', envelopeIds: ['e1'] });
+    assert.equal(direct.body.share.pending, undefined);
+    assert.equal(direct.body.invite, undefined);
+    assert.equal((await stranger('GET', '/api/shares')).body.incoming.length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test('an invite ends with its share and with the account that sent it', async () => {
+  const s = await start({ registration: 'invite' });
+  try {
+    const owner = client(s.base);
+    await owner('POST', '/api/register', { email: 'owner@example.com', password: 'longenough1' });
+    await owner('PUT', '/api/budget', sampleBudget());
+    const made = await owner('POST', '/api/shares', { member: 'friend@example.com', envelopeIds: ['e1'] });
+    const token = inviteToken(made.body.invite);
+    assert.deepEqual((await owner('GET', '/api/invites')).body.invites, ['friend@example.com']);
+    assert.equal((await owner('DELETE', `/api/shares/${made.body.share.id}`)).status, 200);
+    assert.deepEqual((await owner('GET', '/api/invites')).body.invites, []);
+    assert.equal((await client(s.base)('POST', '/api/register', { email: 'friend@example.com', password: 'longenough1', invite: token })).status, 403);
+
+    // A member invites someone, then deletes their account: the link dies too.
+    const m = client(s.base);
+    const mInv = await owner('POST', '/api/invites', { email: 'member@example.com' });
+    assert.equal((await m('POST', '/api/register', { email: 'member@example.com', password: 'longenough1', invite: inviteToken(mInv.body) })).status, 201);
+    const later = inviteToken((await m('POST', '/api/invites', { email: 'later@example.com' })).body);
+    assert.equal((await m('POST', '/api/account/delete', { password: 'longenough1' })).status, 200);
+    assert.equal((await client(s.base)('POST', '/api/register', { email: 'later@example.com', password: 'longenough1', invite: later })).status, 403);
+  } finally {
+    await s.close();
+  }
+});
+
+test('plain invites from before 0.4.1 are expired: they no longer let anyone register, and a new link can be made', async () => {
+  const s = await start({ registration: 'invite' });
+  try {
+    const owner = client(s.base);
+    await owner('POST', '/api/register', { email: 'owner@example.com', password: 'longenough1' });
+    await owner('PUT', '/api/budget', sampleBudget());
+    await s.close();
+    // As 0.4.0 left it: invites are just emails, and a share waits for an account.
+    const store = require('../server/secure-store.js');
+    const key = Buffer.from(fs.readFileSync(path.join(s.dataDir, 'secret.key'), 'utf8').trim(), 'base64');
+    const dbFile = path.join(s.dataDir, 'db.json');
+    const db = JSON.parse(store.decrypt(key, fs.readFileSync(dbFile), { context: 'envelo:db' }));
+    db.invites = [
+      { email: 'old@example.com', by: 'owner@example.com', at: '2026-11-01T10:00:00.000Z' },
+      { email: 'partner@example.com', by: 'owner@example.com', at: '2026-11-01T10:00:00.000Z' },
+    ];
+    db.shares = [{ id: 'sh-old', owner: 'owner@example.com', member: 'partner@example.com', role: 'edit', envelopeIds: ['e1'], createdAt: '2026-11-01T10:00:00.000Z' }];
+    fs.writeFileSync(dbFile, store.encrypt(key, Buffer.from(JSON.stringify(db)), 'envelo:db'));
+
+    const s2 = await startOn(s.dataDir, { registration: 'invite' });
+    try {
+      for (const email of ['old@example.com', 'partner@example.com']) {
+        assert.equal((await client(s2.base)('POST', '/api/register', { email, password: 'longenough1' })).status, 403);
+      }
+      const o = client(s2.base);
+      await o('POST', '/api/login', { email: 'owner@example.com', password: 'longenough1' });
+      const items = (await o('GET', '/api/invites')).body.items;
+      assert.deepEqual(items.map((i) => [i.email, i.status]), [['old@example.com', 'expired'], ['partner@example.com', 'expired']]);
+      const sh = (await o('GET', '/api/shares')).body.outgoing[0];
+      assert.equal(sh.pending, true);
+      assert.equal(sh.invite.status, 'expired');
+      // A new link for the waiting share.
+      const fresh = await o('POST', '/api/invites', { email: 'partner@example.com' });
+      const p = client(s2.base);
+      assert.equal((await p('POST', '/api/register', { email: 'partner@example.com', password: 'longenough1', invite: inviteToken(fresh.body) })).status, 201);
+      assert.equal((await p('GET', '/api/shares')).body.incoming.length, 1);
+      assert.equal((await p('GET', '/api/shared/sh-old')).status, 200);
+    } finally {
+      await s2.close();
+    }
+  } finally {
+    await s.close().catch(() => {});
+  }
+});
+
+test('envelo invite: the admin gets a link, with PUBLIC_ORIGIN in front when it is set; not for an existing account', async () => {
+  const s = await start({ registration: 'invite', publicOrigin: 'https://budget.example.com' });
+  try {
+    await client(s.base)('POST', '/api/register', { email: 'owner@example.com', password: 'longenough1' });
+    const token = fs.readFileSync(path.join(s.dataDir, 'admin.token'), 'utf8');
+    const admin = (cmd, body) => fetch(`${s.base}/api/admin/${cmd}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Token': token }, body: JSON.stringify(body) });
+    const r = await admin('invite', { email: 'Guest@Example.com' });
+    assert.equal(r.status, 200);
+    const body = await r.json();
+    assert.equal(body.email, 'guest@example.com');
+    assert.equal(body.url, `https://budget.example.com${body.path}`);
+    assert.equal((await client(s.base)('POST', '/api/register', { email: 'guest@example.com', password: 'longenough1', invite: inviteToken(body) })).status, 201);
+    const exists = await admin('invite', { email: 'owner@example.com' });
+    assert.equal(exists.status, 409);
+    assert.match((await exists.json()).error, /already has an account/);
+  } finally {
+    await s.close();
   }
 });

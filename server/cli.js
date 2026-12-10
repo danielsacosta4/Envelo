@@ -7,7 +7,7 @@
 //   envelo reset-password <email>    set a temporary password (changed at next sign-in)
 //   envelo reset-2fa <email>         turn off two-step sign-in for someone who lost their phone
 //   envelo delete-user <email>       delete an account and its data
-//   envelo invite <email>            let someone create an account
+//   envelo invite <email>            print a one-time sign-up link for someone
 //   envelo registration [open|invite|closed]   who may create an account
 //   envelo unlock <email>            clear the sign-in limits on an account
 //   envelo backup [folder]           a .tar.gz of the data, receipts and key
@@ -35,7 +35,8 @@ function usage() {
   envelo reset-password <email>    give someone a temporary password
   envelo reset-2fa <email>         turn off two-step sign-in for someone
   envelo delete-user <email>       delete an account and all its data
-  envelo invite <email>            let someone create an account
+  envelo invite <email>            print a one-time link that lets someone
+                                   create an account (send it to them)
   envelo registration [mode]       show or set who may sign up:
                                    open, invite (default) or closed
   envelo unlock <email>            let someone sign in again after too many
@@ -153,8 +154,18 @@ async function main() {
     if (invites.length) console.log(`Invited, no account yet: ${invites.join(', ')}`);
     if (registration) console.log(`Sign-up: ${registration}`);
   } else if (command === 'invite') {
+    // A one-time link, bound to this email: only its hash is kept, so it is
+    // shown this once. Envelo sends no email; pass the link on yourself.
     const r = await call('invite', { email });
-    console.log(`${r.email} can now create an account.`);
+    const origin = String(process.env.PUBLIC_ORIGIN || '').trim().replace(/\/+$/, '');
+    const link = r.url || (origin ? origin + r.path : null);
+    const until = String(r.expiresAt || '').slice(0, 10);
+    console.log(`Invite link for ${r.email} (it works once, for that email only${until ? `, until ${until}` : ''}):`);
+    console.log('');
+    console.log(`  ${link || r.path}`);
+    console.log('');
+    if (!link) console.log('Put the address of this Envelo in front, like https://budget.example.com/?invite=..., then send it to them.');
+    else console.log('Send it to them. Opening it lets them create their account.');
   } else if (command === 'registration') {
     if (!email) {
       const { registration } = await call('users');

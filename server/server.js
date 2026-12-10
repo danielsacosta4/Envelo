@@ -55,6 +55,12 @@ const STREAM_BUSY_RETRY_MS = 60 * 1000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const HEARTBEAT_MS = 25 * 1000;
 const SHARE_ROLES = ['view', 'edit'];
+// An invite is a one-time link (/?invite=<token>) for one email. Only the
+// token's hash is stored, and the link works for this long.
+const INVITE_MS = 14 * DAY_MS;
+const INVITE_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/; // 32 random bytes, base64url
+const INVITE_GONE = 'This invite link has expired or was already used. Ask the person who sent it for a new one.';
+const INVITE_OTHER = 'This invite link is for a different email address. Use the address the invite was sent to.';
 const MAX_MEMBER_CENTS = 1e10; // 100 million: anything above is a typo or an attack
 // A calendar date that exists (not 2026-02-31).
 function realDate(v) {
@@ -606,6 +612,11 @@ function createApp({
   }
   if (!Array.isArray(db.shares)) db.shares = [];
   if (!Array.isArray(db.invites)) db.invites = [];
+  // Before 0.4.1 an invite was just an email, and whoever registered it first
+  // got the account and whatever was shared with it. Such invites (no token
+  // hash) count as expired: the sender makes a new link. A share that still
+  // waits for its member's account is only attached through a link.
+  for (const sh of db.shares) if (!db.users[sh.member]) sh.pending = true;
   if (!['open', 'invite', 'closed'].includes(db.registration)) db.registration = registration;
 
   // Failed sign-ins and password checks. Three counts:
@@ -746,7 +757,7 @@ function createApp({
   }
   function announceBudget(owner, revision, clientId) {
     notify(owner, 'budget', { revision, clientId: clientId || null });
-    for (const sh of db.shares) if (sh.owner === owner) notify(sh.member, 'shared', { shareId: sh.id });
+    for (const sh of db.shares) if (sh.owner === owner && !sh.pending) notify(sh.member, 'shared', { shareId: sh.id });
   }
   const heartbeat = setInterval(() => {
     for (const set of [...streams.values()]) for (const res of [...set]) sendTo(res, ': keep-alive\n\n');
@@ -756,9 +767,23 @@ function createApp({
   // Sharing: an owner shares some envelopes with another user, who can view
   // them or also add spending to them. The owner's Ready to Assign pays for
   // them; only the owner assigns money.
+  // A share made for an email with no account yet is pending: its member
+  // sees it only after registering or signing in through the invite link.
   const shareById = (id) => db.shares.find((sh) => sh.id === id);
+  // The share as its member may use it (not one still waiting for the link).
+  const memberShare = (id, email) => {
+    const sh = shareById(id);
+    return sh && sh.member === email && !sh.pending ? sh : null;
+  };
   function shareOut(sh) {
-    return { id: sh.id, owner: sh.owner, member: sh.member, role: sh.role, envelopeIds: sh.envelopeIds, createdAt: sh.createdAt };
+    const out = { id: sh.id, owner: sh.owner, member: sh.member, role: sh.role, envelopeIds: sh.envelopeIds, createdAt: sh.createdAt };
+    if (sh.pending) {
+      // Only the owner ever sees a pending share.
+      const inv = db.invites.find((i) => i.by === sh.owner && i.email === sh.member);
+      out.pending = true;
+      out.invite = inv && inviteLive(inv) ? { status: 'waiting', expiresAt: new Date(inv.expires).toISOString() } : { status: 'expired' };
+    }
+    return out;
   }
   function ownerBudget(owner) {
     const record = db.budgets[owner];
@@ -1371,7 +1396,10 @@ function createApp({
     delete db.budgets[email];
     delete db.finance[email];
     endSessions(email);
-    db.shares = db.shares.filter((sh) => sh.owner !== email && sh.member !== email);
+    // A share still waiting for its link was never this account's: it stays
+    // for the person it was meant for. The invites this account sent end.
+    db.shares = db.shares.filter((sh) => sh.owner !== email && !(sh.member === email && !sh.pending));
+    db.invites = db.invites.filter((i) => i.by !== email);
     fs.rmSync(receiptDir(email), { recursive: true, force: true });
     // The documents file is only a cache: last, and never a reason to fail.
     try {
@@ -1382,10 +1410,36 @@ function createApp({
     }
   }
 
+  // Invites: { hash, email, by, at, expires }. One per sender and email; a
+  // new link replaces the old one. `by` is an account's email, or 'admin'.
+  function inviteLive(inv) {
+    return typeof inv.hash === 'string' && typeof inv.expires === 'number' && inv.expires > Date.now();
+  }
+  function findInvite(token) {
+    const t = typeof token === 'string' ? token : '';
+    if (!INVITE_TOKEN_RE.test(t)) return null;
+    const hash = sha256(t);
+    return db.invites.find((i) => i.hash === hash && inviteLive(i)) || null;
+  }
+  const pendingShareFor = (inv) => db.shares.some((sh) => sh.pending && sh.owner === inv.by && sh.member === inv.email);
+  // Makes a new link and returns { path, url, expiresAt }: the only time the
+  // token is seen. url is only known when PUBLIC_ORIGIN is set.
   function addInvite(email, by) {
-    if (db.users[email] || db.invites.some((i) => i.email === email)) return;
-    db.invites.push({ email, by, at: new Date().toISOString() });
+    const token = crypto.randomBytes(32).toString('base64url');
+    const expires = Date.now() + INVITE_MS;
+    db.invites = db.invites.filter((i) => !(i.email === email && i.by === by));
+    db.invites.push({ hash: sha256(token), email, by, at: new Date().toISOString(), expires });
     if (db.invites.length > 1000) db.invites.shift();
+    const linkPath = `/?invite=${token}`;
+    return { path: linkPath, url: ownOrigin ? ownOrigin + linkPath : null, expiresAt: new Date(expires).toISOString() };
+  }
+  // Using a link: the sender's shares that wait for this email are attached,
+  // and the link is gone.
+  function acceptInvite(inv) {
+    const attached = db.shares.filter((sh) => sh.pending && sh.owner === inv.by && sh.member === inv.email);
+    for (const sh of attached) delete sh.pending;
+    db.invites = db.invites.filter((i) => i !== inv);
+    return attached;
   }
 
   function startSession(req, email) {
@@ -1408,23 +1462,34 @@ function createApp({
       const ipKeys = limitKeys(req);
       checkLimit(ipKeys);
       recordFailure(ipKeys);
-      const { email, password } = credentials(await readJson(req));
+      const body = await readJson(req);
+      const { email, password } = credentials(body);
       if (password.length < 8 || password.length > 200) {
         throw new HttpError(400, 'Password must be 8 to 200 characters.');
       }
       const first = Object.keys(db.users).length === 0;
-      const invited = db.invites.some((i) => i.email === email);
       if (!first && db.registration === 'closed') throw new HttpError(403, 'New accounts are switched off on this Envelo.');
-      if (!first && db.registration === 'invite' && !invited) {
-        throw new HttpError(403, 'Ask the owner of this Envelo to invite this email first.');
+      // An invite link: valid, and for this very email. Knowing an invited
+      // address is not enough, whatever the sign-up mode.
+      const given = body?.invite !== undefined && body?.invite !== null && body?.invite !== '';
+      const inv = given ? findInvite(body.invite) : null;
+      if (given && !inv) throw new HttpError(403, INVITE_GONE);
+      if (inv && inv.email !== email) throw new HttpError(403, INVITE_OTHER);
+      if (!first && db.registration === 'invite' && !inv) {
+        throw new HttpError(403, 'Signing up here needs an invite link. Ask the owner of this Envelo to send you one.');
       }
       if (db.users[email]) throw new HttpError(409, 'This email cannot be used. If it is yours, sign in instead.');
       const salt = crypto.randomBytes(16).toString('hex');
       const hash = await hashPassword(password, salt);
       // Two sign-ups for one email at once: the second must not replace the first.
       if (db.users[email]) throw new HttpError(409, 'This email cannot be used. If it is yours, sign in instead.');
+      // The link was cancelled (or its share stopped) while the password was hashed.
+      if (inv && !db.invites.includes(inv)) throw new HttpError(403, INVITE_GONE);
       db.users[email] = { email, salt, hash, kdf: { ...KDF }, createdAt: new Date().toISOString() };
-      db.invites = db.invites.filter((i) => i.email !== email);
+      if (inv) acceptInvite(inv);
+      // Plain invites for this email are done with. Links that carry a share
+      // stay: the share waits for its link (signing in through it attaches it).
+      db.invites = db.invites.filter((i) => i.email !== email || pendingShareFor(i));
       // A documents file an earlier account with this email left behind
       // (it never shows here anyway: it carries the old owner stamp).
       try { deleteFinance(email); } catch { /* best effort */ }
@@ -1771,7 +1836,7 @@ function createApp({
       if (pathname === '/api/admin/users') {
         return sendJson(res, 200, {
           users: Object.values(db.users).map((u) => ({ email: u.email, createdAt: u.createdAt, twofa: !!u.totp })),
-          invites: db.invites.map((i) => i.email), registration: db.registration,
+          invites: [...new Set(db.invites.filter((i) => inviteLive(i) && !db.users[i.email]).map((i) => i.email))], registration: db.registration,
         });
       }
       if (pathname === '/api/admin/registration') {
@@ -1784,9 +1849,10 @@ function createApp({
       if (pathname === '/api/admin/invite') {
         const email = String(body?.email || '').trim().toLowerCase();
         if (!EMAIL_RE.test(email) || email.length > 254) throw new HttpError(400, 'Give an email address.');
-        addInvite(email, 'admin');
+        if (db.users[email]) throw new HttpError(409, `${email} already has an account.`);
+        const link = addInvite(email, 'admin');
         persist();
-        return sendJson(res, 200, { email });
+        return sendJson(res, 200, { email, ...link });
       }
       const email = String(body?.email || '').trim().toLowerCase();
       const user = db.users[email];
@@ -1852,24 +1918,64 @@ function createApp({
       return undefined;
     }
 
-    // Invites: who may create an account while sign-up is invite-only.
+    // Invites: one-time links that let one email create an account (while
+    // sign-up is invite-only) and take up the shares their sender made for it.
     if (req.method === 'GET' && pathname === '/api/invites') {
       const user = requireUser(req);
-      return sendJson(res, 200, { mode: db.registration, invites: db.invites.filter((i) => i.by === user.email).map((i) => i.email) });
+      const mine = db.invites.filter((i) => i.by === user.email);
+      return sendJson(res, 200, {
+        mode: db.registration,
+        invites: mine.map((i) => i.email),
+        items: mine.map((i) => ({
+          email: i.email,
+          status: inviteLive(i) ? 'waiting' : 'expired',
+          expiresAt: inviteLive(i) ? new Date(i.expires).toISOString() : null,
+          sharing: pendingShareFor(i),
+        })),
+      });
     }
     if (req.method === 'POST' && pathname === '/api/invites') {
       const user = requireUser(req);
       const body = await readJson(req);
       const email = String(body?.email || '').trim().toLowerCase();
       if (!EMAIL_RE.test(email) || email.length > 254) throw new HttpError(400, 'Enter an email address.');
-      addInvite(email, user.email);
+      // A link is made whether or not the email has an account: a share that
+      // waits for it is attached by signing in through the link.
+      const link = addInvite(email, user.email);
       persist();
-      return sendJson(res, 200, { email });
+      return sendJson(res, 200, { email, ...link });
+    }
+    // What a link is for, so the sign-up page can say so (no sign-in: the
+    // token itself is the proof).
+    if (req.method === 'POST' && pathname === '/api/invites/check') {
+      const body = await readJson(req);
+      const inv = findInvite(body?.invite);
+      if (!inv) throw new HttpError(403, INVITE_GONE);
+      return sendJson(res, 200, {
+        email: inv.email, from: inv.by === 'admin' ? null : inv.by, sharing: pendingShareFor(inv), expiresAt: new Date(inv.expires).toISOString(),
+      });
+    }
+    // Signed in to the invited email: the link attaches what was shared.
+    if (req.method === 'POST' && pathname === '/api/invites/accept') {
+      const user = requireUser(req);
+      const body = await readJson(req);
+      const inv = findInvite(body?.invite);
+      if (!inv) throw new HttpError(403, INVITE_GONE);
+      if (inv.email !== user.email) throw new HttpError(403, 'This invite link is for a different email address. Sign in with the address it was sent to.');
+      const attached = acceptInvite(inv);
+      persist();
+      if (attached.length) notify(user.email, 'shared', { shareId: attached[0].id });
+      return sendJson(res, 200, { ok: true, from: inv.by === 'admin' ? null : inv.by, shares: attached.map(shareOut) });
     }
     const inviteMatch = pathname.match(/^\/api\/invites\/(.+)$/);
     if (inviteMatch && req.method === 'DELETE') {
       const user = requireUser(req);
-      const email = decodeURIComponent(inviteMatch[1]).toLowerCase();
+      let email;
+      try {
+        email = decodeURIComponent(inviteMatch[1]).toLowerCase();
+      } catch {
+        throw new HttpError(400, 'Not an email address.');
+      }
       db.invites = db.invites.filter((i) => !(i.email === email && i.by === user.email));
       persist();
       return sendJson(res, 200, { ok: true });
@@ -1879,7 +1985,7 @@ function createApp({
       const user = requireUser(req);
       return sendJson(res, 200, {
         outgoing: db.shares.filter((sh) => sh.owner === user.email).map(shareOut),
-        incoming: db.shares.filter((sh) => sh.member === user.email).map(shareOut),
+        incoming: db.shares.filter((sh) => sh.member === user.email && !sh.pending).map(shareOut),
       });
     }
 
@@ -1896,17 +2002,22 @@ function createApp({
       if (!envelopeIds.length) throw new HttpError(400, 'Pick at least one envelope to share.');
       // One share per person: sharing again updates it.
       let sh = db.shares.find((x) => x.owner === user.email && x.member === member);
+      let invite = null;
       if (sh) Object.assign(sh, { role, envelopeIds });
       else {
         sh = { id: crypto.randomUUID(), owner: user.email, member, role, envelopeIds, createdAt: new Date().toISOString() };
+        // An email with an account sees the share at once. Otherwise the share
+        // waits, and comes with a one-time link for the owner to send: only
+        // registering (or signing in) through it attaches the share.
+        if (!db.users[member]) {
+          sh.pending = true;
+          invite = addInvite(member, user.email);
+        }
         db.shares.push(sh);
       }
-      // Sharing with someone also lets them create an account. Whether the
-      // email already has an account is not revealed.
-      if (!db.users[member]) addInvite(member, user.email);
       persist();
-      notify(member, 'shared', { shareId: sh.id });
-      return sendJson(res, 200, { share: shareOut(sh) });
+      if (!sh.pending) notify(member, 'shared', { shareId: sh.id });
+      return sendJson(res, 200, invite ? { share: shareOut(sh), invite } : { share: shareOut(sh) });
     }
 
     const shareMatch = pathname.match(/^\/api\/shares\/([\w-]+)$/);
@@ -1914,10 +2025,12 @@ function createApp({
       const user = requireUser(req);
       const sh = shareById(shareMatch[1]);
       // The owner can stop sharing; the member can leave.
-      if (!sh || (sh.owner !== user.email && sh.member !== user.email)) throw new HttpError(404, 'Not found.');
+      if (!sh || (sh.owner !== user.email && !memberShare(sh.id, user.email))) throw new HttpError(404, 'Not found.');
       db.shares = db.shares.filter((x) => x !== sh);
+      // The link that came with the share ends with it.
+      db.invites = db.invites.filter((i) => !(i.by === sh.owner && i.email === sh.member));
       persist();
-      notify(sh.member, 'shared', { shareId: sh.id, removed: true });
+      if (!sh.pending) notify(sh.member, 'shared', { shareId: sh.id, removed: true });
       return sendJson(res, 200, { ok: true });
     }
 
@@ -1927,8 +2040,8 @@ function createApp({
     const moneyMatch = pathname.match(/^\/api\/shared\/([\w-]+)\/money$/);
     if (moneyMatch && req.method === 'POST') {
       const user = requireUser(req);
-      const sh = shareById(moneyMatch[1]);
-      if (!sh || sh.member !== user.email) throw new HttpError(404, 'Not found.');
+      const sh = memberShare(moneyMatch[1], user.email);
+      if (!sh) throw new HttpError(404, 'Not found.');
       if (sh.role !== 'edit') throw new HttpError(403, 'You can only view these envelopes.');
       // Read the request first, then the owner's latest budget, so a slow
       // request can never save an old copy over newer changes.
@@ -1957,8 +2070,8 @@ function createApp({
     const sharedMatch = pathname.match(/^\/api\/shared\/([\w-]+)(\/transactions(?:\/([\w:-]+))?)?$/);
     if (sharedMatch) {
       const user = requireUser(req);
-      const sh = shareById(sharedMatch[1]);
-      if (!sh || sh.member !== user.email) throw new HttpError(404, 'Not found.');
+      const sh = memberShare(sharedMatch[1], user.email);
+      if (!sh) throw new HttpError(404, 'Not found.');
       if (req.method === 'GET' && !sharedMatch[2]) return sendJson(res, 200, sharedView(sh));
       if (sh.role !== 'edit') throw new HttpError(403, 'You can only view these envelopes.');
       const clientId = req.headers['x-client-id'];

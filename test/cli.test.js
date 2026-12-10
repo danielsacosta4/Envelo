@@ -475,3 +475,50 @@ test('health is in the help text and needs no admin token', async () => {
   const r = await withHealth(goodHealth(), (port) => run(['health'], { ...s.env, PORT: port }));
   assert.equal(r.code, 0, r.stderr);
 });
+
+// ---- 0.4.1 --------------------------------------------------------------
+
+test('invite prints a one-time link: the full address when known, else the path to put it after', async () => {
+  const s = makeInstall();
+  const token = 'T'.repeat(43);
+  let answer = null;
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      const { email } = JSON.parse(body);
+      res.setHeader('Content-Type', 'application/json');
+      if (email === 'taken@example.com') {
+        res.statusCode = 409;
+        return res.end(JSON.stringify({ error: 'taken@example.com already has an account.' }));
+      }
+      return res.end(JSON.stringify({ email, path: `/?invite=${token}`, url: answer, expiresAt: '2026-12-24T10:00:00.000Z' }));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const env = { ...s.env, PORT: String(server.address().port), PUBLIC_ORIGIN: '' };
+  try {
+    // No PUBLIC_ORIGIN anywhere: the path, and what to put in front.
+    const bare = await run(['invite', 'friend@example.com'], env);
+    assert.equal(bare.code, 0, bare.stderr);
+    assert.match(bare.stdout, new RegExp(`/\\?invite=${token}`));
+    assert.match(bare.stdout, /Put the address of this Envelo in front/);
+    assert.match(bare.stdout, /once/);
+    assert.match(bare.stdout, /2026-12-24/);
+    // The server knows its address (PUBLIC_ORIGIN).
+    answer = `https://budget.example.com/?invite=${token}`;
+    const full = await run(['invite', 'friend@example.com'], env);
+    assert.match(full.stdout, new RegExp(`https://budget\\.example\\.com/\\?invite=${token}`));
+    assert.doesNotMatch(full.stdout, /in front/);
+    // PUBLIC_ORIGIN set for the command only.
+    answer = null;
+    const own = await run(['invite', 'friend@example.com'], { ...env, PUBLIC_ORIGIN: 'https://home.example.org/' });
+    assert.match(own.stdout, new RegExp(`https://home\\.example\\.org/\\?invite=${token}`));
+    // An existing account gets no link.
+    const taken = await run(['invite', 'taken@example.com'], env);
+    assert.notEqual(taken.code, 0);
+    assert.match(taken.stderr, /already has an account/);
+  } finally {
+    server.close();
+  }
+});
