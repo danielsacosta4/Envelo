@@ -47,7 +47,7 @@
 :root[data-style="studio"] #view-goals .milestones { gap: 8px; grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); }
 :root[data-style="studio"] #view-goals .milestones li {
   border: var(--bw) solid var(--rule); border-radius: var(--radius); padding: 6px 8px; font: 400 12px/1.3 var(--font-ui); color: var(--muted);
-  background: transparent; transform: none; box-shadow: none; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: transparent; transform: none; box-shadow: none; min-width: 0; overflow-wrap: anywhere; /* a long amount wraps whole instead of being cut */
 }
 :root[data-style="studio"] #view-goals .milestones li b { font: 600 13px/1.3 var(--font-num); font-variant-numeric: tabular-nums; color: var(--ink); }
 :root[data-style="studio"] #view-goals .milestones li.hit { background: var(--card-2); border-color: var(--good); color: var(--muted); }
@@ -119,27 +119,27 @@
   border: var(--bw) solid var(--rule); border-radius: var(--radius); background: var(--card); font-family: var(--font-ui); font-variant-numeric: tabular-nums;
 }
 :root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) :is(input, select, textarea):focus {
-  border-color: var(--focus-c); box-shadow: 0 0 0 2px var(--focus-c); outline: 2px solid transparent;
+  border-color: var(--focus-c); box-shadow: 0 0 0 1px var(--focus-c); outline: 1px solid var(--focus-c); outline-offset: 0;
 }
 :root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) :is(.calc-grid label, .stack label, .rc-row label) {
   font: 500 12.5px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted);
 }
 :root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn {
-  border: var(--bw) solid var(--rule); border-radius: var(--radius); box-shadow: none; font: 600 13.5px/1.2 var(--font-ui); background: var(--card); color: var(--ink); padding: 8px 14px; transform: none;
+  border: var(--bw) solid var(--edge); border-radius: var(--radius); box-shadow: none; font: 600 14px/1.1 var(--font-ui); background: var(--card); color: var(--ink); padding: 9px 14px; transform: none;
 }
 :root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn.sm { padding: 6px 10px; font-size: 12.5px; border-width: var(--bw); }
 :root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn:hover { background: var(--card-2); }
 :root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn.primary { background: var(--ink); color: var(--card); border-color: var(--ink); box-shadow: none; }
-:root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn.primary:hover { background: var(--ink); filter: brightness(1.2); }
+:root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn.primary:hover { background: var(--ink); filter: opacity(.86); }
 :root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn.danger { color: var(--bad); }
 :root[data-style="studio"] :is(#view-goals, #view-loans, #goal-dialog, #loan-dialog) .btn:focus-visible { outline: 2px solid var(--focus-c); outline-offset: 2px; }
 :root[data-style="studio"] #view-loans .loan-card > .row { gap: 8px; }
 
 /* Dialogs */
 :root[data-style="studio"] :is(#goal-dialog, #loan-dialog) {
-  border: var(--bw) solid var(--rule); border-radius: var(--radius-lg); box-shadow: 0 12px 40px rgba(0, 0, 0, .18); background: var(--card); padding: 22px;
+  border: var(--bw) solid var(--rule); border-radius: var(--radius-lg); box-shadow: var(--pop-shadow); background: var(--card); padding: 24px;
 }
-:root[data-style="studio"] :is(#goal-dialog, #loan-dialog) h2 { font: 600 18px/1.3 var(--font-ui); letter-spacing: -.01em; margin: 0 0 4px; }
+:root[data-style="studio"] :is(#goal-dialog, #loan-dialog) h2 { font: 600 20px/1.25 var(--font-ui); letter-spacing: -.01em; margin: 0 0 6px; }
 :root[data-style="studio"] :is(#goal-dialog, #loan-dialog) .pick-list { border: var(--bw) solid var(--rule); border-radius: var(--radius); }
 :root[data-style="studio"] :is(#goal-dialog, #loan-dialog) :is(.hint, .optional) { font: 400 12.5px/1.45 var(--font-ui); color: var(--muted); }
 :root[data-style="studio"] :is(#goal-dialog, #loan-dialog) .auth-message { border-radius: var(--radius); }

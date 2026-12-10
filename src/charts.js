@@ -222,6 +222,12 @@
       const y = 4 + i * rowH;
       const t = el('text', { x: labelW - 10, y: y + rowH / 2 + 4, class: 'chart-label', 'text-anchor': 'end' }, g);
       t.textContent = it.label.length > 24 ? `${it.label.slice(0, 23)}…` : it.label;
+      // The label ends at the bar: cut it to the room there is (labelW - 14); the hover tip below has the full name.
+      const room = labelW - 14;
+      if (t.getComputedTextLength && t.getComputedTextLength() > room) {
+        let n = Math.min(it.label.length, 24);
+        while (n > 1 && t.getComputedTextLength() > room) { n--; t.textContent = `${it.label.slice(0, n).trimEnd()}…`; }
+      }
       const w = Math.max(2, (it.value / max) * plotW);
       const h = 14;
       const by = y + (rowH - h) / 2;
