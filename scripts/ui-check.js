@@ -3382,7 +3382,8 @@ check('focus-not-under-tabbar', async (page, ctx) => {
 // I25: every view prints (not a blank sheet), with the app chrome hidden.
 // F2: and under its own heading. The Budget's month title prints only on the Budget; the other
 // views print their own heading without the toolbar's buttons and fields, and Reports says which
-// months it covers. A register's "Show more" row and the confetti never print.
+// months it covers. A register's "Show more" button and the confetti never print (the line saying how
+// many rows are shown does: 0.4.2 APPFLOWS).
 check('print-any-view', async (page, ctx) => {
   if (ctx.width !== 1440 || ctx.theme !== 'light') return;
   await page.emulateMedia({ media: 'print' });
@@ -3398,10 +3399,10 @@ check('print-any-view', async (page, ctx) => {
       const range = document.getElementById('report-range');
       // The app's own markup for these two (register rows and app.js celebrate()).
       const tb = document.createElement('tbody');
-      tb.innerHTML = '<tr class="register-more"><td colspan="6" class="empty"><button type="button" class="btn sm">Show 200 more</button></td></tr>';
+      tb.innerHTML = '<tr class="register-more"><td colspan="6" class="empty"><button type="button" class="btn sm">Show 200 more</button><span class="hint">Showing the newest 200 of 260</span></td></tr>';
       const table = document.createElement('table'); table.appendChild(tb); sec.appendChild(table);
       const confetti = document.createElement('div'); confetti.className = 'confetti'; confetti.innerHTML = '<i></i>'; document.body.appendChild(confetti);
-      const stray = [['tr.register-more', shown(tb.firstElementChild)], ['.confetti', shown(confetti.firstElementChild)]].filter(([, s]) => s).map(([n]) => n);
+      const stray = [['tr.register-more button', shown(tb.querySelector('button'))], ['.confetti', shown(confetti.firstElementChild)]].filter(([, s]) => s).map(([n]) => n);
       table.remove(); confetti.remove();
       return {
         display: cs.display, h: sec.getBoundingClientRect().height, chrome,
@@ -7656,6 +7657,27 @@ check('undo-delete-focus-on-row', async (page, ctx) => {
     f = await focusedControl(page);
     if (f.action !== 'delete-tx' || f.id !== ids[3]) throw new Error(`after Enter on the toast's Undo focus is on ${JSON.stringify(f)}, not the restored row's ×`);
   } finally {
+    await mock.done();
+  }
+});
+
+// Final review B (minor): a printed register longer than the rows drawn still says so ("Showing the
+// newest 200 of N"); only the "Show more" button is left out.
+check('print-register-says-how-many', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await openBigAccount(page, 260);
+  try {
+    await page.emulateMedia({ media: 'print' });
+    const r = await page.evaluate(() => {
+      const shown = (el) => !!el && el.getClientRects().length > 0;
+      const hint = document.querySelector('#register-rows .register-more .hint');
+      return { button: shown(document.getElementById('register-more')), hint: shown(hint), text: hint ? hint.textContent.replace(/[,.\s  ]/g, '') : '' };
+    });
+    if (r.button) throw new Error('the "Show more" button prints');
+    const of = Number((/^Showingthenewest200of(\d+)$/.exec(r.text) || [])[1]);
+    if (!r.hint || !(of >= 260)) throw new Error(`the printed register does not say it shows the newest 200 of its ${260}+ rows (${r.hint ? r.text : 'hidden'})`);
+  } finally {
+    await page.emulateMedia({ media: 'screen' });
     await mock.done();
   }
 });
