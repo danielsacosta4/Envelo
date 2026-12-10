@@ -1310,11 +1310,13 @@ check('csv-accept-in-place', async (page, ctx) => {
     const after = await page.evaluate(() => ({
       mark: (document.querySelector('#csv-dialog .csv-preview') || {}).dataset && document.querySelector('#csv-dialog .csv-preview').dataset.mark,
       top: document.querySelector('#csv-dialog .table-wrap').scrollTop,
+      max: (() => { const w = document.querySelector('#csv-dialog .table-wrap'); return w.scrollHeight - w.clientHeight; })(),
       focus: !!document.activeElement && !!document.activeElement.closest('.inv-suggest'),
       payee: document.querySelector('#csv-dialog .inv-suggest').closest('tr').children[1].textContent,
     }));
     if (after.mark !== 'same') throw new Error('accepting re-rendered the whole table');
-    if (Math.abs(after.top - before) > 2) throw new Error(`scroll moved from ${before} to ${after.top}`);
+    // Scrolled to the very bottom, a row that gets shorter lowers the maximum, so allow that clamp.
+    if (Math.abs(after.top - Math.min(before, after.max)) > 2) throw new Error(`scroll moved from ${before} to ${after.top}`);
     if (!after.focus) throw new Error('focus left the suggestion');
     if (!/Cliente Exemplo Lda/.test(after.payee)) throw new Error(`payee: "${after.payee}"`);
     await page.click('#csv-dialog .inv-suggest button'); // Unlink
