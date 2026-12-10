@@ -4028,7 +4028,7 @@ const registerScroll = (page) => page.evaluate(() => {
 
 // I30: deleting from the transaction drawer puts focus where deleting the row from its list would:
 // the next row's ×, else the one before; never <body>. With the mouse it does not scroll the page,
-// even when that × is below the fold.
+// even when that × is below the fold; nor does a mouse click on a row's own ×.
 check('drawer-delete-focus', async (page, ctx) => {
   if (!MATCH_ONCE(ctx)) return;
   const mock = await openBigAccount(page, 60);
@@ -4067,19 +4067,32 @@ check('drawer-delete-focus', async (page, ctx) => {
     await expectFocus(ids, 1, 'keyboard delete from the drawer');
     // Mouse, on a row cut in half by the bottom of the window: the next row's × takes its place,
     // half hidden, and focusing it must not scroll it into view.
+    // Scrolls the row's × to sit across the bottom of the window; returns the middle of its visible half.
+    const cutByFold = (id) => page.evaluate((x) => {
+      const del = document.querySelector(`#register-rows [data-action="delete-tx"][data-id="${x}"]`);
+      const r = del.getBoundingClientRect();
+      window.scrollBy(0, Math.round(r.top + r.height / 2 - window.innerHeight));
+      const r2 = del.getBoundingClientRect();
+      return r2.top < window.innerHeight && r2.bottom > window.innerHeight ? { x: r2.left + r2.width / 2, y: (r2.top + window.innerHeight) / 2 } : null;
+    }, id);
     ids = await registerDeleteIds(page);
     const i = 15;
-    const cut = await page.evaluate((id) => {
-      const x = document.querySelector(`#register-rows [data-action="delete-tx"][data-id="${id}"]`);
-      const r = x.getBoundingClientRect();
-      window.scrollBy(0, Math.round(r.top + r.height / 2 - window.innerHeight));
-      const r2 = x.getBoundingClientRect();
-      return r2.top < window.innerHeight && r2.bottom > window.innerHeight;
-    }, ids[i]);
-    if (!cut) throw new Error('fixture: the row is not cut by the bottom of the window');
+    if (!await cutByFold(ids[i])) throw new Error('fixture: the row is not cut by the bottom of the window');
     const s = await drawerDelete(ids[i], 'mouse');
     await expectFocus(ids, i, 'mouse delete from the drawer');
     if (s.after !== s.before) throw new Error(`a mouse delete from the drawer scrolled the page (${s.before} -> ${s.after})`);
+    // The same from the list: a mouse click on the visible half of a row's own ×.
+    ids = await registerDeleteIds(page);
+    const j = 20;
+    const at = await cutByFold(ids[j]);
+    if (!at) throw new Error('fixture: the row is not cut by the bottom of the window');
+    const before = await registerScroll(page);
+    await page.mouse.click(at.x, at.y);
+    await page.waitForFunction((x) => !document.querySelector(`#register-rows [data-action="delete-tx"][data-id="${x}"]`), ids[j], { timeout: 3000 });
+    await page.waitForTimeout(100);
+    await expectFocus(ids, j, "mouse click on a row's ×");
+    const after = await registerScroll(page);
+    if (after !== before) throw new Error(`a mouse click on a row's × scrolled the page (${before} -> ${after})`);
     // The last row: the one before it.
     ids = await registerDeleteIds(page);
     await drawerDelete(ids[ids.length - 1], 'keyboard');

@@ -2939,7 +2939,7 @@
       case 'delete-tx': {
         const t = budget.transactions.find((x) => x.id === btn.dataset.id);
         if (!t) break;
-        const refocus = focusAfterRowDelete(btn);
+        const refocus = focusAfterRowDelete(btn, { preventScroll: ev.detail > 0 || !!ev.pointerType }); // a mouse delete does not scroll
         if (attempt(() => B.removeTransaction(budget, t.id), `Deleted ${t.payee || 'transaction'} ${money(t.amount)}`)) Sounds.play('crumple');
         refocus();
         break;
