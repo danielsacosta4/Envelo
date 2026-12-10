@@ -124,8 +124,13 @@
   //
   // openDocs gives the open invoices of one kind (`rows`, in the order credit is
   // taken off them: overdue first, then by due date and number) and the open
-  // credit notes on that side (`credits`, by date); the bank matcher nets with
-  // the same order.
+  // credit notes on that side (`credits`, by date). invoiceMatcher nets in the
+  // same order, but only over the documents it is given. The app gives it its
+  // invoice pool (invoicePool in app.js), which leaves out documents linked to a
+  // transaction except one per NIF no other document brings. So a supplier's
+  // credit note that a linked bill takes here is usually taken off that
+  // supplier's next bill there: a suggestion can read "exact amount less credit
+  // note" for a bill that Bills to pay still shows in full.
   //
   // A linked bill is paid, but it still takes its supplier's open credit notes
   // (before the bills not linked, then in that order) before it is left out
