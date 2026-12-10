@@ -6607,13 +6607,8 @@ check('studio-kpi-no-wrap', async (page, ctx) => {
         return out;
       });
       if (res.length) long.push(`@${w}: ${[...new Set(res)].join(', ')}`);
-      if (process.env.KPI_SIZES && ctx.theme === 'light' && ctx.width === 1440) {
-        const sz = await page.evaluate(() => [...document.querySelectorAll('#kpis .kpi:not(.pace) .amount')].map((a) => parseFloat(getComputedStyle(a).fontSize).toFixed(1)).join('/'));
-        console.log(`demo sizes @${w}: ${sz}`);
-      }
       if (w === 1280 || w === 1440) {
         const sizes = await page.evaluate(() => ({ rta: parseFloat(getComputedStyle(document.querySelector('#kpis .kpi.rta .amount')).fontSize), others: [...document.querySelectorAll('#kpis .kpi:not(.rta):not(.pace) .amount')].map((a) => parseFloat(getComputedStyle(a).fontSize)) }));
-        if (process.env.KPI_SIZES) console.log(`kpi sizes @${w} ${ctx.theme}: RTA ${sizes.rta}, others ${sizes.others.join('/')}`);
         if (sizes.rta < 30) long.push(`@${w}: Ready to Assign amount is ${sizes.rta}px, expected 30+`);
         if (sizes.others.some((x) => x < 26)) long.push(`@${w}: other KPI amounts are ${sizes.others.join('/')}px, expected 26+`);
         if (sizes.rta <= Math.max(...sizes.others)) long.push(`@${w}: Ready to Assign (${sizes.rta}px) is not larger than the others`);
@@ -6929,6 +6924,399 @@ check('empty-state-wording', async (page, ctx) => {
   }
   if (typed.payees !== 'No payees match.') throw new Error(`Payees with a filter says "${typed.payees}"`);
   if (typed.search !== 'Nothing matches.') throw new Error(`Transactions with a filter says "${typed.search}"`);
+});
+
+// ---- 0.4.2 VISSTUDIO: Studio look fixes ----
+const studioOnce = (ctx, view, theme = 'light') => ctx.style === 'studio' && ctx.view === view && ctx.width === 1440 && (!theme || ctx.theme === theme);
+const withSize = async (page, w, fn, h = 900) => {
+  const vp = page.viewportSize();
+  try { await setSize(page, w, h); return await fn(); } finally { await page.setViewportSize(vp); await page.waitForTimeout(100); }
+};
+
+// VIS-5: the page header, KPI row, banner, envelope table and inspector share one left and one right edge.
+check('studio-content-edges', async (page, ctx) => {
+  if (!studioOnce(ctx, 'budget')) return;
+  const bad = [];
+  for (const w of [768, 900, 1000, 1200, 1280, 1399, 1440]) {
+    const r = await withSize(page, w, () => page.evaluate(() => {
+      const box = (s) => { const e = document.querySelector(s); return e && e.getClientRects().length ? e.getBoundingClientRect() : null; };
+      const kpis = [...document.querySelectorAll('#kpis .kpi')];
+      const insp = box('#inspector');
+      return {
+        head: box('#page-head .arr').left, kpiL: kpis[0].getBoundingClientRect().left, kpiR: kpis[kpis.length - 1].getBoundingClientRect().right,
+        groupL: box('#envelope-rows .group').left, groupR: box('#envelope-rows .group').right, banner: box('.recap-banner') ? box('.recap-banner').left : null,
+        inspR: insp && innerWidth >= 1200 ? insp.right : null,
+      };
+    }));
+    const near = (a, b) => Math.abs(a - b) <= 1;
+    if (!near(r.head, r.kpiL) || !near(r.kpiL, r.groupL)) bad.push(`@${w}: left edges head ${r.head} / KPIs ${r.kpiL} / table ${r.groupL}`);
+    if (r.banner !== null && !near(r.banner, r.groupL)) bad.push(`@${w}: banner ${r.banner} vs table ${r.groupL}`);
+    if (!near(r.kpiR, r.inspR !== null ? r.inspR : r.groupR)) bad.push(`@${w}: right edges KPIs ${r.kpiR} / ${r.inspR !== null ? 'inspector' : 'table'} ${r.inspR !== null ? r.inspR : r.groupR}`);
+  }
+  if (bad.length) throw new Error(bad.join(' | '));
+});
+
+// VIS-6, 7, 15: calm recap and streak cards, no coral outside Ready to Assign / selection / focus, quiet Assigned inputs.
+check('studio-calm-cards-no-stray-coral', async (page, ctx) => {
+  if (!studioOnce(ctx, 'budget', null)) return;
+  const lum = (c) => { const m = c.match(/[\d.]+/g).map(Number); const k = c.startsWith('color(') ? 1 : 255; return (0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]) / k; };
+  const r = await page.evaluate(() => {
+    const cs = (s, p) => { const e = document.querySelector(s); return e && e.getClientRects().length ? getComputedStyle(e)[p] : null; };
+    const colour = (v) => { const p = document.createElement('i'); p.style.color = `var(${v})`; document.body.appendChild(p); const c = getComputedStyle(p).color; p.remove(); return c; };
+    return {
+      coral: colour('--coral'), card: colour('--card'), banner: cs('.recap-banner', 'backgroundColor'), bannerW: cs('.recap-banner', 'fontWeight'), bannerB: cs('.recap-banner', 'borderTopColor'),
+      streak: cs('.side-streak', 'backgroundColor'), bigbar: cs('.bigbar', 'height'), amt: cs('#envelope-rows input.amt', 'backgroundColor'), marker: cs('#kpis .pbar b', 'backgroundColor'),
+    };
+  });
+  const bad = [];
+  for (const [name, bg] of [['recap banner', r.banner], ['streak card', r.streak]]) {
+    if (!bg) continue;
+    // Within 0.12 of the card's brightness: a tint of the card, not the yellow poster (dark #e9d68a is 0.84 bright).
+    if (Math.abs(lum(bg) - lum(r.card)) > 0.12) bad.push(`${name} background ${bg} is not a tint of the card ${r.card}`);
+  }
+  if (r.banner && Number(r.bannerW) > 600) bad.push(`recap banner weight ${r.bannerW}`);
+  if (r.banner && r.bannerB === 'rgb(22, 22, 22)') bad.push('recap banner keeps the black poster border');
+  if (r.bigbar && parseFloat(r.bigbar) > 8) bad.push(`goal bar is ${r.bigbar} tall`);
+  if (r.amt !== 'rgba(0, 0, 0, 0)') bad.push(`Assigned input background ${r.amt}, expected transparent`);
+  if (r.marker === r.coral) bad.push('the pace marker is coral');
+  await selectEnv(page, 'Groceries');
+  const cur = await page.evaluate(() => { const e = document.querySelector('.insp-bar.current .insp-fill'); return e && e.getClientRects().length ? getComputedStyle(e).backgroundColor : null; });
+  if (cur === r.coral) bad.push('the current-month bar in the details is coral');
+  await closeInspector(page);
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
+// VIS-8: money keeps tabular figures wherever it is shown (the font shorthand used to reset them).
+check('studio-money-tabular', async (page, ctx) => {
+  if (ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  const bad = await page.evaluate((view) => {
+    const root = document.getElementById(`view-${view}`);
+    const out = new Set();
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = w.nextNode())) {
+      if (!/[€$£]\s?\d|\d+[.,]\d\d/.test(n.nodeValue)) continue;
+      const el = n.parentElement;
+      if (!el.getClientRects().length || el.closest('svg, #kpis .amount')) continue;
+      if (!/tabular/.test(getComputedStyle(el).fontVariantNumeric)) out.add(`${el.tagName.toLowerCase()}.${String(el.className).split(' ').join('.')} "${n.nodeValue.trim().slice(0, 20)}"`);
+    }
+    return [...out].slice(0, 6);
+  }, ctx.view);
+  if (bad.length) throw new Error(`not tabular: ${bad.join('; ')}`);
+});
+
+// VIS-23: the money that flies over the page uses the Studio face, not Classic's serif.
+check('studio-flying-money-font', async (page, ctx) => {
+  if (!studioOnce(ctx, 'budget')) return;
+  const f = await page.evaluate(() => {
+    const b = document.createElement('div'); b.className = 'bill'; b.innerHTML = '<span>€</span>'; b.style.cssText = 'position:fixed;left:-999px';
+    document.body.appendChild(b);
+    const s = getComputedStyle(b.firstChild); const out = { family: s.fontFamily, style: s.fontStyle };
+    b.remove();
+    return out;
+  });
+  if (!/Inter/.test(f.family) || /DM Serif|Georgia/.test(f.family) || f.style !== 'normal') throw new Error(`flying money font is ${f.style} ${f.family}`);
+});
+
+// Leftover from CSS-STUDIO: Ready to Assign and its sibling cards shrink together (no 10% step for one extra character).
+check('studio-kpi-same-size', async (page, ctx) => {
+  if (!studioOnce(ctx, 'budget')) return;
+  const bad = [];
+  for (const w of [320, 390, 1000]) {
+    const sizes = await withSize(page, w, () => page.evaluate(() => [...document.querySelectorAll('#kpis .kpi:not(.pace) .amount')].map((a) => parseFloat(getComputedStyle(a).fontSize))));
+    if (Math.max(...sizes) - Math.min(...sizes) > 0.5) bad.push(`@${w}: ${sizes.map((x) => x.toFixed(1)).join('/')}`);
+  }
+  if (bad.length) throw new Error(`KPI amounts differ in size: ${bad.join(' | ')}`);
+});
+
+// VIS-14: group totals line up with the row columns, and on phones the three labels share one line.
+check('studio-group-totals-align', async (page, ctx) => {
+  if (!studioOnce(ctx, 'budget')) return;
+  const bad = [];
+  const desk = await page.evaluate(() => {
+    const gh = document.querySelector('#envelope-rows .gh'); const row = document.querySelector('#envelope-rows .env-row');
+    const edge = (el, extra) => { const s = getComputedStyle(el); return el.getBoundingClientRect().right - parseFloat(s.paddingRight) - (extra ? parseFloat(s.borderRightWidth) : 0); };
+    return { tot: edge(gh.querySelector('.tot:nth-child(2)')), input: edge(row.querySelector('input.amt'), true) };
+  });
+  if (Math.abs(desk.tot - desk.input) > 1.5) bad.push(`@1440: Assigned total ends at ${desk.tot.toFixed(1)}, the row amounts at ${desk.input.toFixed(1)}`);
+  for (const w of [390, 768]) {
+    const r = await withSize(page, w, () => page.evaluate(() => {
+      const gh = document.querySelector('#envelope-rows .gh'); const row = document.querySelector('#envelope-rows .env-row');
+      const cells = [...row.querySelectorAll(':scope > .c[data-label]')].map((c) => Math.round(c.getBoundingClientRect().top));
+      const avail = row.querySelectorAll(':scope > .c[data-label]')[2].getBoundingClientRect().left;
+      return { total: gh.querySelector('.tot-avail').getBoundingClientRect().left, avail, cells };
+    }));
+    if (Math.abs(r.total - r.avail) > 1.5) bad.push(`@${w}: group total starts at ${r.total.toFixed(1)}, the Available column at ${r.avail.toFixed(1)}`);
+    if (new Set(r.cells).size > 1) bad.push(`@${w}: Assigned/Spent/Available start at heights ${r.cells.join('/')}`);
+  }
+  if (bad.length) throw new Error(bad.join(' | '));
+});
+
+// VIS-28: a very long group total shortens in place (full value in the tooltip) instead of overlapping its neighbour.
+check('studio-group-total-no-overlap', async (page, ctx) => {
+  if (!studioOnce(ctx, 'budget')) return;
+  const bad = [];
+  for (const w of [320, 1000, 1440]) {
+    const r = await withSize(page, w, () => page.evaluate(() => {
+      const gh = document.querySelector('#envelope-rows .gh');
+      const tots = [...gh.querySelectorAll('.tot')].filter((t) => t.getClientRects().length);
+      const saved = tots.map((t) => t.textContent);
+      tots.forEach((t) => { t.textContent = '€999,999,999,999.99'; });
+      const rects = [...gh.children].filter((c) => c.getClientRects().length).map((c) => c.getBoundingClientRect()).sort((x, y) => x.left - y.left);
+      let overlap = 0;
+      for (let i = 0; i < rects.length - 1; i++) overlap = Math.max(overlap, rects[i].right - rects[i + 1].left);
+      const out = { overlap: Math.round(overlap), spill: Math.round(Math.max(...rects.map((r) => r.right)) - gh.getBoundingClientRect().right), titled: tots.every((t) => t.title) };
+      tots.forEach((t, i) => { t.textContent = saved[i]; });
+      return out;
+    }));
+    if (r.overlap > 0) bad.push(`@${w}: group header cells overlap by ${r.overlap}px`);
+    if (r.spill > 0) bad.push(`@${w}: group header runs ${r.spill}px past its card`);
+    if (!r.titled) bad.push(`@${w}: group totals have no tooltip`);
+  }
+  if (bad.length) throw new Error(bad.join(' | '));
+});
+
+// VIS-17: one title size, a Settings title on the same left edge as the other pages, matching sidebar labels, aligned invite row.
+check('studio-page-titles-and-forms', async (page, ctx) => {
+  if (!studioOnce(ctx, 'settings')) return;
+  const r = await page.evaluate(() => {
+    const t = document.querySelector('#view-settings .settings-title');
+    const co = document.createElement('h2'); co.className = 'page-h'; document.getElementById('view-company').appendChild(co);
+    const coSize = getComputedStyle(co).fontSize; co.remove();
+    const side = (s) => { const e = document.querySelector(s); const c = getComputedStyle(e); return `${c.fontSize}/${c.fontWeight}/${c.textTransform}`; };
+    const input = document.querySelector('#invite-form input'); const btn = document.querySelector('#invite-form button[type="submit"], #invite-form button');
+    return { title: t ? [getComputedStyle(t).fontSize, Math.round(t.getBoundingClientRect().left)] : null, coSize, sideH: side('.side-h'), sideSub: side('.side-sub'),
+      invite: input && btn ? [Math.round(input.getBoundingClientRect().bottom), Math.round(btn.getBoundingClientRect().bottom)] : null, card: Math.round(document.querySelector('#view-settings .card').getBoundingClientRect().left) };
+  });
+  const bad = [];
+  if (!r.title) bad.push('Settings has no page title');
+  else {
+    if (r.title[0] !== '22px') bad.push(`Settings title is ${r.title[0]}`);
+    if (r.title[1] !== 252) bad.push(`Settings title starts at x=${r.title[1]}, the other pages at 252`);
+  }
+  if (r.coSize !== '22px') bad.push(`Company title size ${r.coSize}`);
+  if (r.sideH !== r.sideSub) bad.push(`sidebar "Accounts" is ${r.sideH} but "Off budget" is ${r.sideSub}`);
+  if (r.invite && Math.abs(r.invite[0] - r.invite[1]) > 1) bad.push(`invite input ends at ${r.invite[0]}, its button at ${r.invite[1]}`);
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
+// VIS-18: Transactions filters share a baseline and Payee is the widest text column.
+check('studio-search-layout', async (page, ctx) => {
+  if (!studioOnce(ctx, 'search')) return;
+  const r = await page.evaluate(() => {
+    const f = [...document.querySelectorAll('#view-search .search-filters select, #view-search .search-filters input[type="date"]')].map((e) => [Math.round(e.getBoundingClientRect().top), Math.round(e.getBoundingClientRect().height)]);
+    const th = [...document.querySelectorAll('#view-search table thead th')].map((e) => [e.textContent.trim(), Math.round(e.getBoundingClientRect().width)]);
+    return { f, th };
+  });
+  const bad = [];
+  if (new Set(r.f.map((x) => x[0])).size > 1 || new Set(r.f.map((x) => x[1])).size > 1) bad.push(`filters (top,height): ${JSON.stringify(r.f)}`);
+  const w = Object.fromEntries(r.th);
+  if (!(w.Payee >= w.Envelope && w.Payee >= w.Account)) bad.push(`Payee ${w.Payee}px is narrower than Envelope ${w.Envelope} / Account ${w.Account}`);
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
+// VIS-20: Reports toolbar: sentence-case label, same-height controls.
+check('studio-reports-toolbar', async (page, ctx) => {
+  if (!studioOnce(ctx, 'reports')) return;
+  const r = await page.evaluate(() => ({
+    tt: getComputedStyle(document.querySelector('#view-reports .toolbar .inline-label')).textTransform,
+    h: [...document.querySelectorAll('#view-reports .toolbar select, #view-reports .toolbar .btn')].filter((e) => e.getClientRects().length).map((e) => Math.round(e.getBoundingClientRect().height)),
+  }));
+  if (r.tt !== 'none') throw new Error(`the "Last" label is ${r.tt}`);
+  if (new Set(r.h).size > 1) throw new Error(`toolbar controls have heights ${r.h.join('/')}`);
+});
+
+// VIS-11 + 22: chart labels stay inside the card, and every page's charts get the Studio look.
+check('studio-charts-labels-and-style', async (page, ctx) => {
+  if (!studioOnce(ctx, 'reports')) return;
+  const bad = [];
+  for (const w of [390, 1024, 1440]) {
+    const r = await withSize(page, w, async () => {
+      await page.waitForTimeout(250);
+      return page.evaluate(() => {
+        const svg = document.querySelector('#chart-top svg'); if (!svg) return null;
+        const s = svg.getBoundingClientRect();
+        return [...svg.querySelectorAll('.chart-label')].map((t) => t.getBoundingClientRect()).filter((b) => b.width).map((b) => Math.round(s.left - b.left)).filter((x) => x > 0);
+      });
+    });
+    if (r && r.length) bad.push(`@${w}: ${r.length} label(s) start up to ${Math.max(...r)}px left of the chart`);
+  }
+  const style = await page.evaluate(() => {
+    const out = {};
+    for (const v of ['goals', 'loans', 'company']) {
+      const root = document.getElementById(`view-${v}`);
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('class', 'chart-svg');
+      const line = document.createElementNS('http://www.w3.org/2000/svg', 'line'); line.setAttribute('class', 'chart-zero'); svg.appendChild(line);
+      const txt = document.createElementNS('http://www.w3.org/2000/svg', 'text'); txt.setAttribute('class', 'chart-axis'); svg.appendChild(txt);
+      root.appendChild(svg);
+      out[v] = [getComputedStyle(line).strokeWidth, getComputedStyle(txt).fontWeight];
+      svg.remove();
+    }
+    return out;
+  });
+  for (const [v, [sw, fw]] of Object.entries(style)) if (sw !== '1px' || fw !== '400') bad.push(`${v} charts: zero line ${sw}, axis weight ${fw}`);
+  if (bad.length) throw new Error(bad.join(' | '));
+});
+
+// VIS-12 + 21: truncated text has a tooltip, goal milestones are not cut, dates read the same way everywhere.
+check('studio-tooltips-milestones-dates', async (page, ctx) => {
+  if (!studioOnce(ctx, 'goals')) return;
+  const iso = /\b\d{4}-\d{2}-\d{2}\b/;
+  const bad = [];
+  const ms = await page.evaluate(() => [...document.querySelectorAll('#view-goals .milestones li')].filter((e) => e.getClientRects().length).map((e) => [getComputedStyle(e).whiteSpace, e.scrollWidth > e.clientWidth + 1, e.textContent.replace(/\s+/g, ' ').trim()]));
+  if (ms.some(([ws, cut]) => ws === 'nowrap' || cut)) bad.push(`milestones are cut: ${JSON.stringify(ms.filter(([ws, cut]) => ws === 'nowrap' || cut).slice(0, 2))}`);
+  await navTo(page, 'budget');
+  await selectEnv(page, 'Groceries');
+  const tips = await page.evaluate(() => ({ payees: [...document.querySelectorAll('.insp-tx-payee')].filter((e) => !e.title).length, vals: [...document.querySelectorAll('.insp-val')].filter((e) => !e.title).length }));
+  if (tips.payees || tips.vals) bad.push(`inspector: ${tips.payees} payee(s) and ${tips.vals} month value(s) without a tooltip`);
+  await closeInspector(page);
+  await navTo(page, 'payees');
+  const meta = await page.evaluate(() => [...document.querySelectorAll('#view-payees .payee-meta')].map((e) => e.textContent).filter((t) => /\d{4}-\d{2}-\d{2}/.test(t)));
+  if (meta.length) bad.push(`payees show a raw date: "${meta[0]}"`);
+  await navTo(page, 'budget');
+  const opened = await page.evaluate(() => { const b = document.querySelector('[data-action="see-recap"]'); if (b) b.click(); return !!b; });
+  if (opened) {
+    await page.waitForFunction(() => !document.getElementById('view-recap').hidden, null, { timeout: 3000 });
+    const big = await page.evaluate(() => [...document.querySelectorAll('#view-recap .hint')].map((e) => e.textContent).filter((t) => /Biggest purchase/.test(t)));
+    if (big.some((t) => iso.test(t))) bad.push(`the recap shows a raw date: "${big[0]}"`);
+    await navTo(page, 'budget');
+  }
+  await navTo(page, ctx.view);
+  if (bad.length) throw new Error(bad.join(' | '));
+});
+
+// VIS-13 + 21: the Shared "This month" list shows the payee first, then the readable date; and (VIS-26) the sidebar keeps its optional
+// pages at first paint on the next load instead of adding them a moment later.
+check('studio-shared-list-and-nav', async (page, ctx) => {
+  if (!studioOnce(ctx, 'settings')) return;
+  const base = new URL(page.url()).origin;
+  await shareSetup(base);
+  const a = await acctPage(page, ctx, await acctSession(base, SHARE_MEMBER));
+  try {
+    await a.p.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    await a.p.waitForFunction(() => [...document.querySelectorAll('.nav-shared')].some((e) => !e.hidden), null, { timeout: 5000 });
+    await acctView(a.p, 'shared');
+    await a.p.waitForSelector('.shared-form button[type=submit]', { timeout: 3000 });
+    await a.p.fill('.shared-form input[name=amount]', '4.56');
+    await a.p.fill('.shared-form input[name=payee]', 'Order check');
+    await a.p.click('.shared-form button[type=submit]');
+    await a.p.waitForSelector('#view-shared .tx-list li strong', { timeout: 4000 });
+    const li = await a.p.evaluate(() => {
+      const el = [...document.querySelectorAll('#view-shared .tx-list li')].find((x) => /Order check/.test(x.textContent));
+      const kids = [...el.children]; const b = kids.map((k) => k.getBoundingClientRect());
+      return { first: kids[0].textContent.trim(), meta: el.querySelector('.tx-meta').textContent, payeeLeft: b[0].left, amountLeft: el.querySelector('.tx-amt').getBoundingClientRect().left, payeeTop: b[0].top, metaTop: el.querySelector('.tx-meta').getBoundingClientRect().top };
+    });
+    const bad = [];
+    if (li.first !== 'Order check') bad.push(`the first line is "${li.first}", not the payee`);
+    if (/\d{4}-\d{2}-\d{2}/.test(li.meta)) bad.push(`the meta line shows a raw date: "${li.meta}"`);
+    if (li.payeeLeft > li.amountLeft || li.payeeTop >= li.metaTop) bad.push('the payee is not above the meta line at the left');
+    // Reload with the shares request left hanging: the Shared page is in the sidebar already.
+    await a.context.route('**/api/shares*', () => {});
+    await a.p.reload();
+    await a.p.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    const shown = await a.p.evaluate(() => [...document.querySelectorAll('.nav-shared')].some((e) => !e.hidden && e.getClientRects().length));
+    if (!shown) bad.push('the Shared page is not in the sidebar before the shares answer');
+    if (bad.length) throw new Error(bad.join('; '));
+  } finally {
+    await a.context.close();
+  }
+});
+
+// VIS-27: Payees and Shared fit the screen at 320, 768 and 900 (no sideways scroll inside the card).
+check('studio-ledger-tables-fit', async (page, ctx) => {
+  if (!studioOnce(ctx, 'payees')) return;
+  const bad = [];
+  for (const w of [320, 768, 900]) {
+    const r = await withSize(page, w, () => page.evaluate(() => [...document.querySelectorAll('#view-payees .table-wrap')].map((e) => [e.scrollWidth, e.clientWidth]).filter(([s, c]) => s > c + 1)));
+    if (r.length) bad.push(`@${w}: payees scroll ${JSON.stringify(r)}`);
+  }
+  if (bad.length) throw new Error(bad.join(' | '));
+});
+
+// Leftover from CSS-BASE: Loans and Goals start 20px (plus the status-bar inset) below the top at every width.
+check('studio-loans-top-padding', async (page, ctx) => {
+  if (!studioOnce(ctx, 'loans')) return;
+  const bad = [];
+  for (const w of [390, 800, 1440]) {
+    const pt = await withSize(page, w, () => page.evaluate(() => getComputedStyle(document.getElementById('view-loans')).paddingTop));
+    if (pt !== '20px') bad.push(`@${w}: ${pt}`);
+  }
+  if (bad.length) throw new Error(`Loans top padding is not 20px: ${bad.join(', ')}`);
+});
+
+// VIS-16: buttons, input focus and dialogs use the same Studio sizes on every page family.
+check('studio-one-button-and-dialog-style', async (page, ctx) => {
+  if (!studioOnce(ctx, 'budget')) return;
+  const bad = [];
+  for (const v of ['accounts', 'goals', 'loans', 'payees']) {
+    await navTo(page, v);
+    const b = await page.evaluate((view) => {
+      const e = [...document.querySelectorAll(`#view-${view} .btn:not(.primary):not(.sm)`)].find((x) => x.getClientRects().length);
+      if (!e) return null;
+      const s = getComputedStyle(e);
+      return `${s.fontSize}/${s.fontWeight}/${s.borderTopColor}`;
+    }, v);
+    if (b && !/^14px\/600\//.test(b)) bad.push(`${v} button is ${b}`);
+  }
+  await navTo(page, 'budget');
+  const d = await page.evaluate(() => {
+    const ref = document.querySelector('.modal'); const rs = getComputedStyle(ref);
+    return ['goal-dialog', 'loan-dialog'].map((id) => { const e = document.getElementById(id); const s = getComputedStyle(e); return [id, s.padding, getComputedStyle(e.querySelector('h2')).fontSize, s.boxShadow === rs.boxShadow]; }).concat([['modal', rs.padding, getComputedStyle(ref.querySelector('h2')).fontSize, true]]);
+  });
+  for (const [id, pad, h2, shadow] of d) if (pad !== d[2][1] || h2 !== d[2][2] || !shadow) bad.push(`${id}: padding ${pad}, h2 ${h2}, same shadow ${shadow} (modal: ${d[2][1]} / ${d[2][2]})`);
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
+// F4: an amount in a Reports tile's sub-line never breaks after its minus sign.
+check('reports-subline-amounts-no-break', async (page, ctx) => {
+  if (ctx.view !== 'reports' || ctx.width !== 390) return;
+  const bad = await page.evaluate(() => [...document.querySelectorAll('#report-kpis .kpi-sub')].flatMap((sub) => {
+    const out = [];
+    const w = document.createTreeWalker(sub, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = w.nextNode())) {
+      for (const m of n.nodeValue.matchAll(/-?[\u20ac$\u00a3]\s?[\d.,]+/g)) {
+        if (getComputedStyle(n.parentElement).whiteSpace !== 'nowrap') out.push(`"${m[0]}" can wrap`);
+      }
+    }
+    return out;
+  }));
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
+// F3: a 5-digit Spent or group total stays inside its column at 900-1399 (it ran 5-14px into the next column).
+check('studio-envelope-numbers-fit-columns', async (page, ctx) => {
+  if (!studioOnce(ctx, 'budget')) return;
+  const bad = [];
+  for (const w of [900, 1000, 1200, 1280, 1399]) {
+    const r = await withSize(page, w, () => page.evaluate(() => {
+      const out = [];
+      const cells = [document.querySelector('#envelope-rows .env-row .spent'), ...document.querySelectorAll('#envelope-rows .gh .tot')].filter((e) => e && e.getClientRects().length);
+      const saved = cells.map((c) => [c.textContent, c.style.getPropertyValue('--len')]);
+      for (const text of ['-\u20ac12,345.67', '\u20ac98,765.43']) {
+        cells.forEach((c) => { c.textContent = text; c.style.setProperty('--len', text.length); });
+        for (const c of cells) {
+          const rg = document.createRange(); rg.selectNodeContents(c);
+          const over = rg.getBoundingClientRect().right - (c.getBoundingClientRect().right - parseFloat(getComputedStyle(c).paddingRight));
+          if (over > 0.5 || c.scrollWidth > c.clientWidth + 1) out.push(`${text} in .${c.className.split(' ')[0]} runs ${Math.round(Math.max(over, c.scrollWidth - c.clientWidth))}px over`);
+        }
+      }
+      cells.forEach((c, i) => { c.textContent = saved[i][0]; if (saved[i][1]) c.style.setProperty('--len', saved[i][1]); else c.style.removeProperty('--len'); });
+      return [...new Set(out)];
+    }));
+    if (r.length) bad.push(`@${w}: ${r.join(', ')}`);
+  }
+  if (bad.length) throw new Error(bad.join(' | '));
+});
+
+// Studio form fields are 16px at 701-899px (iOS zooms into smaller ones on focus).
+check('studio-fields-16px-tablet', async (page, ctx) => {
+  if (ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  if (!['search', 'settings', 'payees', 'loans'].includes(ctx.view)) return;
+  const small = await withSize(page, 800, () => page.evaluate((v) => [...document.querySelectorAll(`#view-${v} input, #view-${v} select, #view-${v} textarea`)]
+    .filter((e) => e.getClientRects().length && !['checkbox', 'radio', 'range', 'file', 'hidden'].includes(e.type) && parseFloat(getComputedStyle(e).fontSize) < 16)
+    .map((e) => `${e.tagName.toLowerCase()}#${e.id || e.name || e.type} ${getComputedStyle(e).fontSize}`), ctx.view));
+  if (small.length) throw new Error(`fields under 16px at 800: ${small.slice(0, 4).join(', ')}`);
 });
 
 async function main() {
