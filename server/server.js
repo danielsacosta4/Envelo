@@ -365,9 +365,10 @@ const SECURITY_HEADERS = {
 };
 
 class HttpError extends Error {
-  constructor(status, message) {
+  constructor(status, message, headers = {}) {
     super(message);
     this.status = status;
+    this.headers = headers; // sent with the answer (Retry-After)
   }
 }
 
@@ -383,9 +384,20 @@ const LEGACY_KDF = { N: 2 ** 14, r: 8, p: 1 };
 // app's files: a burst of sign-ins must never take all of it, or every page
 // load waits behind them.
 const KDF_PARALLEL = 2;
+// And at most this many wait. A hash takes 0.1 to 0.2 s, so the last one in
+// line is answered within about 1.5 s; more is refused at once (503, not a
+// failed attempt) instead of holding its connection. A household never has
+// that many sign-ins at once, and 18 held requests stay far below the 200
+// connections one address (such as a reverse proxy) may hold.
+const KDF_WAITING_MAX = 16;
 let kdfRunning = 0;
 const kdfWaiting = [];
+const kdfBusy = () => Object.assign(
+  new HttpError(503, 'Envelo is busy checking other sign-ins. Try again in a moment.', { 'Retry-After': '2' }),
+  { kdfBusy: true },
+);
 function scryptHex(password, salt, kdf) {
+  if (kdfRunning >= KDF_PARALLEL && kdfWaiting.length >= KDF_WAITING_MAX) return Promise.reject(kdfBusy());
   return new Promise((resolve, reject) => {
     const next = () => {
       kdfRunning -= 1;
@@ -1699,10 +1711,14 @@ function createApp({
         if (user.mustChangePassword) await setPassword(user, body.newPassword);
         else if (!user.kdf) {
           // Upgrade an older, cheaper hash now that the password is known,
-          // unless the password changed meanwhile (the salt says so).
+          // unless the password changed meanwhile (the salt says so). While
+          // Envelo is too busy to hash, that waits for a later sign-in.
           const salt = user.salt;
-          const hash = await hashPassword(password, salt);
-          if (user.salt === salt && !user.kdf) {
+          const hash = await hashPassword(password, salt).catch((err) => {
+            if (err.kdfBusy) return null;
+            throw err;
+          });
+          if (hash && user.salt === salt && !user.kdf) {
             user.hash = hash;
             user.kdf = { ...KDF };
           }
@@ -2453,7 +2469,7 @@ function createApp({
         return;
       }
       if (err instanceof HttpError) {
-        sendJson(res, err.status, { error: err.message });
+        sendJson(res, err.status, { error: err.message }, err.headers);
       } else if (err instanceof URIError) {
         // A route that decodes part of the path met a bad percent-escape.
         sendJson(res, 400, { error: 'Bad request.' });

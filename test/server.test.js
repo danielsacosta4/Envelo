@@ -2615,16 +2615,18 @@ test('password checks inside the app sent at once are limited like ones sent one
 test('a burst of sign-ins from many addresses does not hold up the app\'s own files', async () => {
   const s = await start({ trustProxy: ['127.0.0.1'] });
   try {
-    let answered = 0;
+    // (Sign-ins past the hashing queue's limit are refused at once with 503;
+    // only the checked ones, 401, count here.)
+    let checked = 0;
     const burst = Array.from({ length: 40 }, (_, i) => loginFrom(s.base, `203.0.113.${100 + i}`, { email: `nobody${i}@example.com`, password: 'wrong-password' })
-      .then((r) => { answered += 1; return r.status; }));
+      .then((r) => { if (r.status === 401) checked += 1; return r.status; }));
     await sleep(100);
     const file = await fetch(`${s.base}/src/app.js`);
     await file.arrayBuffer();
-    const answeredFirst = answered;
-    assert.deepEqual([...new Set(await Promise.all(burst))], [401]);
+    const checkedFirst = checked;
+    assert.deepEqual([...new Set(await Promise.all(burst))].filter((x) => x !== 401 && x !== 503), []);
     // The file did not wait for the password checks queued before it.
-    assert.ok(answeredFirst <= 10, `${answeredFirst} of 40 sign-ins were answered before the file`);
+    assert.ok(checkedFirst <= 10, `${checkedFirst} of 40 sign-ins were checked before the file`);
   } finally {
     await s.close();
   }
@@ -3001,5 +3003,45 @@ test('past 200 skipped documents the count stays exact; past what Envelo can fol
     assert.equal((await t.call('DELETE', '/api/crm')).body.lastWarning, null);
   } finally {
     await t.close();
+  }
+});
+
+test('sign-ins past the hashing queue are refused at once as busy, not counted, and the owner gets in after', async () => {
+  const s = await start({ trustProxy: ['127.0.0.1'] });
+  try {
+    const email = 'busy@example.com';
+    await client(s.base)('POST', '/api/register', { email, password: 'longenough1' });
+    // Node's thread pool is kept busy, so no password check can finish while
+    // the burst arrives: what the server holds is then all it let in.
+    const crypto = require('node:crypto');
+    const threads = Number(process.env.UV_THREADPOOL_SIZE) || 4;
+    const blockers = Promise.all(Array.from({ length: threads }, () => new Promise((r) => crypto.scrypt('x', 'y', 16, { N: 2 ** 14, r: 8, p: 40 }, r))));
+    // 30 from one address (other emails), 10 more from 10 addresses at the owner.
+    const from = [...Array(30).fill('203.0.113.70'), ...Array.from({ length: 10 }, (_, i) => `198.51.100.${150 + i}`)];
+    const t0 = Date.now();
+    const answers = await Promise.all(from.map((ip, i) => loginFrom(s.base, ip, { email: i < 30 ? `nobody${i}@example.com` : email, password: `wrong-${i}` })
+      .then(async (r) => ({ status: r.status, at: Date.now() - t0, retry: r.headers.get('retry-after'), error: (await r.json()).error }))));
+    await blockers;
+    const checked = answers.filter((a) => a.status === 401);
+    const busy = answers.filter((a) => a.status === 503);
+    // Two being hashed and 16 waiting, never more; the rest refused...
+    assert.equal(checked.length, 18, answers.map((a) => a.status).join(' '));
+    assert.equal(busy.length, 22, answers.map((a) => a.status).join(' '));
+    // ...at once, before any check could finish, and told when to come back.
+    const firstChecked = Math.min(...checked.map((a) => a.at));
+    for (const a of busy) {
+      assert.ok(a.at < firstChecked, `a busy answer took ${a.at} ms; the first check ended at ${firstChecked} ms`);
+      assert.equal(a.error, 'Envelo is busy checking other sign-ins. Try again in a moment.');
+      assert.equal(a.retry, '2');
+    }
+    // Refused is not failed, and gives its place back: the address that sent
+    // 30 (at most 18 of them checked) is still under its 30, and the right
+    // password gets in at once.
+    const t1 = Date.now();
+    assert.equal((await loginFrom(s.base, '203.0.113.70', { email, password: 'longenough1' })).status, 200);
+    assert.equal((await loginFrom(s.base, '192.0.2.10', { email, password: 'longenough1' })).status, 200);
+    assert.ok(Date.now() - t1 < 3000, `the owner waited ${Date.now() - t1} ms`);
+  } finally {
+    await s.close();
   }
 });

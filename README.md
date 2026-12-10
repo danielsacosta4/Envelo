@@ -333,9 +333,13 @@ data, and it never appears in answers or logs.
 
 - Serve Envelo over **HTTPS** before using it outside your home network. The
   server speaks plain HTTP. Put a reverse proxy with a certificate in front and
-  set `TRUST_PROXY=1` (the installers do), or better, the proxy's own address
-  (`TRUST_PROXY=10.0.0.5`), so no one who reaches the port directly can fake
-  their address. Let the proxy pass request bodies of
+  **set `TRUST_PROXY` to the proxy's own address** (`TRUST_PROXY=10.0.0.5`, in
+  `/etc/envelo/envelo.env`, then `systemctl restart envelo`). The installers set
+  `TRUST_PROXY=1`, which works but is weaker: anyone who reaches Envelo's port
+  directly can pretend to be someone else, and a proxy on another machine
+  (such as an Nginx Proxy Manager container) counts as a single visitor, so a
+  flood of strangers' sign-ins through it can fill the connections that all
+  your own visitors share (see **Connections** below). Let the proxy pass request bodies of
   up to 50 MB, or large budgets can't be saved (nginx:
   `client_max_body_size 50m;`, which Nginx Proxy Manager takes under the
   host's Advanced tab).
@@ -357,17 +361,20 @@ data, and it never appears in answers or logs.
   An attempt counts from the moment it starts, so requests sent all at once
   are limited exactly like ones sent one by one ("Too many attempts at once"
   while earlier ones are still being checked). At most two password checks
-  run at a time (the rest wait their turn), so a burst of sign-ins slows
-  only sign-ins, never the rest of the app.
+  run at a time and 16 more wait their turn (a second or two at most), so a
+  burst of sign-ins slows only sign-ins, never the rest of the app. Any more
+  are turned away at once with "Envelo is busy checking other sign-ins. Try
+  again in a moment." (503, with `Retry-After`); that is not a failed attempt.
+  The same goes for sign-ups and password changes.
 - **Connections**: one client address (IPv6: one /64) may hold 200
   connections at once, far more than a household's browsers use, and all
   addresses together 2,000, so no single device can keep the others out. A
   connection that sends nothing for 10 seconds is closed. A reverse proxy
   listed in `TRUST_PROXY` is held to neither limit, since every visitor
-  comes through it. With `TRUST_PROXY=1` (trust any address) only a proxy on
-  the same machine (127.0.0.1 or ::1) is exempt: a proxy on another machine,
-  such as an Nginx Proxy Manager container, counts as one address, so list
-  its address (`TRUST_PROXY=10.0.0.5`) to lift the limit for it.
+  comes through it. With `TRUST_PROXY=1` only a proxy on the same machine
+  (127.0.0.1 or ::1) is free of them; **a proxy on another machine shares one
+  address's 200 among all your visitors, so list its address in
+  `TRUST_PROXY`** (see HTTPS above).
 - **Request sizes**: a whole budget may be up to 50 MB, receipts 3 MB (PDFs
   10 MB) and an Actual import 50 MB; every other request (sign-in, sign-up,
   settings) at most 64 KB, refused before it is read when it says it is
