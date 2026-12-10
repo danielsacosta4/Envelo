@@ -192,8 +192,11 @@ function cleanDocument(d) {
 // One page of the feed: { documents, cursor, hasMore, skipped, firstSkip }.
 // A document that is not valid is left out and counted (firstSkip names the
 // first one and why), so one odd document never holds the sync up. If more
-// than half of the page is not valid, the CRM itself is sending documents
-// wrong: the whole page is refused, naming the first bad one.
+// than half of a page of CRM_REFUSE_MIN_PAGE or more documents is not valid,
+// the CRM itself is sending documents wrong: the whole page is refused,
+// naming the first bad one. A smaller page (an incremental sync whose only
+// change is one bad document) is never refused, or it would stall the sync.
+const CRM_REFUSE_MIN_PAGE = 10;
 function cleanFeedPage(body) {
   const absent = (v) => v === undefined || v === null;
   if (!body || typeof body !== 'object' || !Array.isArray(body.documents)) throw new Error('The CRM answer is not a page of documents.');
@@ -216,9 +219,8 @@ function cleanFeedPage(body) {
       bad.push({ id: named ? id : null, place: `number ${i + 1} on the page`, why: err.message });
     }
   });
-  if (bad.length * 2 > body.documents.length) {
+  if (body.documents.length >= CRM_REFUSE_MIN_PAGE && bad.length * 2 > body.documents.length) {
     const [first] = bad;
-    if (bad.length === 1) throw new Error(`Document ${first.id === null ? first.place : `"${first.id}"`} from the CRM is not valid (${first.why}); this page was not saved.`);
     throw new Error(`${bad.length} of ${body.documents.length} documents on a page from the CRM are not valid (first: ${first.id ?? first.place}: ${first.why}); this page was not saved.`);
   }
   const firstSkip = bad.length ? `${bad[0].id ?? bad[0].place}: ${bad[0].why}` : null;
@@ -1195,13 +1197,14 @@ function createApp({
 
   const newFinanceId = () => crypto.randomBytes(16).toString('hex');
   function financeFor(email) {
-    if (!db.finance[email]) db.finance[email] = { financeId: newFinanceId(), lastSyncAt: null, lastError: null, skipped: 0, lastWarning: null, lastHealth: null, healthAt: null, healthError: null };
+    if (!db.finance[email]) db.finance[email] = { financeId: newFinanceId(), lastSyncAt: null, lastError: null, skipped: 0, firstSkip: null, lastWarning: null, lastHealth: null, healthAt: null, healthError: null };
     return db.finance[email];
   }
   // A new or changed connection starts with no error and nothing skipped.
   function clearSyncNotes(f) {
     f.lastError = null;
     f.skipped = 0;
+    f.firstSkip = null;
     f.lastWarning = null;
   }
   function crmStatus(email) {
@@ -1211,7 +1214,8 @@ function createApp({
       url: f && f.crm ? f.crm.url : null,
       lastSyncAt: (f && f.lastSyncAt) || null,
       lastError: (f && f.lastError) || null,
-      // Documents the last run left out because they were not valid.
+      // Documents left out because they were not valid, since the last run
+      // that read to the end of the feed without one (see runCrmSync).
       skipped: (f && Number.isSafeInteger(f.skipped) && f.skipped) || 0,
       lastWarning: (f && f.lastWarning) || null,
       documentCount: loadFinance(email).sizes.size,
@@ -1257,7 +1261,10 @@ function createApp({
   // saved every CRM_SAVE_EVERY_PAGES pages and at the end. A bad page or a
   // failed request stops the run: the pages before it are kept, and
   // lastError says what went wrong. Documents left out of the pages that
-  // were kept are counted in `skipped`, and lastWarning names the first.
+  // were kept are added to `skipped`, and lastWarning names the first. They
+  // stay, so the owner gets to see them, until a run reads to the end of the
+  // feed (has_more: false) without error and without a bad document, or the
+  // connection is changed or removed.
   async function runCrmSync(email, gen, signal) {
     const current = () => genOf(email) === gen && !signal.aborted;
     const f = db.finance[email];
@@ -1283,6 +1290,7 @@ function createApp({
     let healthError = null;
     let skipped = 0;
     let firstSkip = null;
+    let reachedEnd = false;
     try {
       let token;
       try {
@@ -1301,7 +1309,10 @@ function createApp({
         firstSkip = firstSkip || pageData.firstSkip;
         if (pageData.cursor !== null) work.cursor = pageData.cursor;
         unsaved += 1;
-        if (!pageData.hasMore) break;
+        if (!pageData.hasMore) {
+          reachedEnd = true;
+          break;
+        }
         if (unsaved >= CRM_SAVE_EVERY_PAGES) save();
       }
       try {
@@ -1323,11 +1334,17 @@ function createApp({
     }
     const now = new Date().toISOString();
     f.lastError = error;
-    f.skipped = skipped;
-    f.lastWarning = skipped
-      ? `Skipped ${skipped} document${skipped === 1 ? '' : 's'} the CRM sent in a form Envelo can't read (${skipped === 1 ? '' : 'first: '}${firstSkip})`.slice(0, 300)
-      : null;
-    if (f.lastWarning) console.warn(`CRM sync for ${email}: ${f.lastWarning}`);
+    if (skipped) {
+      const before = Number.isSafeInteger(f.skipped) && f.skipped > 0 ? f.skipped : 0;
+      f.skipped = before + skipped;
+      f.firstSkip = (before && f.firstSkip) || firstSkip;
+      f.lastWarning = `Skipped ${f.skipped} document${f.skipped === 1 ? '' : 's'} the CRM sent in a form Envelo can't read (${f.skipped === 1 ? '' : 'first: '}${f.firstSkip})`.slice(0, 300);
+      console.warn(`CRM sync for ${email}: skipped ${skipped} document${skipped === 1 ? '' : 's'} (${firstSkip}).`);
+    } else if (reachedEnd && !error) {
+      f.skipped = 0;
+      f.firstSkip = null;
+      f.lastWarning = null;
+    }
     if (!error) f.lastSyncAt = now;
     if (health) {
       f.lastHealth = health;

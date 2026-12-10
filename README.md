@@ -247,10 +247,12 @@ first call) and `GET /api/finance/health`, read with a token of scope
 
 - `GET /api/crm`: `{ configured, url, lastSyncAt, lastError, skipped,
   lastWarning, documentCount, health, healthAt, healthError, running }`. The
-  token is never sent back. `skipped` is how many documents the last sync
-  left out because they were not valid (0 when none), and `lastWarning` says
-  so and names the first one, e.g. "Skipped 2 documents the CRM sent in a form
+  token is never sent back. `skipped` is how many documents syncs have left
+  out because they were not valid (0 when none), and `lastWarning` says so and
+  names the first one, e.g. "Skipped 2 documents the CRM sent in a form
   Envelo can't read (first: moloni:FT 26/9: bad due date)" (null when none).
+  Both stay until a sync reads to the end of the feed without an error or a
+  bad document, or the connection is changed or removed.
 - `PUT /api/crm` with `{ url, token }`: the URL is `http(s)://host[:port]`
   (no path, no user name or password, e.g. `http://192.168.1.65:8080`); the
   token is 1 to 512 characters. A different URL starts reading from the
@@ -274,8 +276,9 @@ budget's limits, EUR only). An empty `due_date`, `paid_at`, `url`,
 `2026-12-09T10:00:00Z` or `2026-12-09 10:00:00`; one without a zone is UTC,
 and they are stored as `YYYY-MM-DDTHH:MM:SS` with `Z` or the offset. A
 document that is still not valid is left out (counted in `skipped`, named in
-`lastWarning`) and the sync goes on past it. If more than half of a page is
-not valid, the CRM is sending documents wrong: that page is refused, what was
+`lastWarning`) and the sync goes on past it. If more than half of a page of
+10 or more documents is not valid, the CRM is sending documents wrong: that
+page is refused, what was
 stored is kept, and `lastError` names the first bad document; the sync tries
 that page again next time. Voided documents stay, with status `void`. Each user keeps at most 50,000 documents and 32 MB: past
 that the oldest paid and void documents are dropped first, and if only open

@@ -1505,6 +1505,7 @@ test('CRM sync skips a document it cannot read, says which, and goes on past it'
     ];
     let count = (await t.call('GET', '/api/crm')).body.documentCount;
     let k = 2;
+    const warnings = [];
     for (const bad of bads) {
       const what = JSON.stringify(bad).slice(0, 80);
       const good = crmDoc({ id: `moloni:FT 26/${300 + k}`, total: 1 });
@@ -1514,22 +1515,23 @@ test('CRM sync skips a document it cannot read, says which, and goes on past it'
       assert.equal(sync.body.skipped, 1, what);
       assert.match(sync.body.lastWarning, /^Skipped 1 document the CRM sent in a form Envelo can't read \(.+: .+\)$/, what);
       if (bad && bad.id === id) assert.ok(sync.body.lastWarning.includes(`(${id}: `), sync.body.lastWarning);
+      warnings.push(sync.body.lastWarning);
       // Only the good document of the page was added, and the cursor moved on.
       count += 1;
       assert.equal(sync.body.documentCount, count, what);
       assert.ok((await t.call('GET', '/api/finance')).body.documents.some((d) => d.id === good.id), what);
       k += 1;
       assert.equal(financeFileOf(t.s.dataDir, OWNER).data.cursor, `c${k}`, what);
+      // A run to the end of the feed that skips nothing clears the warning.
+      const clean = await t.call('POST', '/api/crm/sync');
+      assert.equal(clean.body.lastError, null, what);
+      assert.equal(clean.body.skipped, 0, what);
+      assert.equal(clean.body.lastWarning, null, what);
     }
-    assert.match((await t.call('GET', '/api/crm')).body.lastWarning, /\(number 2 on the page: not a record\)/);
+    assert.match(warnings.at(-1), /\(number 2 on the page: not a record\)/);
     // An id with an accented letter is named as it is.
     t.crm.pages[`c${k}`] = { cursor: `c${k + 1}`, has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/400' }), crmDoc({ id: 'moloni:FT 26/9é' })] };
     assert.match((await t.call('POST', '/api/crm/sync')).body.lastWarning, /\(moloni:FT 26\/9é: bad id\)$/);
-    // A run that skips nothing clears the count and the warning.
-    const clean = await t.call('POST', '/api/crm/sync');
-    assert.equal(clean.body.lastError, null);
-    assert.equal(clean.body.skipped, 0);
-    assert.equal(clean.body.lastWarning, null);
   } finally {
     await t.close();
   }
@@ -1548,53 +1550,117 @@ test('CRM sync counts skipped documents over the whole run and names the first',
     assert.equal(sync.body.lastWarning, "Skipped 2 documents the CRM sent in a form Envelo can't read (first: moloni:FT 26/9: bad due date)");
     assert.equal(sync.body.documentCount, 4);
     assert.equal(financeFileOf(t.s.dataDir, OWNER).data.cursor, 'c4');
-    // The status keeps them until the next run; a new connection starts clean.
+    // The status keeps them; a new connection, or disconnecting, starts clean.
     const status = (await t.call('GET', '/api/crm')).body;
     assert.equal(status.skipped, 2);
     assert.equal(status.lastWarning, sync.body.lastWarning);
     const again = await t.connect();
     assert.equal(again.body.skipped, 0);
     assert.equal(again.body.lastWarning, null);
+    t.crm.pages.c4 = { cursor: 'c5', has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/11', total: -1 })] };
+    assert.equal((await t.call('POST', '/api/crm/sync')).body.skipped, 1);
+    const off = await t.call('DELETE', '/api/crm');
+    assert.equal(off.body.skipped, 0);
+    assert.equal(off.body.lastWarning, null);
   } finally {
     await t.close();
   }
 });
 
-test('CRM sync refuses a page where more than half the documents are bad, and keeps the old data', async () => {
+// A page of `size` documents of which the first `bad` are not valid.
+const mixedPage = (size, bad, from = 500) => Array.from({ length: size }, (_, i) => crmDoc({ id: `moloni:FT 26/${from + i}`, ...(i < bad ? { total: -1 } : {}) }));
+
+test('CRM sync refuses a page of 10 or more documents when more than half are bad, and keeps the old data', async () => {
   const t = await crmSetup();
   try {
     await t.connect();
     await t.call('POST', '/api/crm/sync'); // the cursor is now c2
     const before = (await t.call('GET', '/api/finance')).body.documents;
-    const good = crmDoc({ id: 'moloni:FT 26/300', total: 1 });
-    const pages = [
-      [crmDoc({ id: 'moloni:FT 26/999', date: '2026-02-30' })],
-      [good, crmDoc({ id: 'moloni:FT 26/998', total: -1 }), crmDoc({ id: 'moloni:FT 26/999', kind: 'gift' })],
-      [crmDoc({ id: '<script>' })],
-    ];
-    const errors = [];
-    for (const documents of pages) {
-      t.crm.pages.c2 = { cursor: 'c3', has_more: false, documents };
+    for (const [size, bad] of [[12, 7], [10, 6], [500, 251]]) {
+      t.crm.pages.c2 = { cursor: 'c3', has_more: false, documents: mixedPage(size, bad) };
       const sync = await t.call('POST', '/api/crm/sync');
-      assert.match(sync.body.lastError, /not valid.*this page was not saved/);
+      assert.equal(sync.body.lastError, `${bad} of ${size} documents on a page from the CRM are not valid (first: moloni:FT 26/500: bad total); this page was not saved.`);
       assert.equal(sync.body.skipped, 0);
       assert.equal(sync.body.lastWarning, null);
       assert.deepEqual((await t.call('GET', '/api/finance')).body.documents, before);
-      errors.push(sync.body.lastError);
     }
-    assert.match(errors[0], /^Document "moloni:FT 26\/999" from the CRM is not valid \(bad date\)/);
-    assert.match(errors[1], /^2 of 3 documents on a page from the CRM are not valid \(first: moloni:FT 26\/998: bad total\)/);
-    assert.match(errors[2], /^Document number 1 on the page from the CRM is not valid \(bad id\)/);
     // The cursor did not move past the refused page.
     assert.equal(feedRequests(t.crm).at(-1).since, 'c2');
     assert.equal(financeFileOf(t.s.dataDir, OWNER).data.cursor, 'c2');
     // Exactly half is skipped, not refused; the error clears.
-    t.crm.pages.c2 = { cursor: 'c3', has_more: false, documents: [good, crmDoc({ id: 'moloni:FT 26/999', total: -1 })] };
+    t.crm.pages.c2 = { cursor: 'c3', has_more: false, documents: mixedPage(12, 6) };
     const ok = await t.call('POST', '/api/crm/sync');
     assert.equal(ok.body.lastError, null);
-    assert.equal(ok.body.skipped, 1);
-    assert.equal(ok.body.documentCount, 3);
+    assert.equal(ok.body.skipped, 6);
+    assert.equal(ok.body.documentCount, before.length + 6);
     assert.equal(financeFileOf(t.s.dataDir, OWNER).data.cursor, 'c3');
+  } finally {
+    await t.close();
+  }
+});
+
+test('CRM sync skips bad documents on a page of fewer than 10, even all of them, and goes on', async () => {
+  const t = await crmSetup();
+  try {
+    await t.connect();
+    await t.call('POST', '/api/crm/sync'); // the cursor is now c2
+    const before = (await t.call('GET', '/api/crm')).body.documentCount;
+    // An incremental sync whose only changed document is bad.
+    t.crm.pages.c2 = { cursor: 'c3', has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/9', due_date: '2026-13-01' })] };
+    const one = await t.call('POST', '/api/crm/sync');
+    assert.equal(one.body.lastError, null);
+    assert.equal(one.body.skipped, 1);
+    assert.equal(one.body.lastWarning, "Skipped 1 document the CRM sent in a form Envelo can't read (moloni:FT 26/9: bad due date)");
+    assert.equal(one.body.documentCount, before);
+    assert.equal(financeFileOf(t.s.dataDir, OWNER).data.cursor, 'c3');
+    await t.call('POST', '/api/crm/sync');
+    assert.equal(feedRequests(t.crm).at(-1).since, 'c3', 'the next run asks after the bad document');
+    // Nine bad out of nine: still below the size where a page is refused.
+    t.crm.pages.c3 = { cursor: 'c4', has_more: false, documents: mixedPage(9, 9) };
+    const nine = await t.call('POST', '/api/crm/sync');
+    assert.equal(nine.body.lastError, null);
+    assert.equal(nine.body.skipped, 9);
+    assert.equal(financeFileOf(t.s.dataDir, OWNER).data.cursor, 'c4');
+  } finally {
+    await t.close();
+  }
+});
+
+test('the skipped warning stays until a run reaches the end of the feed without a bad document', async () => {
+  const t = await crmSetup();
+  try {
+    await t.connect();
+    await t.call('POST', '/api/crm/sync'); // the cursor is now c2
+    t.crm.pages.c2 = { cursor: 'c3', has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/301' }), crmDoc({ id: 'moloni:FT 26/9', due_date: '2026-13-01' })] };
+    const first = (await t.call('POST', '/api/crm/sync')).body;
+    assert.equal(first.lastWarning, "Skipped 1 document the CRM sent in a form Envelo can't read (moloni:FT 26/9: bad due date)");
+    // A later run with more bad documents adds to the count; the first stays named.
+    t.crm.pages.c3 = { cursor: 'c4', has_more: false, documents: [crmDoc({ id: 'moloni:FT 26/10', total: -1 })] };
+    const more = (await t.call('POST', '/api/crm/sync')).body;
+    assert.equal(more.skipped, 2);
+    assert.equal(more.lastWarning, "Skipped 2 documents the CRM sent in a form Envelo can't read (first: moloni:FT 26/9: bad due date)");
+    // A clean run that stops before the end (an error part way): kept.
+    t.crm.pages.c4 = { cursor: 'c5', has_more: true, documents: [crmDoc({ id: 'moloni:FT 26/302' })] };
+    t.crm.pages.c5 = { cursor: 'c6', has_more: true, documents: 'not a list' };
+    const broken = (await t.call('POST', '/api/crm/sync')).body;
+    assert.match(broken.lastError, /not a page of documents/);
+    assert.equal(broken.skipped, 2);
+    assert.equal(broken.lastWarning, more.lastWarning);
+    // A clean run that stops at the 50-page limit, with more to come: kept.
+    endlessFeed(t.crm, { per: 2 });
+    const asked = feedRequests(t.crm).length;
+    const partial = (await t.call('POST', '/api/crm/sync')).body;
+    assert.equal(partial.lastError, null);
+    assert.equal(feedRequests(t.crm).length - asked, 50);
+    assert.equal(partial.skipped, 2);
+    assert.equal(partial.lastWarning, more.lastWarning);
+    assert.equal((await t.call('GET', '/api/crm')).body.lastWarning, more.lastWarning);
+    // A clean run to the end of the feed (has_more: false) clears it.
+    t.crm.handler = null;
+    const full = (await t.call('POST', '/api/crm/sync')).body;
+    assert.equal(full.lastError, null);
+    assert.equal(full.skipped, 0);
+    assert.equal(full.lastWarning, null);
   } finally {
     await t.close();
   }
