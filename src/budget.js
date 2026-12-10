@@ -1649,7 +1649,12 @@
     // fold it into the month it rolls over to ("2026-01"), adding to what is there.
     const assignments = {};
     for (const [m, row] of Object.entries(obj.assignments)) {
-      const key = MONTH_RE.test(m) || !/^\d{4}-\d{2}$/.test(m) ? m : shiftMonth(m, 0);
+      // Only when the result is a month validateBudget accepts ("9999-13" would roll to year 10000): else it stays as it was.
+      let key = m;
+      if (!MONTH_RE.test(m) && /^\d{4}-\d{2}$/.test(m)) {
+        const folded = shiftMonth(m, 0);
+        if (/^\d{4}-\d{2}$/.test(folded) && MONTH_RE.test(folded)) key = folded;
+      }
       if (key === m && !(key in assignments)) { assignments[key] = row; continue; }
       const into = (assignments[key] = { ...(assignments[key] || {}) });
       for (const [id, v] of Object.entries(row)) into[id] = (into[id] || 0) + v;

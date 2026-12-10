@@ -2296,3 +2296,22 @@ test('the "comes off next month" figure leaves out envelopes that carry, also wi
   assert.equal(B.overspentComingOff(b, '2026-12'), 700);
   assert.equal(B.overspentComingOff(b, '2026-12', B.monthView(b, '2026-12')), 700);
 });
+
+test('a month key whose fold would not be a valid month stays as it was (9999-13, 0000-00)', () => {
+  const { b, food } = sample();
+  B.addAccount(b, { name: 'Checking', balance: 100000, date: '2025-01-01' });
+  const saved = JSON.parse(JSON.stringify(b));
+  saved.assignments['2026-01'] = { [food.id]: 500 };
+  const valid = B.fromJSON(JSON.parse(JSON.stringify(saved)));
+  saved.assignments['9999-13'] = { [food.id]: 300 };
+  saved.assignments['0000-00'] = { [food.id]: 200 };
+  const loaded = B.fromJSON(saved);
+  assert.deepEqual(B.validateBudget(JSON.parse(JSON.stringify(loaded))), []);
+  assert.deepEqual(Object.keys(loaded.assignments).sort(), ['0000-00', '2026-01', '9999-13']);
+  // Kept as 0.4.x kept them: the early key still counts in Ready to Assign and carries 200 into the envelope, as before; assigned and activity are unchanged.
+  assert.equal(B.readyToAssign(loaded, '2026-01'), B.readyToAssign(valid, '2026-01') - 200);
+  assert.equal(B.assignedIn(loaded, '2026-01', food.id), 500);
+  const row = (x) => B.monthView(x, '2026-01').groups.flatMap((g) => g.envelopes).find((e) => e.id === food.id);
+  assert.equal(row(loaded).assigned, row(valid).assigned);
+  assert.equal(row(loaded).activity, row(valid).activity);
+});
