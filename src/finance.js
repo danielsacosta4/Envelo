@@ -361,15 +361,21 @@
   // credit of the period from start to end (a credit is known by the period it
   // came from). "refunded": a refund was asked for (CIVA art. 22), so it no
   // longer goes into any return not filed yet (filing deadline today or later,
-  // and this period); returns already filed keep what they used. "carrying":
-  // it is still being carried, so it goes on past 12 months until used up.
-  // Without marks (or with any other value) the cautious default above holds.
+  // and this period); returns already filed keep what they used. It also holds
+  // for every credit whose period lies inside the marked one (a quarter's mark
+  // covers its months, when the page shows months). "carrying": it is still
+  // being carried, so it goes on past 12 months until used up (that period
+  // only). Without marks (or with any other value) the cautious default above
+  // holds.
   // credits lists, oldest first, each earlier credit with something left that
-  // goes into this period's return (status "carried") and each one dropped
-  // over the last year by age ("dropped") or by its mark ("refunded"):
-  // { key, start, end, amount, status, mark, until }, amount being what was
-  // left of it then and until the start of the last period it can go into
-  // (null when marked "carrying").
+  // goes into this period's return (status "carried"), each one dropped over
+  // the last year by age ("dropped") or by its mark ("refunded"), and each
+  // marked one used up over the last year ("used", usedIn: { start, end } of
+  // the return that used the last of it, so a mark stays in sight while it
+  // can change anything): { key, start, end, amount, status, mark, markKey,
+  // until }, amount being what was left of it then, markKey the mark's own key
+  // (null without a mark) and until the start of the last period it can go
+  // into (null when marked "carrying").
   function ivaPeriod(docs, { period = 'quarter', today, payments, creditMarks } = {}) {
     const month = monthOf(today);
     const [y, m] = month.split('-').map(Number);
@@ -397,11 +403,20 @@
       const m = Object.prototype.hasOwnProperty.call(marks, key) ? marks[key] : null;
       return m === 'refunded' || m === 'carrying' ? m : null;
     };
+    // "refunded" marks also cover the credits of the periods inside them.
+    const refundSpans = Object.keys(marks).filter((k) => markOf(k) === 'refunded' && /^\d{4}-\d{2}-\d{2}\/\d{4}-\d{2}-\d{2}$/.test(k))
+      .map((k) => ({ k, start: k.slice(0, 10), end: k.slice(11) }));
+    const markFor = (c) => {
+      const own = markOf(c.key);
+      if (own) return { mark: own, markKey: c.key };
+      const span = refundSpans.find((x) => x.start <= c.from && c.end <= x.end);
+      return span ? { mark: 'refunded', markKey: span.k } : { mark: null, markKey: null };
+    };
     const listedFrom = walk[Math.max(0, walk.length - (IVA_CARRY_MONTHS / step + 1))].start;
     const listed = [];
-    const entry = (c, amount, status) => {
-      const mark = markOf(c.key);
-      return { key: c.key, start: c.from, end: c.end, amount, status, mark, until: mark === 'carrying' ? null : `${shiftMonth(monthOf(c.from), IVA_CARRY_MONTHS)}-01` };
+    const entry = (c, amount, status, extra) => {
+      const { mark, markKey } = markFor(c);
+      return { key: c.key, start: c.from, end: c.end, amount, status, mark, markKey, until: mark === 'carrying' ? null : `${shiftMonth(monthOf(c.from), IVA_CARRY_MONTHS)}-01`, ...extra };
     };
     // The credit carried, as what is left of each period's excess (from: the
     // start of the period it came from; amount in positive cents), oldest first.
@@ -410,7 +425,7 @@
       const oldest = `${shiftMonth(monthOf(p.start), -IVA_CARRY_MONTHS)}-01`;
       const unfiled = p === current || p.filingDeadline >= today;
       credits = credits.filter((c) => {
-        const mark = markOf(c.key);
+        const { mark } = markFor(c);
         const refunded = unfiled && mark === 'refunded';
         if (!refunded && (c.from >= oldest || mark === 'carrying')) return true;
         if (p.start >= listedFrom) listed.push(entry(c, c.amount, refunded || mark === 'refunded' ? 'refunded' : 'dropped'));
@@ -429,6 +444,10 @@
         let owed = p.due;
         for (const c of credits) {
           const used = Math.min(owed, c.amount);
+          // A marked credit this return uses up stays listed (with its mark) for the last year.
+          if (used > 0 && used === c.amount && p !== current && p.start >= listedFrom && markFor(c).mark) {
+            listed.push(entry(c, c.amount, 'used', { usedIn: { start: p.start, end: p.end } }));
+          }
           c.amount -= used;
           owed -= used;
         }

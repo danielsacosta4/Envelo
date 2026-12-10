@@ -3600,7 +3600,7 @@
       case 'crm-disconnect-confirm': crmDisconnect($('#crm-purge').checked); break;
       case 'co-iva-period': writeKey(IVA_PERIOD_KEY, btn.dataset.period); renderCompany(); break;
       case 'co-retry': openCompany(); break;
-      case 'co-credit-mark': markIvaCredit(btn.dataset.key || '', btn.dataset.mark || ''); break;
+      case 'co-credit-mark': markIvaCredit(btn.dataset.key || '', btn.dataset.mark || '', btn.dataset.credit || ''); break;
       case 'co-profit-by': writeKey(PROFIT_BY_KEY, btn.dataset.by); renderCompany(); break;
       case 'export': exportBackup(); break;
       case 'import': $('#import-file').click(); break;
@@ -7071,7 +7071,9 @@
   const IVA_CREDIT_KEY = /^\d{4}-\d{2}-\d{2}\/\d{4}-\d{2}-\d{2}$/;
   const plainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
   const ivaCreditMarks = () => (plainObject(budget.company) && plainObject(budget.company.ivaCredits) ? budget.company.ivaCredits : null);
-  function markIvaCredit(key, mark) {
+  // key: the mark's own period (a quarter's "Refunded" can cover a month's credit); credit: the
+  // credit's line, which keeps the focus.
+  function markIvaCredit(key, mark, credit = key) {
     if (!IVA_CREDIT_KEY.test(key) || !['refunded', 'carrying', ''].includes(mark)) return;
     const [start, end] = key.split('/');
     const name = periodName(start, end);
@@ -7084,9 +7086,15 @@
       if (Object.keys(marks).length) company.ivaCredits = marks; else delete company.ivaCredits;
       if (Object.keys(company).length) budget.company = company; else delete budget.company;
     }, label);
-    // The line is drawn again: the focus goes to its button (Undo is in the toast).
-    const again = [...document.querySelectorAll('#co-iva-more [data-action="co-credit-mark"]')].find((b) => b.dataset.key === key);
-    if (again) again.focus({ preventScroll: true });
+    // The line is drawn again: the focus goes to its first button (Undo is in the toast); with the
+    // line gone, to another credit's button, else to the IVA card's title, never to the page.
+    const buttons = [...document.querySelectorAll('#co-iva-more [data-action="co-credit-mark"]')];
+    let again = buttons.find((b) => b.dataset.credit === credit) || buttons[0];
+    if (!again) {
+      again = $('#co-iva-h');
+      again.setAttribute('tabindex', '-1');
+    }
+    again.focus({ preventScroll: true });
   }
 
   // What was spent from the IVA envelope. Finance counts a return as paid only when one of
@@ -7182,11 +7190,16 @@
     const creditLine = (c) => {
       const cname = periodName(c.start, c.end);
       const amt = `<b>${esc(eur(c.amount))}</b>`;
-      const text = c.mark === 'carrying' ? `${amt} credit from ${esc(cname)} goes into this return. Marked as still carrying: it counts until used up.`
-        : c.mark === 'refunded' ? `${amt} credit from ${esc(cname)}: marked as refunded, so it no longer goes into returns not filed yet.`
-          : c.status === 'carried' ? `${amt} credit from ${esc(cname)} goes into this return. It counts up to the return for ${esc(lastReturn(c))}, then as refunded.`
-            : `${amt} credit from ${esc(cname)} was not used within 12 months, so Envelo takes it as refunded.`;
-      const act = (mark, label) => `<button type="button" class="btn sm" data-action="co-credit-mark" data-key="${esc(c.key)}" data-mark="${mark}" aria-label="${esc(`${label}: the credit from ${cname}`)}">${label}</button>`;
+      // The mark may be on a longer period that holds this one (a quarter seen by month).
+      const markKey = c.mark && IVA_CREDIT_KEY.test(String(c.markKey)) ? String(c.markKey) : c.key;
+      const marked = markKey === c.key ? 'marked' : `${esc(periodName(...markKey.split('/')))} is marked`;
+      const usedIn = c.usedIn && c.usedIn.start ? periodName(c.usedIn.start, c.usedIn.end) : '';
+      const text = c.status === 'used' ? `${amt} credit from ${esc(cname)}: ${marked} as ${c.mark === 'refunded' ? 'refunded' : 'still carrying'}, used up in the return for ${esc(usedIn)}.`
+        : c.mark === 'carrying' ? `${amt} credit from ${esc(cname)} goes into this return. Marked as still carrying: it counts until used up.`
+          : c.mark === 'refunded' ? `${amt} credit from ${esc(cname)}: ${marked} as refunded, so it no longer goes into returns not filed yet.`
+            : c.status === 'carried' ? `${amt} credit from ${esc(cname)} goes into this return. It counts up to the return for ${esc(lastReturn(c))}, then as refunded.`
+              : `${amt} credit from ${esc(cname)} was not used within 12 months, so Envelo takes it as refunded.`;
+      const act = (mark, label) => `<button type="button" class="btn sm" data-action="co-credit-mark" data-credit="${esc(c.key)}" data-key="${esc(mark ? c.key : markKey)}" data-mark="${mark}" aria-label="${esc(`${label}: the credit from ${cname}`)}">${label}</button>`;
       return `<div class="co-credit" data-key="${esc(c.key)}"><p class="co-prev">${text}</p>
         <div class="co-credit-acts">${c.mark ? act('', 'Clear mark') : `${act('refunded', 'Refunded')}${act('carrying', 'Still carrying')}`}</div></div>`;
     };

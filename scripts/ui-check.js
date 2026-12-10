@@ -9037,6 +9037,50 @@ check('company-draws-once', async (page, ctx) => {
   });
 });
 
+// I4: a credit marked "Still carrying" that a later return used up stays listed, with "Clear mark";
+// clearing it keeps the focus on that credit's line (now "Refunded" / "Still carrying").
+check('company-iva-mark-used-up', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  const docs = coDocs();
+  const fc = docs.find((d) => d.kind === 'purchase_invoice');
+  const ft = docs.find((d) => d.kind === 'sale_invoice');
+  // Quarters counted back from this one: a 230.00 credit eight quarters ago, and a return three
+  // quarters ago that owes 300.00 (past the credit's 12 months, inside the last year, and clear of
+  // the fixture's documents from 100 days ago).
+  const now = new Date();
+  const q0 = Math.floor(now.getMonth() / 3) * 3;
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const quarter = (k) => ({ start: iso(new Date(now.getFullYear(), q0 - 3 * k, 1)), mid: iso(new Date(now.getFullYear(), q0 - 3 * k + 1, 15)), end: iso(new Date(now.getFullYear(), q0 - 3 * k + 3, 0)) });
+  const paid = (base, id, kind, date, net, vat) => ({ ...base, id: `moloni:${id}`, kind, number: id, date, due_date: date, net, vat: [{ rate: 23, base: net, amount: vat }], total: net + vat, status: 'paid', paid_amount: net + vat });
+  const qc = quarter(8);
+  const qs = quarter(3);
+  docs.push(paid(fc, 'FC 2025/070', 'purchase_invoice', qc.mid, 100000, 23000), paid(ft, 'FT 2026/070', 'sale_invoice', qs.mid, 130435, 30000));
+  const key = `${qc.start}/${qc.end}`;
+  const budget = coBudget();
+  budget.company = { ivaCredits: { [key]: 'carrying' } };
+  await withCompany(page, ctx, { docs, budget }, async () => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    const line = () => page.evaluate((k) => {
+      const el = [...document.querySelectorAll('#co-iva-more .co-credit')].find((x) => x.dataset.key === k);
+      return el ? { text: el.querySelector('.co-prev').textContent.replace(/\s+/g, ' ').trim(), buttons: [...el.querySelectorAll('button')].map((b) => b.textContent.trim()) } : null;
+    }, key);
+    const used = await line();
+    const amt = await coMoney(page, 23000);
+    if (!used || !used.text.startsWith(`${amt} credit from`) || !/marked as still carrying, used up in the return for Q\d \d{4}\./.test(used.text) || used.buttons.join() !== 'Clear mark') {
+      throw new Error(`the used-up credit is not listed with its mark: ${JSON.stringify(used)}`);
+    }
+    await page.focus(`#co-iva-more .co-credit[data-key="${key}"] button`);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction((k) => {
+      const el = [...document.querySelectorAll('#co-iva-more .co-credit')].find((x) => x.dataset.key === k);
+      return el && /was not used within 12 months/.test(el.textContent);
+    }, key, { timeout: 3000 }).catch(async () => { throw new Error(`after Clear mark the line reads ${JSON.stringify(await line())}`); });
+    const focus = await page.evaluate(() => ({ credit: document.activeElement.dataset.credit || '', label: document.activeElement.textContent.trim() }));
+    if (focus.credit !== key || focus.label !== 'Refunded') throw new Error(`after Clear mark the focus is on ${JSON.stringify(focus)}, expected the line's "Refunded"`);
+  });
+});
+
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
   const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });

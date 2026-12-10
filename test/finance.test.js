@@ -1748,10 +1748,10 @@ test('ivaPeriod: without marks nothing changes, and the credits are listed with 
   }
   // 10 Mar 2027: 4,000.00 of the Q1 2026 credit goes into Q1 2027's return, the last it can.
   assert.deepEqual(F.ivaPeriod(docs, { period: 'quarter', today: '2027-03-10' }).credits,
-    [{ key: Q1_2026, start: '2026-01-01', end: '2026-03-31', amount: 400000, status: 'carried', mark: null, until: '2027-01-01' }]);
+    [{ key: Q1_2026, start: '2026-01-01', end: '2026-03-31', amount: 400000, status: 'carried', mark: null, markKey: null, until: '2027-01-01' }]);
   // 10 Apr 2027: the 2,000.00 left is dropped from Q2 2027's return (taken as refunded).
   assert.deepEqual(F.ivaPeriod(docs, { period: 'quarter', today: '2027-04-10' }).credits,
-    [{ key: Q1_2026, start: '2026-01-01', end: '2026-03-31', amount: 200000, status: 'dropped', mark: null, until: '2027-01-01' }]);
+    [{ key: Q1_2026, start: '2026-01-01', end: '2026-03-31', amount: 200000, status: 'dropped', mark: null, markKey: null, until: '2027-01-01' }]);
 });
 
 test('ivaPeriod: a credit marked "still carrying" is used past 12 months until it runs out', () => {
@@ -1759,14 +1759,20 @@ test('ivaPeriod: a credit marked "still carrying" is used past 12 months until i
   const marks = { [Q1_2026]: 'carrying' };
   const apr = F.ivaPeriod(docs, { period: 'quarter', today: '2027-04-10', creditMarks: marks });
   assert.deepEqual([apr.carryIn, apr.payment, apr.carryOut, apr.totalDue], [-200000, 0, -150000, 0]);
-  assert.deepEqual(apr.credits, [{ key: Q1_2026, start: '2026-01-01', end: '2026-03-31', amount: 200000, status: 'carried', mark: 'carrying', until: null }]);
+  assert.deepEqual(apr.credits, [{ key: Q1_2026, start: '2026-01-01', end: '2026-03-31', amount: 200000, status: 'carried', mark: 'carrying', markKey: Q1_2026, until: null }]);
   assert.deepEqual(F.ivaSetAside(apr, 0), { setAsideMore: 0 });
-  // Once it is used up it is no longer listed.
+  // Once it is used up it is listed as used up, with its mark, for a year (I4: its mark is still
+  // what makes Q2 2027 ask for 500.00 instead of 2,500.00, so it can be seen and cleared).
   const more = [...docs, doc('sale_invoice', '2027-04-06', [{ rate: 23, base: 869565 }])]; // 2,000.00 more in Q2 2027
   const used = F.ivaPeriod(more, { period: 'quarter', today: '2027-04-10', creditMarks: marks });
   assert.deepEqual([used.carryIn, used.payment, used.totalDue], [-200000, 50000, 50000]);
   const jul = F.ivaPeriod(more, { period: 'quarter', today: '2027-07-10', creditMarks: marks });
-  assert.deepEqual([jul.carryIn, jul.credits], [0, []]);
+  assert.equal(jul.carryIn, 0);
+  assert.deepEqual(jul.credits, [{ key: Q1_2026, start: '2026-01-01', end: '2026-03-31', amount: 200000, status: 'used', mark: 'carrying', markKey: Q1_2026, until: null,
+    usedIn: { start: '2027-04-01', end: '2027-06-30' } }]);
+  assert.deepEqual(F.ivaPeriod(more, { period: 'quarter', today: '2027-07-10' }).credits.map((c) => [c.status, c.amount]), [['dropped', 200000]]);
+  // A year on, it is no longer listed.
+  assert.deepEqual(F.ivaPeriod(more, { period: 'quarter', today: '2028-07-10', creditMarks: marks }).credits, []);
 });
 
 test('ivaPeriod: a credit marked "refunded" stops counting for the returns not filed yet', () => {
@@ -1776,7 +1782,7 @@ test('ivaPeriod: a credit marked "refunded" stops counting for the returns not f
   const mar = F.ivaPeriod(docs, { period: 'quarter', today: '2027-03-10', creditMarks: marks });
   assert.deepEqual([mar.carryIn, mar.payment, mar.carryOut, mar.totalDue], [0, 200000, 0, 200000]);
   assert.deepEqual(mar.previous, []);
-  assert.deepEqual(mar.credits, [{ key: Q1_2026, start: '2026-01-01', end: '2026-03-31', amount: 400000, status: 'refunded', mark: 'refunded', until: '2027-01-01' }]);
+  assert.deepEqual(mar.credits, [{ key: Q1_2026, start: '2026-01-01', end: '2026-03-31', amount: 400000, status: 'refunded', mark: 'refunded', markKey: Q1_2026, until: '2027-01-01' }]);
   // 10 Feb 2027: Q4 2026 is not filed yet (20 Feb), so it asks for its 2,000.00 too.
   const feb = F.ivaPeriod(docs, { period: 'quarter', today: '2027-02-10', creditMarks: marks });
   assert.deepEqual(feb.previous.map((p) => [p.start, p.carryIn, p.payment]), [['2026-10-01', 0, 200000]]);
@@ -1962,4 +1968,33 @@ test('credit notes: a linked bill still takes its supplier\'s open credit notes,
     doc('sale_invoice', '2026-11-20', [{ rate: 0, base: 50000 }], { id: 'm:S2', number: 'FT 26/2', party: C, due_date: '2026-12-20' }),
   ];
   assert.equal(F.owedToYou(sales, today, { linkedDocIds: new Set(['m:S1']) }).total, 30000);
+});
+
+test('ivaPeriod: a "still carrying" credit used up stays listed with its mark (I4); "refunded" covers the months inside a marked quarter (M1)', () => {
+  // The review's case: 10,000.00 credit in Q1 2026, 2,000.00 due each quarter to Q1 2027,
+  // 2,500.00 in Q2 2027 and 500.00 so far in Q3 2027.
+  const docs = [...oldCreditDocs(), doc('sale_invoice', '2027-05-10', [{ rate: 23, base: 869565 }]), doc('sale_invoice', '2027-07-05', [{ rate: 23, base: 217391 }])];
+  const today = '2027-07-10';
+  const plain = F.ivaPeriod(docs, { period: 'quarter', today });
+  assert.deepEqual(plain.credits.map((c) => [c.key, c.amount, c.status]), [[Q1_2026, 200000, 'dropped']]);
+  const marked = F.ivaPeriod(docs, { period: 'quarter', today, creditMarks: { [Q1_2026]: 'carrying' } });
+  // Q2 2027 asks for 500.00, not 2,500.00: the mark still changes that, so the credit stays in sight.
+  assert.deepEqual(marked.previous.map((p) => [p.start, p.payment]), [['2027-04-01', 50000]]);
+  assert.deepEqual(marked.credits, [{ key: Q1_2026, start: '2026-01-01', end: '2026-03-31', amount: 200000, status: 'used', mark: 'carrying', markKey: Q1_2026, until: null,
+    usedIn: { start: '2027-04-01', end: '2027-06-30' } }]);
+
+  // M1: a quarter marked "refunded" also holds when the page shows months (Feb 2026's credit is inside it).
+  const FEB_2026 = '2026-02-01/2026-02-28';
+  const month = (marks) => F.ivaPeriod(oldCreditDocs(), { period: 'month', today: '2027-01-10', creditMarks: marks });
+  const byMonth = month();
+  assert.deepEqual([byMonth.totalDue, byMonth.credits.map((c) => [c.key, c.status, c.mark])], [0, [[FEB_2026, 'carried', null]]]);
+  const refunded = month({ [Q1_2026]: 'refunded' });
+  // November 2026 is not filed yet (20 Jan 2027), so it asks for its 2,000.00.
+  assert.deepEqual(refunded.previous.map((p) => [p.start, p.carryIn, p.payment]), [['2026-11-01', 0, 200000], ['2026-12-01', 0, 0]]);
+  assert.equal(refunded.totalDue, 200000);
+  assert.deepEqual(refunded.credits, [{ key: FEB_2026, start: '2026-02-01', end: '2026-02-28', amount: 600000, status: 'refunded', mark: 'refunded', markKey: Q1_2026, until: '2027-02-01' }]);
+  // "Still carrying" stays with its own period; a month's mark does not cover its quarter.
+  assert.deepEqual(month({ [Q1_2026]: 'carrying' }), byMonth);
+  assert.deepEqual(F.ivaPeriod(oldCreditDocs(), { period: 'quarter', today: '2027-03-10', creditMarks: { [FEB_2026]: 'refunded' } }),
+    F.ivaPeriod(oldCreditDocs(), { period: 'quarter', today: '2027-03-10' }));
 });
