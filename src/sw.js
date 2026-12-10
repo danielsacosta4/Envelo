@@ -3,7 +3,7 @@
 // updates show up straight away; the copy is only used when offline.
 // (Browsers only run service workers over HTTPS or on localhost.)
 
-const CACHE = 'envelo-0.4.1';
+const CACHE = 'envelo-0.4.2';
 const SHELL = [
   '/', '/manifest.webmanifest',
   '/src/styles.css', '/src/layout.css', '/src/studio.css', '/src/studio-plans.css', '/src/studio-reports.css', '/src/studio-ledger.css', '/src/match.css', '/src/company.css', '/src/status.css', '/src/boot.js', '/src/app.js', '/src/budget.js', '/src/finance.js', '/src/loans.js', '/src/bank-csv.js', '/src/charts.js',
