@@ -3512,3 +3512,37 @@ test('the owner of a waiting share is told when an account for its email was mad
     await s.close();
   }
 });
+
+test('with open sign-up, a tab opened from an invite link can still register another email', async () => {
+  const s = await start(); // open sign-up
+  try {
+    const owner = client(s.base);
+    await owner('POST', '/api/register', { email: 'owner@example.com', password: 'longenough1' });
+    await owner('PUT', '/api/budget', sampleBudget());
+    const made = await owner('POST', '/api/shares', { member: 'partner@example.com', envelopeIds: ['e1'] });
+    const token = inviteToken(made.body.invite);
+    // The tab sends the link along with whatever email is typed in.
+    const other = client(s.base);
+    const reg = await other('POST', '/api/register', { email: 'someone-else@example.com', password: 'longenough1', invite: token });
+    assert.equal(reg.status, 201);
+    assert.deepEqual((await other('GET', '/api/shares')).body.incoming, []);
+    // The link is not used up: it is still for the partner.
+    const partner = client(s.base);
+    assert.equal((await partner('POST', '/api/register', { email: 'partner@example.com', password: 'longenough1', invite: token })).status, 201);
+    assert.equal((await partner('GET', '/api/shares')).body.incoming.length, 1);
+  } finally {
+    await s.close();
+  }
+  // Invite-only: the link is the only way in, so another email is still told the link is not theirs.
+  const t = await start({ registration: 'invite' });
+  try {
+    const owner = client(t.base);
+    await owner('POST', '/api/register', { email: 'owner@example.com', password: 'longenough1' });
+    const token = inviteToken((await owner('POST', '/api/invites', { email: 'friend@example.com' })).body);
+    const reg = await client(t.base)('POST', '/api/register', { email: 'someone-else@example.com', password: 'longenough1', invite: token });
+    assert.equal(reg.status, 403);
+    assert.match(reg.body.error, /different email/);
+  } finally {
+    await t.close();
+  }
+});

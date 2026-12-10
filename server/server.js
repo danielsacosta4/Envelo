@@ -1703,9 +1703,13 @@ function createApp({
       // An invite link: valid, and for this very email. Knowing an invited
       // address is not enough, whatever the sign-up mode.
       const given = body?.invite !== undefined && body?.invite !== null && body?.invite !== '';
-      const inv = given ? findInvite(body.invite) : null;
-      if (given && !inv) throw new HttpError(403, INVITE_GONE);
-      if (inv && inv.email !== email) throw new HttpError(403, INVITE_OTHER);
+      const found = given ? findInvite(body.invite) : null;
+      if (given && !found) throw new HttpError(403, INVITE_GONE);
+      // With open sign-up a link for another email is just not used, so the
+      // tab it was opened in can still register any address (the link stays
+      // for its own email). Otherwise the link is the way in: it says whose it is.
+      if (found && found.email !== email && !first && db.registration !== 'open') throw new HttpError(403, INVITE_OTHER);
+      const inv = found && found.email === email ? found : null;
       if (!first && db.registration === 'invite' && !inv) {
         throw new HttpError(403, 'Signing up here needs an invite link. Ask the owner of this Envelo to send you one.');
       }
