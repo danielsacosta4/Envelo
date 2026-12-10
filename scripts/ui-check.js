@@ -4777,6 +4777,48 @@ check('assign-one-month-view', async (page, ctx) => {
   }
 });
 
+// Final review M-4: the Goals page and the budget's goal card work out every goal's status in one
+// B.goalStatuses call per draw (one ledger index), never goalStatus once per goal, with the same
+// results as goalStatus gives each goal.
+check('goal-statuses-once', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  await page.evaluate(() => {
+    window.__gs = { one: 0, many: [], diff: [] };
+    window.__realGS = Budget.goalStatus;
+    window.__realGSS = Budget.goalStatuses;
+    Budget.goalStatus = function (...a) { window.__gs.one++; return window.__realGS.apply(this, a); };
+    Budget.goalStatuses = function (b, goals, month, hm) {
+      const got = window.__realGSS.call(this, b, goals, month, hm);
+      const each = goals.map((g) => window.__realGS.call(this, b, g, month, hm));
+      window.__gs.many.push({ goals: goals.length, hm: hm || 12 });
+      goals.forEach((g, i) => { if (JSON.stringify(got[i]) !== JSON.stringify(each[i])) window.__gs.diff.push(`${g.name} (${hm || 12} months)`); });
+      return got;
+    };
+  });
+  const go = (v) => page.evaluate((x) => { const els = [...document.querySelectorAll(`[data-view="${x}"]`)]; (els.find((e) => e.offsetParent) || els[0]).click(); }, v);
+  const take = () => page.evaluate(() => { const r = window.__gs; window.__gs = { one: 0, many: [], diff: [] }; return r; });
+  const bad = [];
+  try {
+    await take();
+    for (const [view, hm] of [['goals', 12], ['budget', 2]]) {
+      await go(view);
+      await page.waitForFunction((x) => !document.getElementById(`view-${x}`).hidden, view, { timeout: 3000 });
+      await page.waitForTimeout(150);
+      const r = await take();
+      const calls = r.many.filter((c) => c.hm === hm);
+      if (r.one) bad.push(`${view}: goalStatus was called ${r.one} times`);
+      if (calls.length !== 1) bad.push(`${view}: ${calls.length} goalStatuses calls for ${hm} months, expected 1`);
+      else if (calls[0].goals < 2) bad.push(`fixture: ${view} has ${calls[0].goals} goals`);
+      if (r.diff.length) bad.push(`${view}: goalStatuses differs from goalStatus for ${r.diff.join(', ')}`);
+    }
+    const cards = await page.evaluate(() => document.getElementById('side-goal').textContent.trim());
+    if (!/Goal ·/.test(cards)) bad.push('the budget page shows no goal card');
+  } finally {
+    await page.evaluate(() => { Budget.goalStatus = window.__realGS; Budget.goalStatuses = window.__realGSS; });
+  }
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
 // I30 review: a mouse click or tap on Assign or Hide never leaves (invisible) focus on another
 // envelope's Assign or another group's Hide, so a following Space (to scroll) or Enter changes
 // nothing else. Saves are intercepted.

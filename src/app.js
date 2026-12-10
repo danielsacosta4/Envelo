@@ -1038,7 +1038,8 @@
   function renderSideCards() {
     renderTransactions();
     renderUpcomingCard();
-    const goals = [...(budget.goals || []), ...B.envelopeGoals(budget)].map((g) => [g, B.goalStatus(budget, g, month, 2)]).filter(([, st]) => st.remaining > 0)
+    const allGoals = [...(budget.goals || []), ...B.envelopeGoals(budget)];
+    const goals = B.goalStatuses(budget, allGoals, month, 2).map((st, i) => [allGoals[i], st]).filter(([, st]) => st.remaining > 0)
       .sort((x, y) => y[1].progress - x[1].progress);
     $('#side-goal').innerHTML = goals.length ? (() => {
       const [g, st] = goals[0];
@@ -5354,9 +5355,11 @@
   }
 
   function renderGoals() {
-    const own = (budget.goals || []).map((g) => [g, B.goalStatus(budget, g, month)]);
-    const fromEnv = B.envelopeGoals(budget).map((g) => [g, B.goalStatus(budget, g, month)]);
-    const statuses = [...own, ...fromEnv];
+    const ownGoals = budget.goals || [];
+    const allGoals = [...ownGoals, ...B.envelopeGoals(budget)];
+    const statuses = B.goalStatuses(budget, allGoals, month).map((st, i) => [allGoals[i], st]); // one pass for all of them
+    const own = statuses.slice(0, ownGoals.length);
+    const fromEnv = statuses.slice(ownGoals.length);
     const parts = [];
     if (own.length) {
       if (fromEnv.length) parts.push('<h3 class="sub-h goal-section">Your goals</h3>');
