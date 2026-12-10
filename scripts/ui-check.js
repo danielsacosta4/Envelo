@@ -1338,7 +1338,8 @@ check('business-starter', async (page, ctx) => {
     await page.click('#w-next'); // account
     await page.click('#welcome-dialog label:has(input[name="w-kind"][value="business"])');
     const text = await page.textContent('#welcome-body');
-    if (!/21\.4\s?%/.test(text) || !/change/i.test(text)) throw new Error('the guide does not say Segurança Social starts at 21.4% and can be changed');
+    // CO-11: 21.4% of 70% of service income before IVA is 12.18% of income with IVA; about 3.48% selling goods.
+    if (!/12\.18\s?%/.test(text) || !/21\.4\s?% on 70\s?%/.test(text) || !/3\.48\s?%/.test(text) || !/change/i.test(text)) throw new Error(`the guide does not say Segurança Social starts at 12.18% (21.4% on 70% of service income; about 3.48% selling goods) and can be changed: "${text.replace(/\s+/g, ' ').slice(0, 600)}"`);
     // IVA: 18.7% of income, the IVA inside income that includes it at 23% (23/123), not 23% of it.
     if (!/18\.7\s?%/.test(text) || !/IVA included in your income at 23\s?%/.test(text)) throw new Error(`the guide does not explain the IVA preset (18.7%, IVA included at 23%): "${text.replace(/\s+/g, ' ').slice(0, 400)}"`);
     await page.click('#w-next'); // create
@@ -1360,7 +1361,7 @@ check('business-starter', async (page, ctx) => {
     const saved = await waitSaved(mock, (b) => b.envelopes.some((e) => /IVA a entregar/.test(e.name)));
     const tgt = (re) => (saved.envelopes.find((e) => re.test(e.name)) || {}).target || {};
     if (tgt(/IVA a entregar/).type !== 'percent' || tgt(/IVA a entregar/).percent !== 18.7) throw new Error(`IVA target is ${JSON.stringify(tgt(/IVA a entregar/))}`);
-    if (tgt(/Segurança Social/).type !== 'percent' || tgt(/Segurança Social/).percent !== 21.4) throw new Error(`Segurança Social target is ${JSON.stringify(tgt(/Segurança Social/))}`);
+    if (tgt(/Segurança Social/).type !== 'percent' || tgt(/Segurança Social/).percent !== 12.18) throw new Error(`Segurança Social target is ${JSON.stringify(tgt(/Segurança Social/))}`);
     const newGroups = new Set(saved.envelopes.filter((e) => /IVA a entregar|Segurança Social/.test(e.name)).map((e) => e.group));
     if (newGroups.size < 1) throw new Error('the business envelopes have no group');
   } finally {

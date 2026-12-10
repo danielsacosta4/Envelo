@@ -5435,7 +5435,9 @@
   // twice (names compared without emoji), with a share of income preset for the taxes.
   const plainName = (n) => String(n).replace(/[^\p{L}\p{N} ]/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
   // IVA: income is counted with its IVA, so at 23% the IVA inside it is 23/123 of it: 18.7%.
-  const STARTER_PERCENTS = [['iva a entregar', 18.7], ['seguranca social', 21.4]];
+  // Segurança Social (self-employed): 21.4% of the relevant income, 70% of service income
+  // without IVA, so 21.4% x 70% / 1.23 = 12.18% of income with IVA (CO-11).
+  const STARTER_PERCENTS = [['iva a entregar', 18.7], ['seguranca social', 12.18]];
   function addBusinessStarter(groups) {
     const key = (n) => plainName(n).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
     for (const g of F.businessStarter) {
@@ -5486,7 +5488,7 @@
         ${F ? `<div id="w-business" ${w.kind === 'business' ? '' : 'hidden'}>
           <div class="templates">${F.businessStarter.map((t) => `<div class="template"><label class="check"><input type="checkbox" data-biz="${esc(t.group)}" ${w.biz.has(t.group) ? 'checked' : ''}><span>${esc(t.group)}</span></label>
             <p>${esc(t.envelopes.join(', '))}</p></div>`).join('')}</div>
-          <p class="hint">"IVA a entregar" starts at 18.7% of income: the IVA included in your income at 23% (23 of every 123). "Seguran\u00e7a Social" starts at 21.4%. Those are usual starting points, not advice: you can change both in each envelope's target.</p></div>` : ''}
+          <p class="hint">"IVA a entregar" starts at 18.7% of income: the IVA included in your income at 23% (23 of every 123). "Seguran\u00e7a Social" starts at 12.18%: self-employed, you pay 21.4% on 70% of what you charge for services, before IVA. Selling goods, it is 20% of sales instead, about 3.48%; a company pays on salaries, not on income. Those are usual starting points, not advice: you can change both in each envelope's target.</p></div>` : ''}
         <div class="row"><button type="button" class="btn primary" id="w-next">Create my budget</button><button type="button" class="btn" id="w-back">Back</button></div>`;
       document.querySelectorAll('[data-tpl]').forEach((c) => c.addEventListener('change', () => {
         if (c.checked) w.templates.add(c.dataset.tpl); else w.templates.delete(c.dataset.tpl);
