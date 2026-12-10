@@ -1658,6 +1658,9 @@
   // opener is gone. Focus goes back to the opener's row if it is still listed, else where deleting
   // that row from its list would put it (above: the next row's × from the keyboard, the list after
   // a mouse click or tap), else the page's heading; never to <body>. A mouse delete does not scroll.
+  // `back` is where closing the drawer put focus: where it was when the drawer opened. After a
+  // page change that is the page's heading (A11Y-21) when the opener was clicked or tapped without
+  // taking focus (Safari, touch); it is not where this delete leaves focus.
   let txOpener = null; // the edit-tx or edit-rule button that opened the drawer
   function focusAfterDrawerDelete(ev) {
     const opener = txOpener;
@@ -1669,7 +1672,8 @@
     const preventScroll = byPointer(ev);
     const near = focusAfterRowDelete(item.querySelector(`[data-action="${rowDelete}"]`) || opener, ev);
     const lost = () => !document.activeElement || document.activeElement === document.body;
-    return () => {
+    return (back) => {
+      if (back && back !== document.body && document.activeElement === back && !document.querySelector('dialog[open]')) back.blur();
       const list = document.getElementById(listId);
       const again = list && list.querySelector(`[data-action="${CSS.escape(action)}"][data-id="${CSS.escape(id)}"]`);
       if (again && lost()) again.focus({ preventScroll });
@@ -3326,15 +3330,17 @@
           const r = (budget.recurring || []).find((x) => x.id === editingRule);
           const refocus = r ? focusAfterDrawerDelete(ev) : () => {};
           $('#tx-dialog').close();
+          const back = document.activeElement;
           if (r && attempt(() => B.removeRecurring(budget, r.id), `${r.freq === 'once' ? 'Cancelled' : 'Stopped'} ${r.payee || 'a scheduled transaction'}`)) Sounds.play('crumple');
-          refocus();
+          refocus(back);
           break;
         }
         const t = budget.transactions.find((x) => x.id === editingTx);
         const refocus = t ? focusAfterDrawerDelete(ev) : () => {};
         $('#tx-dialog').close();
+        const back = document.activeElement;
         if (t && attempt(() => B.removeTransaction(budget, t.id), `Deleted ${t.payee || 'transaction'}`)) Sounds.play('crumple');
-        refocus();
+        refocus(back);
         break;
       }
       case 'close-tx': $('#tx-dialog').close(); break;
