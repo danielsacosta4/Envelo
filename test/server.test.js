@@ -3872,7 +3872,8 @@ function writeDbJson(dataDir, db) {
   const key = Buffer.from(fs.readFileSync(path.join(dataDir, 'secret.key'), 'utf8').trim(), 'base64');
   fs.writeFileSync(path.join(dataDir, 'db.json'), store.encrypt(key, Buffer.from(JSON.stringify(db)), 'envelo:db'));
 }
-const healthNotes = async (base) => (await client(base)('GET', '/api/health')).body.notes || [];
+// Only the CRM notes: the setup notes (ALLOWED_HOSTS, TRUST_PROXY) are tested on their own.
+const healthNotes = async (base) => ((await client(base)('GET', '/api/health')).body.notes || []).filter((n) => /CRM/.test(n));
 
 test('CRM on the local network: with open sign-up, a new account other than the owner may not use it, by address or by name (CO-12)', async () => {
   const names = { 'crm.example.test': '127.0.0.1', 'crm.example.com': '203.0.113.7', 'moves.example.com': '203.0.113.8' };
