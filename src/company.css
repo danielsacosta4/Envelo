@@ -1,0 +1,204 @@
+/* Company page (#view-company) and the CRM connection (#crm-card, #crm-dialog).
+   Every rule is scoped to those ids. Tokens only: Classic gets its thick borders and offset shadows
+   from --bw / --shadow-x, Studio overrides the look under :root[data-style="studio"].
+   Red is for overdue and errors, amber for warnings, green for covered and profit. */
+
+/* ---- Page frame and states ---- */
+#view-company .co-toolbar { align-items: flex-end; }
+#view-company .co-titles { min-width: 0; }
+#view-company .co-sync { margin: 6px 0 0; color: var(--muted); font: 500 13px/1.35 var(--font-ui); }
+#view-company .co-alert {
+  margin: 0 0 18px; padding: 12px 14px; background: var(--card); color: var(--ink);
+  border: var(--bw-thin) solid var(--bad); border-left-width: 4px; border-radius: var(--radius);
+}
+#view-company .co-alert p { margin: 0; font: 600 14px/1.45 var(--font-ui); overflow-wrap: anywhere; }
+#view-company .co-alert p + p { margin-top: 4px; }
+#view-company .co-loading { margin: 0; color: var(--muted); font: 500 14px/1.4 var(--font-ui); }
+#view-company .co-empty {
+  max-width: 600px; padding: 28px; background: var(--card); color: var(--ink);
+  border: var(--bw) solid var(--edge); border-radius: var(--radius-lg);
+  box-shadow: calc(var(--shadow-x) * 1.75) calc(var(--shadow-y) * 1.75) 0 var(--shadow);
+}
+#view-company .co-empty p { margin: 8px 0 18px; color: var(--muted); font: 500 14.5px/1.5 var(--font-ui); }
+#view-company #company-body:not([hidden]) { display: grid; gap: 20px; min-width: 0; }
+#view-company .co-pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; min-width: 0; }
+@media (min-width: 1200px) { #view-company .co-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; } }
+
+/* ---- Cards ---- */
+#view-company .co-card { min-width: 0; }
+#view-company .co-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; margin-bottom: 12px; min-width: 0; }
+#view-company .co-h { margin: 0; font: 900 12px/1.2 var(--font-ui); letter-spacing: .14em; text-transform: uppercase; color: var(--ink); }
+#view-company .co-head-note { margin: 0; color: var(--muted); font: 500 13px/1.3 var(--font-ui); }
+#view-company .co-period { margin: 0 0 10px; color: var(--muted); font: 500 13px/1.45 var(--font-ui); }
+#view-company .co-sub { margin: 20px 0 6px; color: var(--muted); font: 700 11px/1.2 var(--font-ui); letter-spacing: .08em; text-transform: uppercase; }
+#view-company .co-none { margin: 0; color: var(--muted); font: 500 14px/1.4 var(--font-ui); }
+#view-company .co-muted { color: var(--muted); }
+#view-company .co-bad { color: var(--bad); }
+#view-company .co-chart { min-height: 200px; min-width: 0; }
+
+/* ---- KPI tiles ---- */
+#view-company .co-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; min-width: 0; }
+#view-company .co-kpi {
+  min-width: 0; padding: 14px 16px; background: var(--card); color: var(--ink);
+  border: var(--bw-thin) solid var(--edge); border-radius: var(--radius-lg);
+  box-shadow: calc(var(--shadow-x) * .75) calc(var(--shadow-y) * .75) 0 var(--shadow);
+}
+#view-company .co-kpi-label { font: 700 11px/1.2 var(--font-ui); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+#view-company .co-kpi-value {
+  margin: 6px 0 4px; font: var(--display-style) var(--display-weight) 26px/1.1 var(--font-num); letter-spacing: var(--display-track);
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+#view-company .co-kpi-value small, #view-company .co-big small { font: 500 14px/1 var(--font-ui); font-style: normal; color: var(--muted); letter-spacing: 0; }
+#view-company .co-kpi-sub { font: 500 12.5px/1.35 var(--font-ui); color: var(--muted); }
+#view-company .co-kpi-sub .co-bad { font-weight: 600; }
+@media (max-width: 1099px) { #view-company .co-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* ---- Owed to you / Bills to pay ---- */
+#view-company .co-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+#view-company .co-table th, #view-company .co-table td {
+  padding: 10px 8px; border-bottom: var(--bw-thin) solid var(--rule); text-align: left; vertical-align: top;
+  font: 500 14px/1.35 var(--font-ui); color: var(--ink); min-width: 0;
+}
+#view-company .co-table thead th {
+  padding-top: 0; padding-bottom: 8px; color: var(--muted); border-bottom: var(--bw-thin) solid var(--rule);
+  font: 700 11px/1.2 var(--font-ui); letter-spacing: .08em; text-transform: uppercase;
+}
+#view-company .co-table .num { text-align: right; white-space: nowrap; }
+#view-company .co-table tfoot th, #view-company .co-table tfoot td { border-bottom: none; padding-top: 12px; font-weight: 700; }
+#view-company .co-table tbody th { font-weight: 600; }
+#view-company .co-docs .c-num { width: 108px; }
+#view-company .co-docs .c-due { width: 132px; }
+#view-company .co-docs .c-amt { width: 128px; }
+#view-company .co-docs .c-vat { width: 100px; }
+#view-company .co-docs td:first-child, #view-company .co-docs th:first-child { padding-left: 12px; }
+#view-company .co-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+#view-company .co-num { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#view-company .co-num a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--muted); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+#view-company .co-num a:hover { text-decoration-color: currentColor; }
+#view-company .co-num a:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; border-radius: 2px; }
+#view-company .co-vat { color: var(--muted); }
+#view-company .co-of { display: block; margin-top: 2px; color: var(--muted); font: 500 12px/1.3 var(--font-ui); }
+#view-company .co-foot-late { color: var(--bad); font-weight: 600; }
+/* Overdue: the date and the amount in red, a red edge and a days-overdue badge. */
+#view-company tr.overdue .co-due, #view-company tr.overdue .co-out { color: var(--bad); }
+#view-company tr.overdue td:first-child { background: linear-gradient(var(--bad), var(--bad)) left top / 3px 100% no-repeat; }
+#view-company .co-late {
+  display: block; width: fit-content; margin-top: 4px; padding: 1px 8px; border: 1px solid var(--bad); border-radius: 999px;
+  background: var(--card); color: var(--bad); font: 600 11.5px/1.5 var(--font-ui); white-space: nowrap;
+}
+
+/* ---- IVA ---- */
+#view-company .co-seg { display: inline-flex; flex: none; border: var(--bw-thin) solid var(--edge); border-radius: var(--radius); overflow: hidden; }
+#view-company .co-seg button { border: none; background: var(--card); color: var(--muted); padding: 6px 12px; font: 600 12.5px/1.2 var(--font-ui); }
+#view-company .co-seg button + button { border-left: var(--bw-thin) solid var(--edge); }
+#view-company .co-seg button:hover { color: var(--ink); }
+#view-company .co-seg button[aria-pressed="true"] { background: var(--ink); color: var(--card); }
+#view-company .co-seg button:focus-visible { outline: 2px solid var(--coral); outline-offset: -2px; }
+#view-company .co-dl { margin: 0; display: grid; min-width: 0; }
+#view-company .co-dl > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 8px 0; border-bottom: var(--bw-thin) solid var(--rule); min-width: 0; }
+#view-company .co-dl dt { min-width: 0; color: var(--muted); font: 500 13.5px/1.35 var(--font-ui); }
+#view-company .co-dl dd { margin: 0; text-align: right; white-space: nowrap; font: 600 14px/1.35 var(--font-ui); font-variant-numeric: tabular-nums; }
+#view-company .co-dl .co-dl-total dt { color: var(--ink); font-weight: 600; }
+#view-company .co-dl .co-dl-total dd { font-size: 16px; font-weight: 700; }
+#view-company .co-prev { margin: 10px 0 0; font: 500 13.5px/1.45 var(--font-ui); color: var(--ink); }
+#view-company #co-iva-more .co-period { margin: 10px 0 0; }
+#view-company .co-env-pick { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; margin-top: 16px; min-width: 0; }
+#view-company .co-env-pick label { color: var(--muted); font: 600 13px/1.3 var(--font-ui); }
+#view-company .co-env-pick select {
+  flex: 1 1 200px; width: auto; min-width: 0; max-width: 100%; padding: 7px 10px; background: var(--field); color: var(--ink);
+  border: var(--bw-thin) solid var(--edge); border-radius: var(--radius); font: 500 14px/1.2 var(--font-ui);
+}
+#view-company .co-env-pick select:focus-visible { outline: 2px solid var(--coral); outline-offset: 1px; }
+#view-company .co-aside, #view-company .co-warn {
+  padding: 12px 14px; background: var(--card-2); color: var(--ink);
+  border: var(--bw-thin) solid var(--rule); border-left: 4px solid var(--muted); border-radius: var(--radius);
+  font: 500 13.5px/1.45 var(--font-ui);
+}
+#view-company .co-aside { margin: 14px 0 0; }
+#view-company .co-aside b { display: block; margin-bottom: 2px; font: 700 16px/1.3 var(--font-ui); }
+#view-company .co-aside span { color: var(--muted); }
+#view-company .co-aside.need { border-left-color: var(--amber); }
+#view-company .co-aside.ok { border-left-color: var(--good); }
+#view-company .co-aside.ok b { color: var(--good); }
+
+/* ---- Profit ---- */
+#view-company .co-profit-table { margin-top: 8px; }
+#view-company .co-profit-table th:first-child { width: 28%; }
+#view-company .co-pl.pos { color: var(--good); }
+#view-company .co-pl.neg { color: var(--bad); }
+#view-company .co-pl.zero { color: var(--muted); }
+#view-company .co-dl-cols { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 16px; }
+#view-company .co-dl-cols > div { flex-direction: column; align-items: flex-start; gap: 2px; }
+#view-company .co-dl-cols dd { text-align: left; }
+
+/* ---- Runway and forecast ---- */
+#view-company .co-cash { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; min-width: 0; }
+#view-company .co-forecast { min-width: 0; }
+#view-company .co-big {
+  margin: 6px 0 10px; font: var(--display-style) var(--display-weight) 40px/1.05 var(--font-num); letter-spacing: var(--display-track);
+  font-variant-numeric: tabular-nums;
+}
+#view-company .co-runway .co-period { margin: 10px 0 0; }
+#view-company .co-warn { margin: 0 0 12px; border-left-color: var(--amber); }
+#view-company .co-warn b { font-weight: 700; }
+#view-company .co-forecast .co-period { margin: 8px 0 0; }
+@media (min-width: 1000px) { #view-company .co-cash { grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: 32px; } }
+
+/* ---- Phones: the document tables become two-line rows ---- */
+@media (max-width: 699px) {
+  #view-company .co-kpi { padding: 12px 14px; }
+  #view-company .co-kpi-value { font-size: 21px; }
+  #view-company .co-docs, #view-company .co-docs tbody, #view-company .co-docs tfoot { display: block; }
+  #view-company .co-docs colgroup, #view-company .co-docs thead { display: none; }
+  #view-company .co-docs tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 0 10px 12px; border-bottom: var(--bw-thin) solid var(--rule); }
+  #view-company .co-docs tfoot tr { border-bottom: none; }
+  #view-company .co-docs td, #view-company .co-docs th { display: block; padding: 0; border: none; min-width: 0; }
+  #view-company .co-docs td:first-child, #view-company .co-docs th:first-child { padding-left: 0; }
+  #view-company .co-docs tr.overdue { background: linear-gradient(var(--bad), var(--bad)) left top / 3px 100% no-repeat; }
+  #view-company .co-docs tr.overdue td:first-child { background: none; }
+  #view-company .co-docs .co-party { grid-column: 1; grid-row: 1; }
+  /* Right column: the amount (and "of €total") over two lines, IVA beside the due date. */
+  #view-company .co-docs .co-out { grid-column: 2; grid-row: 1 / span 2; }
+  #view-company .co-docs .co-num { grid-column: 1; grid-row: 2; color: var(--muted); font-size: 13px; }
+  #view-company .co-docs .co-vat { grid-column: 2; grid-row: 3; align-self: end; font-size: 12.5px; }
+  #view-company .co-docs .co-vat::before { content: attr(data-label) " "; }
+  #view-company .co-docs .co-due { grid-column: 1; grid-row: 3; font-size: 13px; }
+  #view-company .co-docs .co-due .co-late { display: inline-block; margin: 0 0 0 8px; }
+  #view-company .co-docs tfoot th { grid-column: 1; grid-row: 1; }
+  #view-company .co-table th, #view-company .co-table td { font-size: 13px; }
+  #view-company .co-profit-table th, #view-company .co-profit-table td { padding: 8px 4px; font-size: 12.5px; }
+  #view-company .co-profit-table th:first-child { width: 22%; }
+  #view-company .co-dl-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #view-company .co-big { font-size: 34px; }
+}
+
+/* ---- Studio: white panels, 1px rules, no offset shadows ---- */
+:root[data-style="studio"] #view-company .card,
+:root[data-style="studio"] #view-company .co-kpi,
+:root[data-style="studio"] #view-company .co-empty { border: 1px solid var(--rule); border-radius: var(--radius-lg); box-shadow: none; }
+:root[data-style="studio"] #view-company .co-card { padding: 20px; }
+:root[data-style="studio"] #view-company .co-h { font: 600 16px/1.3 var(--font-ui); letter-spacing: -.005em; text-transform: none; }
+:root[data-style="studio"] #view-company .co-empty .co-h { font-size: 20px; }
+:root[data-style="studio"] #view-company .co-kpi-value { font-weight: 600; }
+:root[data-style="studio"] #view-company .co-seg,
+:root[data-style="studio"] #view-company .co-env-pick select { border-color: var(--rule); }
+:root[data-style="studio"] #view-company .co-seg button + button { border-left-color: var(--rule); }
+:root[data-style="studio"] #view-company .co-alert { border-width: 1px 1px 1px 4px; }
+:root[data-style="studio"] #view-company .btn { box-shadow: none; border-width: 1px; border-radius: var(--radius); }
+:root[data-style="studio"] #view-company .btn:not(.primary) { border-color: var(--rule); }
+:root[data-style="studio"] #view-company .btn:active { transform: none; }
+@media (max-width: 699px) { :root[data-style="studio"] #view-company .co-card { padding: 16px; } }
+
+/* ---- Settings: Connect the CRM ---- */
+#crm-card .crm-status { margin: 14px 0 0; overflow-wrap: anywhere; }
+#crm-card .crm-health:not([hidden]) { margin-top: 6px; }
+#crm-card .crm-sources { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; font: 500 13px/1.4 var(--font-ui); }
+#crm-card .crm-sources .ok { color: var(--ink); }
+#crm-card .crm-sources .bad { color: var(--bad); overflow-wrap: anywhere; }
+/* The health check could not run: a warning (amber marker, ink text), not an error. */
+#crm-card .crm-sources .warn { color: var(--ink); overflow-wrap: anywhere; padding-left: 10px; border-left: 3px solid var(--amber); }
+#crm-card .crm-error {
+  margin: 10px 0 0; padding: 10px 12px; background: var(--card); color: var(--bad);
+  border: var(--bw-thin) solid var(--bad); border-radius: var(--radius); font: 600 13.5px/1.4 var(--font-ui); overflow-wrap: anywhere;
+}
+#crm-card #crm-form-error { margin: 0; }

@@ -1416,6 +1416,508 @@ check('invoice-button-focus-ring', async (page, ctx) => {
   }
 });
 
+// ---- Company page ----
+// The CRM is mocked with page.route and small fictional fixtures (made-up companies, NIFs 5000000xx).
+// Each Company check also swaps in a small fictional business budget (GET and PUT /api/budget are
+// mocked too, so the demo budget on the server is never touched), so every figure below can be
+// worked out by hand. Dates are relative to today. The checks run while the Settings view is open
+// and put the page back (routes removed, reloaded, Settings reopened) when they finish.
+const coDay = (n) => {
+  const d = new Date();
+  d.setHours(12, 0, 0, 0);
+  d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+const CO_LONG_CLIENT = 'Atlântico Design e Comunicação Visual para Marcas Sustentáveis Lda';
+const CO_URL = 'http://crm.example.test:8080';
+const coAgo = (min) => new Date(Date.now() - min * 60000).toISOString();
+const CO_SHOPIFY_ERROR = 'Missing the read_shopify_payments_payouts permission.';
+const coHealth = () => ({
+  moloni: { ok: true, last_sync: coAgo(120), error: null },
+  shopify: { ok: false, last_sync: coAgo(1500), error: CO_SHOPIFY_ERROR },
+  documents: 15,
+});
+const coStatus = (extra = {}) => ({
+  configured: true, url: `${CO_URL}/`, running: false, lastSyncAt: coAgo(4), lastError: null, documentCount: 15,
+  health: coHealth(), healthAt: coAgo(4), healthError: null, ...extra,
+});
+const CO_OFF = { configured: false, url: null, running: false, lastSyncAt: null, lastError: null, documentCount: 0, health: null, healthAt: null, healthError: null };
+
+function coDocs({ bigBill = true } = {}) {
+  const T = coDay(0);
+  const doc = (id, kind, number, name, nif, date, due, net, vat, total, status = 'open', extra = {}) => ({
+    id, source: 'moloni', kind, number, date, due_date: due, party: name ? { name, nif, country: 'PT' } : null, currency: 'EUR',
+    net, vat: Array.isArray(vat) ? vat : vat ? [{ rate: 23, base: net, amount: vat }] : [], total, status, paid_amount: 0, paid_at: null,
+    updated_at: `${T}T09:00:00Z`, url: null, ...extra,
+  });
+  const shop = (id, kind, date, net) => ({ ...doc(id, kind, null, 'Shopify', null, date, null, net, 0, net, 'paid'), source: 'shopify' });
+  const docs = [
+    // Owed to you: 2,460.00 + 415.00 (615.00, 200.00 paid) + 1,230.00 (20 days overdue) + 369.00 (5 days overdue)
+    // + 123.00 (no number, client, due date or link) = 4,597.00, of which 1,599.00 overdue.
+    doc('moloni:FT 26/301', 'sale_invoice', 'FT 26/301', CO_LONG_CLIENT, '500000001', T, coDay(30), 200000, 46000, 246000, 'open', { url: 'https://crm.example.test/invoices/301' }),
+    doc('moloni:FT 26/302', 'sale_invoice', 'FT 26/302', 'Ribeira Studio Unipessoal', '500000002', T, coDay(10), 50000, 11500, 61500, 'partial', { paid_amount: 20000 }),
+    doc('moloni:FT 26/250', 'sale_invoice', 'FT 26/250', 'Casa Fictícia Lda', '500000003', coDay(-100), coDay(-20), 100000, 23000, 123000, 'open', { url: 'https://crm.example.test/invoices/250' }),
+    doc('moloni:FT 26/251', 'sale_invoice', 'FT 26/251', 'Pastelaria Imaginária', '500000004', coDay(-100), coDay(-5), 30000, 6900, 36900, 'open', { url: 'javascript:alert(1)' }),
+    (({ due_date, url, ...d }) => d)(doc('moloni:draft-7', 'sale_invoice', null, null, null, T, null, 10000, 2300, 12300)),
+    // Paid, void and a credit note: none of them is owed.
+    doc('moloni:FT 26/303', 'sale_invoice', 'FT 26/303', 'Loja Exemplo', '500000005', T, coDay(30), 40000, 9200, 49200, 'paid', { paid_amount: 49200, paid_at: T }),
+    doc('moloni:FT 26/304', 'sale_invoice', 'FT 26/304', 'Casa Fictícia Lda', '500000003', T, coDay(30), 100000, 23000, 123000, 'void'),
+    doc('moloni:NC 26/12', 'sale_credit_note', 'NC 26/12', 'Loja Exemplo', '500000005', T, null, 10000, 2300, 12300, 'paid', { paid_amount: 12300 }),
+    // Bills to pay: 9,840.00 (issued 100 days ago, due in 12 days) + 246.00 (3 days overdue) + 246.00 = 10,332.00.
+    // Everything issued 100 days ago (an earlier IVA period) balances: 230.00 + 69.00 charged = 253.00 + 46.00
+    // deductible, so no earlier period has IVA left to pay or carry over, whatever rule ivaPeriod uses.
+    doc('moloni:FC 2026/118', 'purchase_invoice', 'FC 2026/118', 'Fornecedor Alfa Lda', '500000011', coDay(-100), coDay(12), 958700,
+      [{ rate: 23, base: 110000, amount: 25300 }, { rate: 0, base: 848700, amount: 0, exemption_code: 'M07' }], 984000),
+    doc('moloni:FC 2026/097', 'purchase_invoice', 'FC 2026/097', 'Gráfica Beta Unipessoal', '500000012', coDay(-100), coDay(-3), 20000, 4600, 24600),
+    doc('moloni:FC 2026/131', 'purchase_invoice', 'FC 2026/131', 'Software Gama Lda', '500000013', T, coDay(20), 20000, 4600, 24600),
+    // Shopify: sales, fees and refunds (no IVA lines; nothing owed).
+    shop('shopify:payout-88', 'payout', T, 150000),
+    shop('shopify:fee-88', 'fee', T, 4500),
+    shop('shopify:refund-88', 'refund', T, 6000),
+    shop('shopify:payout-87', 'payout', coDay(-35), 120000),
+  ];
+  return bigBill ? docs : docs.filter((d) => d.id !== 'moloni:FC 2026/118');
+}
+// IVA this period (everything dated today; the rest is from an earlier period and nets to zero; void never counts):
+//   charged 460.00 + 115.00 + 92.00 + 23.00 - 23.00 (credit note) = 667.00; deductible 46.00; due 621.00.
+//   Nothing earlier is unpaid, so totalDue is 621.00 too. The "🧾 IVA a entregar" envelope holds 300.00,
+//   so: "Set aside €321.00 more".
+const CO_IVA = { charged: 66700, deductible: 4600, due: 62100, envelope: 30000, aside: 32100 };
+
+// Cash: 10,000.00 starting balance, then 3 months of 4,000.00 in and 5,500.00 out = 5,500.00 today.
+// Runway: 5,500.00 / 1,500.00 a month = 3.7 months. Forecast: -246.00 and +123.00 today, -800.00 rent
+// in 5 days, +1,599.00 (the overdue invoices, a week from today), +415.00 in 10 days, then the
+// 9,840.00 bill in 12 days takes it to -3,249.00: below zero from coDay(12). The 246.00 bill in 20 days
+// makes the lowest point -3,495.00.
+function coBudget() {
+  const B = require('../src/budget.js');
+  const b = B.create();
+  const month = coDay(0).slice(0, 7);
+  const acct = B.addAccount(b, { name: 'Conta empresa', balance: 1000000, date: `${B.shiftMonth(month, -4)}-01` });
+  const env = (name, group) => B.addEnvelope(b, { name, group });
+  const supply = env('📦 Fornecedores', 'Negócio');
+  const office = env('Escritório', 'Negócio');
+  const iva = env('🧾 IVA a entregar', 'Impostos e contribuições');
+  env('🏛️ Segurança Social', 'Impostos e contribuições');
+  const reserve = env('Reserva de tesouraria', 'Impostos e contribuições');
+  for (const k of [-3, -2, -1]) {
+    const m = B.shiftMonth(month, k);
+    B.addTransaction(b, { kind: 'income', date: `${m}-05`, payee: 'Ribeira Studio Unipessoal', amount: 400000, accountId: acct.id });
+    B.addTransaction(b, { kind: 'spend', date: `${m}-08`, payee: 'Fornecedor Alfa Lda', amount: 470000, envelopeId: supply.id, accountId: acct.id });
+    B.addTransaction(b, { kind: 'spend', date: `${m}-10`, payee: 'Escritório Partilhado', amount: 80000, envelopeId: office.id, accountId: acct.id });
+    B.setAssigned(b, m, supply.id, 470000);
+    B.setAssigned(b, m, office.id, 80000);
+  }
+  B.setAssigned(b, month, iva.id, CO_IVA.envelope);
+  B.setAssigned(b, month, reserve.id, 100000);
+  B.addRecurring(b, { kind: 'spend', payee: 'Escritório Partilhado', amount: 80000, envelopeId: office.id, accountId: acct.id, freq: 'monthly', every: 1, next: coDay(5) });
+  return JSON.parse(JSON.stringify(b));
+}
+
+const coJson = (route, data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
+
+async function coOpen(page, view) {
+  await page.evaluate((v) => {
+    document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+    const els = [...document.querySelectorAll(`[data-view="${v}"]`)];
+    const el = els.find((e) => e.offsetParent !== null) || els[0];
+    if (el) el.click();
+  }, view);
+  await page.waitForFunction((v) => { const el = document.getElementById(`view-${v}`); return !!el && !el.hidden; }, view, { timeout: 3000 });
+}
+// The Company page has drawn this state ('ready', 'empty', 'disconnected', 'error', 'loading').
+const coState = (page, state) => page.waitForFunction((s) => { const v = document.getElementById('view-company'); return !!v && !v.hidden && v.dataset.state === s; }, state, { timeout: 4000 })
+  .catch(async () => { throw new Error(`Company page state is "${await page.evaluate(() => (document.getElementById('view-company') || {}).dataset?.state)}", expected "${state}"`); });
+// Settings has drawn the CRM status (it is empty until GET /api/crm answers).
+const coCrmShown = (page, re) => page.waitForFunction((src) => new RegExp(src).test((document.getElementById('crm-status') || {}).textContent || ''), re.source, { timeout: 4000 })
+  .catch(async () => { throw new Error(`#crm-status "${await page.evaluate(() => (document.getElementById('crm-status') || {}).textContent)}" does not match ${re}`); });
+
+// Routes the CRM, the documents and the budget, reloads, runs fn(state) and always puts the page back.
+async function withCompany(page, ctx, opts, fn) {
+  const st = { crm: opts.crm === undefined ? coStatus() : opts.crm, docs: opts.docs || coDocs(), financeStatus: 200, syncError: null, healthError: null, slowSync: false, runningUntil: 0, requests: [] };
+  // A slow sync answers 202 {running: true}; GET /api/crm then says running until it is done.
+  const finishSync = () => { st.crm = { ...st.crm, running: false, lastSyncAt: new Date().toISOString(), lastError: st.syncError, documentCount: st.docs.length,
+    // A failed health check keeps the last health it had and only sets healthError.
+    ...(st.healthError ? { healthError: st.healthError } : { health: coHealth(), healthAt: new Date().toISOString(), healthError: null }) }; };
+  const budget = coBudget();
+  const routes = [
+    [(u) => u.pathname === '/api/crm' || u.pathname.startsWith('/api/crm/'), async (route) => {
+      const req = route.request();
+      const u = new URL(req.url());
+      st.requests.push({ method: req.method(), path: u.pathname + u.search, body: req.postData() });
+      if (st.crm === null) return coJson(route, { error: 'Not found.' }, 404); // a server without the CRM feature
+      if (req.method() === 'PUT') {
+        const body = JSON.parse(req.postData() || '{}');
+        st.crm = { ...coStatus(), url: new URL(body.url).href, lastSyncAt: null, documentCount: 0, health: null }; // the server normalises the address
+      } else if (req.method() === 'DELETE') {
+        st.crm = { ...CO_OFF, documentCount: u.searchParams.get('purge') === '1' ? 0 : st.crm.documentCount };
+      } else if (u.pathname === '/api/crm/sync') {
+        if (st.slowSync) {
+          st.runningUntil = Date.now() + 2500;
+          st.crm = { ...st.crm, running: true };
+          return coJson(route, { ...st.crm, running: true }, 202);
+        }
+        finishSync();
+      } else if (st.crm.running && Date.now() >= st.runningUntil) {
+        finishSync();
+      }
+      return coJson(route, st.crm);
+    }],
+    [(u) => u.pathname === '/api/finance', (route) => {
+      st.requests.push({ method: 'GET', path: '/api/finance' });
+      return st.financeStatus === 200 ? coJson(route, { documents: st.docs }) : coJson(route, { error: 'The documents could not be read.' }, st.financeStatus);
+    }],
+    [(u) => u.pathname === '/api/budget', (route) => (route.request().method() === 'GET'
+      ? coJson(route, { budget, revision: 424242, savedAt: new Date().toISOString() })
+      : coJson(route, { revision: 424242, savedAt: new Date().toISOString() }))],
+  ];
+  for (const [match, handler] of routes) await page.route(match, handler);
+  const reload = async () => {
+    await page.reload();
+    await page.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    await page.waitForTimeout(150);
+  };
+  st.reload = reload;
+  try {
+    await reload();
+    await fn(st);
+  } finally {
+    for (const [match, handler] of routes) await page.unroute(match, handler);
+    await page.evaluate(() => {
+      try { for (const k of Object.keys(localStorage)) if (/^envelo\.(pending\.|iva|profit)/.test(k)) localStorage.removeItem(k); } catch { /* ignore */ }
+    });
+    await reload();
+    await coOpen(page, ctx.view);
+  }
+}
+
+const coText = (page, sel) => page.evaluate((s) => { const el = document.querySelector(s); return el ? el.textContent.replace(/\s+/g, ' ').trim() : null; }, sel);
+const coMoney = (page, cents) => page.evaluate((c) => Budget.formatMoney(c, 'EUR'), cents);
+
+check('company-hidden-when-not-configured', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light') return;
+  const nav = () => page.evaluate(() => {
+    const vis = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+    const side = [...document.querySelectorAll('#sidebar [data-view="company"]')];
+    const more = [...document.querySelectorAll('#more-dialog [data-view="company"]')];
+    return { side: side.length, more: more.length, sideHidden: side.every((e) => e.hidden), moreHidden: more.every((e) => e.hidden), sideVisible: side.some(vis) };
+  });
+  await withCompany(page, ctx, { crm: CO_OFF }, async (st) => {
+    for (const [label, crm, re] of [['not configured', CO_OFF, /Not connected/], ['no CRM feature (404)', null, /Not connected/]]) {
+      st.crm = crm;
+      await st.reload();
+      await coCrmShown(page, re);
+      const r = await nav();
+      if (r.side !== 1 || r.more !== 1) throw new Error(`expected one Company item in the sidebar and in More, found ${r.side} and ${r.more}`);
+      if (!r.sideHidden || !r.moreHidden || r.sideVisible) throw new Error(`Company shown when ${label}: ${JSON.stringify(r)}`);
+    }
+    st.crm = coStatus();
+    await st.reload();
+    await coCrmShown(page, /Connected/);
+    const on = await nav();
+    if (on.sideHidden || on.moreHidden) throw new Error(`Company still hidden once configured: ${JSON.stringify(on)}`);
+    if (ctx.width >= 900 && !on.sideVisible) throw new Error('Company is not visible in the sidebar');
+    if (ctx.width < 900) {
+      await page.click('.bottom-nav [data-action="more"]');
+      await page.waitForSelector('#more-dialog[open] [data-view="company"]', { state: 'visible', timeout: 3000 });
+      await page.click('#more-dialog [data-view="company"]');
+      await coState(page, 'ready');
+    }
+  });
+});
+
+check('company-owed-and-overdue', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.width !== 1440) return;
+  await withCompany(page, ctx, {}, async () => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    const r = await page.evaluate(() => {
+      const colour = (v) => { const p = document.createElement('i'); p.style.color = `var(${v})`; document.body.appendChild(p); const c = getComputedStyle(p).color; p.remove(); return c; };
+      const rows = (sel) => [...document.querySelectorAll(`${sel} tbody tr`)].map((tr) => ({
+        overdue: tr.classList.contains('overdue'),
+        number: (tr.querySelector('.co-num') || {}).textContent,
+        out: getComputedStyle(tr.querySelector('.co-out')).color,
+        due: getComputedStyle(tr.querySelector('.co-due')).color,
+        badge: (tr.querySelector('.co-late') || { textContent: '' }).textContent.trim(),
+        link: (() => { const a = tr.querySelector('a'); return a ? { href: a.getAttribute('href'), rel: a.getAttribute('rel'), target: a.getAttribute('target') } : null; })(),
+        party: (tr.querySelector('.co-party') || {}).textContent,
+      }));
+      return {
+        bad: colour('--bad'), owed: rows('#co-owed'), bills: rows('#co-bills'),
+        owedTotal: (document.getElementById('co-owed-total') || {}).textContent, billsTotal: (document.getElementById('co-bills-total') || {}).textContent,
+        jsLinks: document.querySelectorAll('#view-company a[href^="javascript"]').length,
+      };
+    });
+    const want = { owed: await coMoney(page, 459700), bills: await coMoney(page, 1033200) };
+    if (r.owed.length !== 5) throw new Error(`Owed to you has ${r.owed.length} rows, expected 5`);
+    if (r.bills.length !== 3) throw new Error(`Bills to pay has ${r.bills.length} rows, expected 3`);
+    if (!r.owedTotal || !r.owedTotal.includes(want.owed)) throw new Error(`Owed total "${r.owedTotal}", expected ${want.owed}`);
+    if (!r.billsTotal || !r.billsTotal.includes(want.bills)) throw new Error(`Bills total "${r.billsTotal}", expected ${want.bills}`);
+    const late = r.owed.filter((x) => x.overdue);
+    if (late.length !== 2 || r.bills.filter((x) => x.overdue).length !== 1) throw new Error(`overdue rows: ${late.length} owed, ${r.bills.filter((x) => x.overdue).length} bills`);
+    for (const x of [...r.owed, ...r.bills]) {
+      if (x.overdue && (x.out !== r.bad || x.due !== r.bad)) throw new Error(`overdue row ${x.number} is not red (${x.out}, ${x.due}, red is ${r.bad})`);
+      if (!x.overdue && (x.out === r.bad || x.badge)) throw new Error(`row ${x.number} is red or has a badge but is not overdue`);
+    }
+    const badges = late.map((x) => x.badge).sort();
+    if (badges[0] !== '20 days overdue' || badges[1] !== '5 days overdue') throw new Error(`badges: ${badges.join(' / ')}`);
+    const first = r.owed.find((x) => /FT 26\/301/.test(x.number));
+    if (!first || !first.link || first.link.href !== 'https://crm.example.test/invoices/301' || first.link.rel !== 'noopener noreferrer' || first.link.target !== '_blank') throw new Error(`FT 26/301 link: ${JSON.stringify(first && first.link)}`);
+    if (r.owed.find((x) => /FT 26\/302/.test(x.number)).link) throw new Error('FT 26/302 has no url but is a link');
+    if (r.jsLinks) throw new Error('a javascript: url was turned into a link');
+    const bare = r.owed.find((x) => !/FT/.test(x.number));
+    if (!bare || /null|undefined/.test(bare.party + bare.number)) throw new Error(`the document without number or client reads "${bare && bare.party}" / "${bare && bare.number}"`);
+  });
+});
+
+check('company-iva-set-aside', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width === 1000) return;
+  await withCompany(page, ctx, {}, async (st) => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    const fig = async () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('#co-iva [data-k]')].map((el) => [el.dataset.k, el.textContent.trim()])));
+    const want = { charged: await coMoney(page, CO_IVA.charged), deductible: await coMoney(page, CO_IVA.deductible), due: await coMoney(page, CO_IVA.due) };
+    const f = await fig();
+    for (const k of Object.keys(want)) if (f[k] !== want[k]) throw new Error(`IVA ${k} "${f[k]}", expected ${want[k]}`);
+    const env = await page.evaluate(() => { const s = document.getElementById('co-iva-env'); return s && s.selectedOptions[0] ? s.selectedOptions[0].textContent : null; });
+    if (!/IVA a entregar/.test(env || '')) throw new Error(`compared with "${env}", expected the IVA a entregar envelope`);
+    const aside = `Set aside ${await coMoney(page, CO_IVA.aside)} more`;
+    const text = await coText(page, '#co-iva-aside');
+    if (!text || !text.includes(aside)) throw new Error(`"${text}" lacks "${aside}"`);
+    // Month instead of quarter: everything is dated today, so the same figures; the choice is kept on this device.
+    await page.click('#co-iva [data-period="month"]');
+    await page.waitForFunction(() => document.querySelector('#co-iva [data-period="month"]').getAttribute('aria-pressed') === 'true', null, { timeout: 3000 });
+    const m = await fig();
+    if (m.due !== want.due) throw new Error(`monthly IVA due "${m.due}"`);
+    if (!/this month/i.test(await coText(page, '#co-iva-h'))) throw new Error('heading does not say "this month"');
+    // Another envelope: the reserve holds 1,000.00, which covers 621.00.
+    await page.selectOption('#co-iva-env', { label: 'Reserva de tesouraria' });
+    await page.waitForFunction(() => /Covered ✓/.test(document.getElementById('co-iva-aside').textContent), null, { timeout: 3000 })
+      .catch(async () => { throw new Error(`after picking the reserve: "${await coText(page, '#co-iva-aside')}"`); });
+    const saved = await page.evaluate(() => ({ period: localStorage.getItem('envelo.ivaPeriod'), env: localStorage.getItem('envelo.ivaEnvelope') }));
+    if (saved.period !== 'month' || !saved.env) throw new Error(`not kept on this device: ${JSON.stringify(saved)}`);
+    await st.reload();
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    const after = await page.evaluate(() => ({ pressed: document.querySelector('#co-iva [data-period="month"]').getAttribute('aria-pressed'), env: document.getElementById('co-iva-env').selectedOptions[0].textContent, aside: document.getElementById('co-iva-aside').textContent }));
+    if (after.pressed !== 'true' || after.env !== 'Reserva de tesouraria' || !/Covered ✓/.test(after.aside)) throw new Error(`after reload: ${JSON.stringify(after)}`);
+  });
+});
+
+check('company-forecast-warning', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width === 1000) return;
+  await withCompany(page, ctx, {}, async (st) => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    const warn = () => page.evaluate(() => {
+      const w = document.getElementById('co-forecast-warn');
+      return { shown: !!w && !w.hidden && w.getClientRects().length > 0, date: w && w.dataset.date, text: w ? w.textContent : '', chart: !!document.querySelector('#co-forecast-chart svg'), runway: (document.getElementById('co-runway') || {}).textContent || '' };
+    });
+    const r = await warn();
+    if (!r.shown) throw new Error('no below-zero warning');
+    if (r.date !== coDay(12)) throw new Error(`warning date ${r.date}, expected ${coDay(12)}`);
+    if (!/below zero/i.test(r.text)) throw new Error(`warning text: ${r.text}`);
+    const low = await coMoney(page, -349500);
+    if (!r.text.includes(low)) throw new Error(`warning "${r.text}" lacks the lowest balance ${low}`);
+    if (!r.chart) throw new Error('no forecast chart');
+    if (!/3\.7/.test(r.runway)) throw new Error(`runway "${r.runway}", expected 3.7 months`);
+    // Without the big bill it stays above zero. Sync now (a slow one: 202, then polled while running)
+    // fetches the documents again once it is done.
+    st.docs = coDocs({ bigBill: false });
+    st.slowSync = true;
+    const before = st.requests.length;
+    await page.click('#view-company [data-action="crm-sync"]');
+    await page.waitForFunction(() => { const b = document.getElementById('co-sync-btn'); return b.disabled && /Syncing/.test(b.textContent); }, null, { timeout: 2000 })
+      .catch(() => { throw new Error('no "Syncing…" state while the sync runs'); });
+    await page.waitForFunction(() => { const w = document.getElementById('co-forecast-warn'); return !w || w.hidden; }, null, { timeout: 9000 })
+      .catch(() => { throw new Error('warning still shown after the bill went away'); });
+    const sent = st.requests.slice(before).map((q) => `${q.method} ${q.path}`);
+    const polls = sent.filter((q) => q === 'GET /api/crm').length;
+    if (!sent.includes('POST /api/crm/sync') || !sent.includes('GET /api/finance') || !polls) throw new Error(`Sync now sent: ${sent.join(', ')}`);
+    if (sent.lastIndexOf('GET /api/finance') < sent.indexOf('GET /api/crm')) throw new Error(`documents were not fetched after the sync finished: ${sent.join(', ')}`);
+    const idle = await page.evaluate(() => { const b = document.getElementById('co-sync-btn'); return !b.disabled && b.textContent.trim() === 'Sync now'; });
+    if (!idle) throw new Error('Sync now button did not come back');
+  });
+});
+
+check('crm-settings-token-never-shown', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width === 1000) return;
+  const TOKEN = 'fict-Tok3n-9Qx7Lw2Zr8';
+  const leaks = () => page.evaluate((t) => {
+    const out = [];
+    if (document.documentElement.outerHTML.includes(t)) out.push('HTML');
+    for (const el of document.querySelectorAll('input, textarea, select')) if (String(el.value).includes(t)) out.push(`#${el.id || el.name} value`);
+    try { for (const s of [localStorage, sessionStorage]) for (const k of Object.keys(s)) if (String(s.getItem(k)).includes(t)) out.push(`storage ${k}`); } catch { /* ignore */ }
+    return out;
+  }, TOKEN);
+  await withCompany(page, ctx, { crm: CO_OFF }, async (st) => {
+    await coOpen(page, 'settings');
+    await coCrmShown(page, /Not connected/);
+    const before = await page.evaluate(() => ({
+      hint: document.getElementById('crm-card').textContent.replace(/\s+/g, ' '),
+      sync: document.getElementById('crm-sync').hidden, disc: document.getElementById('crm-disconnect').hidden,
+      type: document.getElementById('crm-token').type,
+    }));
+    if (!before.hint.includes("Create a token with scope finance:read in the CRM's Settings.")) throw new Error('token hint missing');
+    if (!before.sync || !before.disc) throw new Error('Sync now / Disconnect shown before connecting');
+    if (before.type !== 'password') throw new Error(`token field is type ${before.type}`);
+    await page.fill('#crm-url', CO_URL);
+    await page.fill('#crm-token', TOKEN);
+    await page.click('#crm-save');
+    await coCrmShown(page, /Connected/);
+    const put = st.requests.find((q) => q.method === 'PUT' && q.path === '/api/crm');
+    if (!put) throw new Error('Save sent no PUT /api/crm');
+    const body = JSON.parse(put.body);
+    if (body.url !== CO_URL || body.token !== TOKEN) throw new Error(`PUT body ${put.body.replace(TOKEN, '<token>')}`);
+    await page.waitForTimeout(300);
+    const left = await leaks();
+    if (left.length) throw new Error(`token found after save in: ${left.join(', ')}`);
+    if (await page.inputValue('#crm-token') !== '') throw new Error('token input is not empty after save');
+    // Each source's state from the CRM's health check.
+    await page.waitForFunction(() => /Moloni ✓ synced/.test((document.getElementById('crm-health') || {}).textContent || ''), null, { timeout: 4000 })
+      .catch(async () => { throw new Error(`sources: "${await coText(page, '#crm-health')}"`); });
+    const sources = await coText(page, '#crm-health');
+    if (!sources.includes(`Shopify ✗ ${CO_SHOPIFY_ERROR}`)) throw new Error(`sources: "${sources}"`);
+    // A failed sync shows its error as an alert, in red.
+    st.syncError = 'The CRM refused the token (401). Check the token in Settings.';
+    await page.click('#crm-sync');
+    await page.waitForFunction(() => { const e = document.getElementById('crm-error'); return e && !e.hidden && /refused the token/.test(e.textContent); }, null, { timeout: 4000 })
+      .catch(() => { throw new Error('sync error not shown'); });
+    if (await page.getAttribute('#crm-error', 'role') !== 'alert') throw new Error('#crm-error has no role="alert"');
+    const red = await page.evaluate(() => { const p = document.createElement('i'); p.style.color = 'var(--bad)'; document.body.appendChild(p); const c = getComputedStyle(p).color; p.remove(); return getComputedStyle(document.getElementById('crm-error')).color === c; });
+    if (!red) throw new Error('the sync error is not red');
+    // A failed health check is a warning next to the sources, not a sync failure.
+    st.syncError = null;
+    st.healthError = 'The health check timed out after 10 s.';
+    await page.click('#crm-sync');
+    await page.waitForFunction(() => /timed out after 10 s/.test((document.getElementById('crm-health') || {}).textContent || ''), null, { timeout: 4000 })
+      .catch(async () => { throw new Error(`health error not shown: "${await coText(page, '#crm-health')}"`); });
+    const warn = await page.evaluate(() => {
+      const li = [...document.querySelectorAll('#crm-health li')].find((l) => /timed out/.test(l.textContent));
+      const p = document.createElement('i'); p.style.color = 'var(--bad)'; document.body.appendChild(p); const bad = getComputedStyle(p).color; p.remove();
+      return { errHidden: document.getElementById('crm-error').hidden, cls: li.className, red: getComputedStyle(li).color === bad };
+    });
+    if (!warn.errHidden) throw new Error('a failed health check is shown as a sync failure');
+    if (warn.cls !== 'warn' || warn.red) throw new Error(`the health check failure is not a warning: ${JSON.stringify(warn)}`);
+    st.healthError = null;
+    // Disconnect asks first, and can delete the stored documents.
+    await page.click('#crm-disconnect');
+    await page.waitForSelector('#crm-dialog[open]', { timeout: 3000 });
+    const dialog = await coText(page, '#crm-dialog');
+    if (!/downloaded invoices/.test(dialog) || !/[Rr]evoke the token/.test(dialog)) throw new Error(`dialog: "${dialog}"`);
+    await page.check('#crm-purge');
+    await page.click('#crm-dialog [data-action="crm-disconnect-confirm"]');
+    await coCrmShown(page, /Not connected/);
+    if (!st.requests.some((q) => q.method === 'DELETE' && q.path === '/api/crm?purge=1')) throw new Error('Disconnect did not send DELETE /api/crm?purge=1');
+    const hidden = await page.evaluate(() => [...document.querySelectorAll('[data-view="company"]')].every((e) => e.hidden));
+    if (!hidden) throw new Error('Company still in the menus after Disconnect');
+    const after = await leaks();
+    if (after.length) throw new Error(`token found after disconnect in: ${after.join(', ')}`);
+  });
+});
+
+check('company-states', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  await withCompany(page, ctx, { crm: CO_OFF }, async (st) => {
+    await coOpen(page, 'company');
+    await coState(page, 'disconnected');
+    if (!await page.$('#view-company [data-action="crm-settings"]')) throw new Error('not connected: no link to Settings');
+    await page.click('#view-company [data-action="crm-settings"]');
+    await page.waitForFunction(() => !document.getElementById('view-settings').hidden, null, { timeout: 3000 });
+    // Connected, nothing synced yet.
+    st.crm = coStatus({ documentCount: 0 });
+    st.docs = [];
+    await st.reload();
+    await coOpen(page, 'company');
+    await coState(page, 'empty');
+    // The last sync failed: its error is an alert above the documents.
+    st.crm = coStatus({ lastError: 'Could not reach the CRM (ECONNREFUSED).' });
+    st.docs = coDocs();
+    await st.reload();
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    const a = await page.evaluate(() => { const el = document.getElementById('co-alert'); return { role: el.getAttribute('role'), shown: !el.hidden, text: el.textContent }; });
+    if (a.role !== 'alert' || !a.shown || !/ECONNREFUSED/.test(a.text)) throw new Error(`sync error alert: ${JSON.stringify(a)}`);
+    // The documents cannot be loaded at all.
+    st.crm = coStatus();
+    st.financeStatus = 500;
+    await st.reload();
+    await coOpen(page, 'company');
+    await coState(page, 'error');
+    const e = await page.evaluate(() => { const el = document.getElementById('co-alert'); return { shown: !el.hidden, text: el.textContent }; });
+    if (!e.shown || !/could not be read/.test(e.text)) throw new Error(`load error alert: ${JSON.stringify(e)}`);
+  });
+});
+
+check('company-no-overflow', async (page, ctx) => {
+  if (ctx.view !== 'settings') return;
+  await withCompany(page, ctx, {}, async (st) => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: path.join(SHOTS, `company-${ctx.style}-${ctx.theme}-${ctx.width}.png`), fullPage: true });
+    const r = await page.evaluate(() => {
+      const view = document.getElementById('view-company');
+      const box = view.getBoundingClientRect();
+      const out = [];
+      for (const el of view.querySelectorAll('*')) {
+        if (el instanceof SVGElement || !el.getClientRects().length) continue;
+        const cs = getComputedStyle(el);
+        const b = el.getBoundingClientRect();
+        const id = `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}.${String(el.className).split(' ')[0]}`;
+        if (b.right > box.right + 1 || b.left < box.left - 1) out.push(`${id} sticks out (${Math.round(b.left)}-${Math.round(b.right)})`);
+        if (cs.display !== 'inline' && el.scrollWidth > el.clientWidth + 1 && !(cs.textOverflow === 'ellipsis' && cs.overflowX === 'hidden')) out.push(`${id} overflows by ${el.scrollWidth - el.clientWidth}px`);
+      }
+      return { doc: document.documentElement.scrollWidth - window.innerWidth, out: out.slice(0, 6), sections: ['co-owed', 'co-bills', 'co-iva', 'co-profit', 'co-cash'].filter((s) => !document.getElementById(s) || !document.getElementById(s).getClientRects().length) };
+    });
+    if (r.doc > 0) throw new Error(`page scrolls sideways by ${r.doc}px`);
+    if (r.out.length) throw new Error(r.out.join('; '));
+    if (r.sections.length) throw new Error(`sections not shown: ${r.sections.join(', ')}`);
+    // The Settings card, connected, with a health check that could not run.
+    st.crm = coStatus({ healthError: 'The health check timed out after 10 s.' });
+    await st.reload();
+    await coOpen(page, 'settings');
+    await coCrmShown(page, /Connected/);
+    await page.locator('#crm-card').screenshot({ path: path.join(SHOTS, `crm-card-${ctx.style}-${ctx.theme}-${ctx.width}.png`) });
+    const card = await page.evaluate(() => {
+      const c = document.getElementById('crm-card').getBoundingClientRect();
+      return [...document.querySelectorAll('#crm-card *')].filter((el) => el.getClientRects().length && (el.getBoundingClientRect().right > c.right + 1)).map((el) => el.id || el.className || el.tagName);
+    });
+    if (card.length) throw new Error(`sticks out of the CRM card: ${card.slice(0, 4).join(', ')}`);
+  });
+});
+
+check('company-dark-contrast', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'dark') return;
+  const measure = (root) => page.evaluate(([sel, fn]) => {
+    const ratio = new Function(`return (${fn})()`)();
+    const bgOf = (el) => { let n = el; while (n) { const c = getComputedStyle(n).backgroundColor; if (c && !/rgba\(.*, 0\)$|transparent/.test(c)) return c; n = n.parentElement; } return getComputedStyle(document.body).backgroundColor; };
+    const out = [];
+    const walker = document.createTreeWalker(document.querySelector(sel), NodeFilter.SHOW_TEXT);
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+      const el = t.parentElement;
+      if (!t.textContent.trim() || !el || !el.getClientRects().length) continue;
+      const cs = getComputedStyle(el);
+      if (cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue;
+      const svg = el instanceof SVGElement;
+      const fg = svg ? cs.fill : cs.color;
+      const host = svg ? el.ownerSVGElement.parentElement : el;
+      const r = ratio(fg, bgOf(host));
+      if (r < 4.5) out.push(`"${t.textContent.trim().slice(0, 30)}" ${r.toFixed(2)} (${fg} on ${bgOf(host)})`);
+    }
+    return out;
+  }, [root, contrastFn.toString()]);
+  await withCompany(page, ctx, {}, async () => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    const bad = await measure('#view-company');
+    await coOpen(page, 'settings');
+    await coCrmShown(page, /Connected/);
+    bad.push(...await measure('#crm-card'));
+    if (bad.length) throw new Error(`low contrast: ${bad.slice(0, 5).join('; ')}`);
+  });
+});
+
 // no-page-errors is handled per page (errors are collected as they happen).
 
 // ---- Task 8: plans ----

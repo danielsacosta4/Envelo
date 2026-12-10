@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="src/studio-reports.css">
   <link rel="stylesheet" href="src/studio-ledger.css">
   <link rel="stylesheet" href="src/match.css">
+  <link rel="stylesheet" href="src/company.css">
 </head>
 <body>
   <section id="auth" class="auth" hidden>
@@ -54,6 +55,7 @@
       <button type="button" data-view="accounts">Accounts</button>
       <button type="button" data-view="search" title="Search transactions (/)">Transactions</button>
       <button type="button" data-view="reports">Reports</button>
+      <button type="button" data-view="company" class="nav-company" hidden>Company</button>
       <button type="button" data-view="goals">Goals</button>
       <button type="button" data-view="loans">Loans</button>
       <button type="button" data-view="payees">Payees</button>
@@ -345,6 +347,73 @@
     </section>
   </section>
 
+  <section id="view-company" class="layout single" data-state="loading" aria-labelledby="co-title" hidden>
+    <div class="toolbar co-toolbar">
+      <div class="co-titles">
+        <h2 class="page-h" id="co-title">Company</h2>
+        <p class="co-sync" id="co-sync-line"></p>
+      </div>
+      <button type="button" class="btn sm" id="co-sync-btn" data-action="crm-sync">Sync now</button>
+    </div>
+    <div id="co-alert" class="co-alert" role="alert" hidden></div>
+    <div id="co-message" class="co-message" hidden></div>
+    <div id="company-body" hidden>
+      <div id="co-kpis" class="co-kpis"></div>
+      <section class="card co-card" id="co-owed" aria-labelledby="co-owed-h">
+        <div class="co-head"><h3 class="co-h" id="co-owed-h">Owed to you</h3><p class="co-head-note" id="co-owed-note"></p></div>
+        <div id="co-owed-table"></div>
+      </section>
+      <section class="card co-card" id="co-bills" aria-labelledby="co-bills-h">
+        <div class="co-head"><h3 class="co-h" id="co-bills-h">Bills to pay</h3><p class="co-head-note" id="co-bills-note"></p></div>
+        <div id="co-bills-table"></div>
+      </section>
+      <div class="co-pair">
+        <section class="card co-card" id="co-iva" aria-labelledby="co-iva-h">
+          <div class="co-head">
+            <h3 class="co-h" id="co-iva-h">IVA this quarter</h3>
+            <div class="co-seg" role="group" aria-label="IVA period">
+              <button type="button" data-action="co-iva-period" data-period="quarter" aria-pressed="true">Quarter</button>
+              <button type="button" data-action="co-iva-period" data-period="month" aria-pressed="false">Month</button>
+            </div>
+          </div>
+          <p class="co-period" id="co-iva-period"></p>
+          <dl class="co-dl" id="co-iva-figures"></dl>
+          <div id="co-iva-more"></div>
+          <div class="co-env-pick">
+            <label for="co-iva-env">Compare with envelope</label>
+            <select id="co-iva-env"></select>
+          </div>
+          <p class="co-aside" id="co-iva-aside"></p>
+        </section>
+        <section class="card co-card" id="co-profit" aria-labelledby="co-profit-h">
+          <div class="co-head">
+            <h3 class="co-h" id="co-profit-h">Profit</h3>
+            <div class="co-seg" role="group" aria-label="Profit by">
+              <button type="button" data-action="co-profit-by" data-by="month" aria-pressed="true">Months</button>
+              <button type="button" data-action="co-profit-by" data-by="quarter" aria-pressed="false">Quarters</button>
+            </div>
+          </div>
+          <p class="co-period" id="co-profit-note"></p>
+          <div class="chart co-chart" id="co-profit-chart"></div>
+          <div id="co-profit-table"></div>
+          <h4 class="co-sub">Shopify cash, last 6 months</h4>
+          <div id="co-shopify"></div>
+        </section>
+      </div>
+      <section class="card co-card" id="co-cash" aria-labelledby="co-cash-h">
+        <div class="co-head"><h3 class="co-h" id="co-cash-h">Runway and forecast</h3><p class="co-head-note" id="co-cash-note"></p></div>
+        <div class="co-cash">
+          <div id="co-runway" class="co-runway"></div>
+          <div class="co-forecast">
+            <div id="co-forecast-warn" class="co-warn" hidden></div>
+            <div class="chart co-chart" id="co-forecast-chart"></div>
+            <p class="co-period" id="co-forecast-note"></p>
+          </div>
+        </div>
+      </section>
+    </div>
+  </section>
+
   <section id="view-settings" class="layout settings" hidden>
     <div class="settings-col">
       <section class="card">
@@ -413,6 +482,24 @@
           <input type="file" id="import-file" accept="application/json,.json" hidden>
         </div>
       </section>
+      <section class="card" id="crm-card" aria-labelledby="crm-h">
+        <h2 id="crm-h">Connect the CRM</h2>
+        <form id="crm-form" class="stack" autocomplete="off" novalidate>
+          <p class="hint">Envelo reads open invoices, bills and Shopify payouts from your CRM for the Company page. It never changes anything in the CRM. A large CRM can take a few runs to arrive; Envelo fetches more every 15 minutes.</p>
+          <label>CRM address <input type="url" name="url" id="crm-url" required inputmode="url" spellcheck="false" autocomplete="off" placeholder="http://192.168.1.50:8080"></label>
+          <label>Access token <input type="password" name="token" id="crm-token" required maxlength="512" spellcheck="false" autocomplete="new-password" aria-describedby="crm-token-hint"></label>
+          <p class="hint" id="crm-token-hint">Create a token with scope finance:read in the CRM's Settings.</p>
+          <p id="crm-form-error" class="auth-message" role="alert" hidden></p>
+          <div class="row">
+            <button type="submit" class="btn primary" id="crm-save">Save</button>
+            <button type="button" class="btn" id="crm-sync" data-action="crm-sync" hidden>Sync now</button>
+            <button type="button" class="btn danger-outline" id="crm-disconnect" data-action="crm-disconnect" hidden>Disconnect</button>
+          </div>
+        </form>
+        <p id="crm-status" class="hint crm-status" aria-live="polite"></p>
+        <div id="crm-health" class="crm-health" hidden></div>
+        <p id="crm-error" class="crm-error" role="alert" hidden></p>
+      </section>
     </div>
     <div class="settings-col">
       <section class="card sharing">
@@ -477,6 +564,7 @@
   <dialog id="more-dialog" class="sheet">
     <div class="sheet-grid">
       <button type="button" class="btn" data-view="reports">Reports</button>
+      <button type="button" class="btn nav-company" data-view="company" hidden>Company</button>
       <button type="button" class="btn" data-view="loans">Loans</button>
       <button type="button" class="btn" data-view="payees">Payees</button>
       <button type="button" class="btn nav-shared" data-view="shared" hidden>Shared</button>
@@ -689,6 +777,19 @@
       <div class="row">
         <button type="button" class="btn primary" id="conflict-mine">Keep this device's version</button>
         <button type="button" class="btn" id="conflict-theirs">Take the latest version</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="crm-dialog" class="modal" aria-labelledby="crm-dialog-h">
+    <form method="dialog" class="stack">
+      <h2 id="crm-dialog-h">Disconnect the CRM?</h2>
+      <p>Envelo stops fetching documents and forgets the token. The Company page is hidden until you connect again.</p>
+      <p>Revoke the token in the CRM's Settings too, so it can't be used again.</p>
+      <label class="check"><input type="checkbox" id="crm-purge"><span id="crm-purge-text">Also delete the downloaded invoices</span></label>
+      <div class="row">
+        <button type="button" class="btn danger" data-action="crm-disconnect-confirm">Disconnect</button>
+        <button type="button" class="btn" data-action="close-dialog">Cancel</button>
       </div>
     </form>
   </dialog>

@@ -1016,12 +1016,12 @@
 
     if (currentView === 'account' && !budget.accounts.some((a) => a.id === openAccountId)) currentView = 'accounts';
     if (currentView === 'shared' && !shares.incoming.length) currentView = 'budget';
-    const VIEWS = ['budget', 'accounts', 'account', 'reports', 'recap', 'loans', 'goals', 'shared', 'search', 'payees', 'settings'];
+    const VIEWS = ['budget', 'accounts', 'account', 'reports', 'recap', 'loans', 'goals', 'shared', 'search', 'payees', 'company', 'settings'];
     for (const v of VIEWS) $(`#view-${v}`).hidden = v !== currentView;
     const tab = currentView === 'account' ? 'accounts' : currentView === 'recap' ? 'reports' : currentView;
     document.querySelectorAll('.bottom-nav [data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === tab));
     // The page header: the month switcher where the month matters, and this page's actions.
-    const monthless = ['settings', 'search', 'shared', 'accounts', 'loans', 'recap'].includes(currentView);
+    const monthless = ['settings', 'search', 'shared', 'accounts', 'loans', 'recap', 'company'].includes(currentView);
     $('#page-head .month-nav').hidden = monthless;
     let anyActions = false;
     document.querySelectorAll('#page-actions [data-for]').forEach((g) => {
@@ -1052,6 +1052,7 @@
     if (currentView === 'search') renderSearch();
     if (currentView === 'payees') renderPayees();
     if (currentView === 'recap') renderRecap();
+    if (currentView === 'company') renderCompany();
   }
 
   // The sidebar: the current page, and every account with its balance (on budget first).
@@ -1346,6 +1347,7 @@
       if (currentView === 'reports') renderReport();
       if (currentView === 'loans') renderLoans();
       if (currentView === 'goals') renderGoals();
+      if (currentView === 'company') renderCompany();
     }, 150);
   });
 
@@ -1526,6 +1528,7 @@
       ? `On. Signing in needs a code from your authenticator app. ${account.recoveryLeft} recovery code${account.recoveryLeft === 1 ? '' : 's'} left.`
       : 'Off. Turn it on so a stolen password is not enough to get in.';
     $('#twofa-btn').textContent = on ? 'Manage two-step sign-in' : 'Turn on two-step sign-in';
+    renderCrmSettings();
   }
 
   $('#password-form').addEventListener('submit', async (ev) => {
@@ -1688,6 +1691,7 @@
     stopLive();
     shares = { outgoing: [], incoming: [] };
     document.querySelectorAll('.nav-shared').forEach((el) => { el.hidden = true; });
+    forgetCrm();
     budget = B.create();
     $('#app').hidden = true;
     $('.bottom-nav').hidden = true;
@@ -1708,6 +1712,7 @@
     render();
     startLive();
     loadShares();
+    loadCrm();
     celebrateZeroArmed = true;
     // A brand-new budget gets the setup guide.
     if (!budget.envelopes.length && !budget.accounts.length && !budget.transactions.length) openWelcome();
@@ -1860,6 +1865,7 @@
     render();
     window.scrollTo(0, 0);
     if (view === 'search') setTimeout(() => $('#search-q').focus(), 0);
+    if (view === 'company') openCompany();
   }
 
   const envName = (id) => (budget.envelopes.find((e) => e.id === id) || {}).name || 'envelope';
@@ -2167,6 +2173,12 @@
       case 'close-target': $('#target-dialog').close(); break;
       case 'close-dialog': { const d = btn.closest('dialog'); if (d) d.close(); break; }
       case 'more': $('#more-dialog').showModal(); break;
+      case 'crm-sync': crmSync(); break;
+      case 'crm-settings': openCrmSettings(); break;
+      case 'crm-disconnect': openCrmDisconnect(); break;
+      case 'crm-disconnect-confirm': crmDisconnect($('#crm-purge').checked); break;
+      case 'co-iva-period': writeKey(IVA_PERIOD_KEY, btn.dataset.period); renderCompany(); break;
+      case 'co-profit-by': writeKey(PROFIT_BY_KEY, btn.dataset.by); renderCompany(); break;
       case 'export': exportBackup(); break;
       case 'import': $('#import-file').click(); break;
       case 'import-actual': $('#import-actual-file').click(); break;
@@ -2400,7 +2412,7 @@
     if (!$('#tx-dialog').open) { $('#tx-dialog').showModal(); Sounds.play('whoosh'); }
     setTimeout(() => f.amount.focus(), 30);
     syncTxInvoice();
-    refreshFinanceIfStale().then((docs) => { if (docs) syncTxInvoice(); });
+    refreshFinanceIfStale().catch(() => null).then((docs) => { if (docs) syncTxInvoice(); });
   }
 
   // "Looks like FT 26/284 from ...": an open invoice or bill that fits what is typed.
@@ -3137,14 +3149,20 @@
     }
   });
 
-  // Invoice matching. Finance documents come from the company server, only
-  // when the CRM connection is set up; they are kept for the session. "Not
-  // configured" is remembered for a minute, so setting it up shows soon.
+  // Finance documents come from the company server, only when the CRM
+  // connection is set up. One shared cache for invoice matching and the
+  // Company page: documents are kept 5 minutes; "not configured" is kept a
+  // minute, so setting it up shows soon. loadFinanceDocs({ force }) resolves to
+  // the documents (those whose id can be saved on a transaction), to null when
+  // no CRM is connected, and rejects when a request fails.
   const FINANCE_TTL = 5 * 60 * 1000; // loaded documents are refetched after this
+  const FINANCE_OFF_TTL = 60 * 1000; // "not configured" is asked again after this
   let financeCache = null; // { at, docs: array | null }
   let financeLoading = null;
   let financeGen = 0; // bumped on sign-out and invalidation: a late answer must not fill the cache
-  // Forget what was loaded (the Company page calls this after the CRM settings change or a sync).
+  // The last GET /api/crm answer, so the loader need not ask again right after (set by the CRM settings code).
+  let crmSeen = null; // { at, status }
+  // Forget what was loaded (after the CRM settings change, a sync, or signing out).
   function invalidateFinance() {
     financeGen++;
     financeCache = null;
@@ -3157,29 +3175,37 @@
     if (force) invalidateFinance();
     if (financeCache) {
       const age = Date.now() - financeCache.at;
-      if (age < (financeCache.docs ? FINANCE_TTL : 60000)) return Promise.resolve(financeCache.docs);
+      if (age < (financeCache.docs ? FINANCE_TTL : FINANCE_OFF_TTL)) return Promise.resolve(financeCache.docs);
     }
     if (!financeLoading) {
       const gen = financeGen;
       const job = (async () => {
-        let docs = null;
-        try {
-          const st = await api('GET', '/api/crm');
-          if (st && st.configured) {
-            const r = await api('GET', '/api/finance');
-            docs = Array.isArray(r.documents) ? r.documents.filter(usableDoc) : [];
+        let st = crmSeen && Date.now() - crmSeen.at < 30000 ? crmSeen.status : undefined;
+        if (st === undefined) {
+          try {
+            st = await api('GET', '/api/crm');
+          } catch (err) {
+            if (err.status !== 404) throw err;
+            st = null; // a server without the CRM connection
           }
-        } catch { docs = null; }
-        if (gen === financeGen) { financeCache = { at: Date.now(), docs }; financeLoading = null; }
-        return gen === financeGen ? docs : null;
+        }
+        let docs = null;
+        if (st && st.configured) {
+          const r = await api('GET', '/api/finance');
+          docs = Array.isArray(r && r.documents) ? r.documents.filter(usableDoc) : [];
+        }
+        if (gen !== financeGen) return account ? loadFinanceDocs() : null; // invalidated meanwhile: ask again
+        financeCache = { at: Date.now(), docs };
+        return docs;
       })();
       financeLoading = job;
+      job.then(() => {}, () => {}).then(() => { if (financeLoading === job) financeLoading = null; });
     }
     return financeLoading;
   }
   // Opening a dialog refreshes documents that have gone stale; it never refetches fresh ones.
   function refreshFinanceIfStale() {
-    if (financeCache && Date.now() - financeCache.at >= (financeCache.docs ? FINANCE_TTL : 60000)) invalidateFinance();
+    if (financeCache && Date.now() - financeCache.at >= (financeCache.docs ? FINANCE_TTL : FINANCE_OFF_TTL)) invalidateFinance();
     return loadFinanceDocs();
   }
   // Transactions linked to a finance document (for later use: "paid by ...").
@@ -3210,7 +3236,7 @@
   const ROLES = [['date', 'Date'], ['payee', 'Payee / description'], ['amount', 'Amount'], ['debit', 'Money out'], ['credit', 'Money in'], ['note', 'Note']];
 
   function openBankImport(accountId) {
-    refreshFinanceIfStale();
+    refreshFinanceIfStale().catch(() => null);
     csv = { accountId: accountId || (budget.accounts[0] || {}).id || '', layout: null, text: '' };
     renderCsv();
     if (!$('#csv-dialog').open) $('#csv-dialog').showModal();
@@ -3359,7 +3385,7 @@
     const slots = document.querySelectorAll('#csv-body .inv-slot');
     if (!slots.length || !csv) return;
     if (!financeCache || !financeCache.docs) {
-      refreshFinanceIfStale().then((docs) => { if (docs && csv && csv.layout && $('#csv-dialog').open) fillInvoiceSlots(); });
+      refreshFinanceIfStale().catch(() => null).then((docs) => { if (docs && csv && csv.layout && $('#csv-dialog').open) fillInvoiceSlots(); });
       return;
     }
     const taken = new Set([...csv.docPicks.values()].map((p) => p.id));
@@ -4619,6 +4645,606 @@
     showError('');
     scheduleSave();
     render();
+  }
+
+  // ---- Company page and the CRM connection ----
+  // Business documents (Moloni invoices and bills, Shopify payouts) come from
+  // the owner's CRM through Envelo's server, which keeps them apart from the
+  // budget: the budget stays the cash view, the documents explain it. The CRM
+  // token is write-only: sent once when saved, never shown or sent back.
+  // Everything the CRM sends is outside text: it goes in with esc() or
+  // textContent only, and a document link is used only when it is http(s).
+  const CRM_OFF = { configured: false, url: null, running: false, lastSyncAt: null, lastError: null, documentCount: 0, health: null, healthAt: null, healthError: null };
+  const IVA_PERIOD_KEY = 'envelo.ivaPeriod';
+  const IVA_ENV_KEY = 'envelo.ivaEnvelope';
+  const PROFIT_BY_KEY = 'envelo.profitBy';
+  let crm = { ...CRM_OFF };
+  let crmKnown = false; // GET /api/crm has answered since signing in
+  let crmBusy = ''; // 'save', 'sync' or 'disconnect' while that request runs
+  let crmNote = ''; // a CRM request that failed (failed syncs are crm.lastError)
+  let crmPoll = null;
+  let co = { docs: null, error: '', loading: false }; // what the Company page shows
+  let coSeq = 0;
+  let coAlertText = '';
+  let coMessageHtml = '';
+  let ivaOptionsHtml = '';
+
+  const readKey = (k, fallback) => { try { return localStorage.getItem(k) || fallback; } catch { return fallback; } };
+  const writeKey = (k, v) => { try { localStorage.setItem(k, v); } catch { /* applies until reload */ } };
+  const eur = (c) => B.formatMoney(c, 'EUR');
+  const compactEur = (c) => {
+    try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: 'EUR', notation: 'compact', maximumFractionDigits: 1 }).format(c / 100); } catch { return eur(c); }
+  };
+  const safeUrl = (u) => (typeof u === 'string' && /^https?:\/\/\S+$/i.test(u) ? u : null);
+  const plural = (n, one, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+  const fmtNum = (n) => Number(n).toLocaleString(undefined, { maximumFractionDigits: 1 });
+  // "20 Nov", with the year when it is not this year.
+  function fmtDate(d) {
+    const [y, mo, day] = String(d || '').split('-').map(Number);
+    if (!y || !mo || !day) return '—';
+    const opts = { day: 'numeric', month: 'short' };
+    if (y !== new Date().getFullYear()) opts.year = 'numeric';
+    return new Date(y, mo - 1, day).toLocaleDateString(undefined, opts);
+  }
+  const monthShort = (m) => { const [y, mo] = m.split('-').map(Number); return new Date(y, mo - 1, 1).toLocaleString(undefined, { month: 'short' }); };
+  const dayNumber = (d) => Date.parse(`${d}T00:00:00Z`) / 86400000;
+  function inDays(d) {
+    const n = Math.round(dayNumber(d) - dayNumber(todayISO()));
+    if (!Number.isFinite(n)) return '';
+    return n === 0 ? 'today' : n === 1 ? 'tomorrow' : n === -1 ? 'yesterday' : n > 0 ? `in ${n} days` : `${-n} days ago`;
+  }
+  // "4 minutes ago", "yesterday".
+  function ago(iso) {
+    const t = Date.parse(iso);
+    if (!Number.isFinite(t)) return '';
+    const s = Math.round((t - Date.now()) / 1000);
+    const a = Math.abs(s);
+    if (a < 60) return 'just now';
+    const rtf = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
+    if (a < 3600) return rtf.format(Math.round(s / 60), 'minute');
+    if (a < 86400) return rtf.format(Math.round(s / 3600), 'hour');
+    if (a < 86400 * 30) return rtf.format(Math.round(s / 86400), 'day');
+    return `on ${fmtDate(new Date(t).toISOString().slice(0, 10))}`;
+  }
+  // "Q4 2026", "November 2026", or the two dates.
+  function periodName(start, end) {
+    const [y, m] = String(start || '').split('-').map(Number);
+    const [y2, m2] = String(end || '').split('-').map(Number);
+    if (!y || !m) return '';
+    if (y === y2 && m === m2) return new Date(y, m - 1, 1).toLocaleString(undefined, { month: 'long', year: 'numeric' });
+    if (y === y2 && m2 - m === 2 && (m - 1) % 3 === 0) return `Q${(m - 1) / 3 + 1} ${y}`;
+    return `${fmtDate(start)} – ${fmtDate(end)}`;
+  }
+  const quarterName = (q) => { const m = /^(\d{4})-Q([1-4])$/.exec(q || ''); return m ? `Q${m[2]} ${m[1]}` : String(q || ''); };
+
+  function applyCrm(status) {
+    crm = status && typeof status === 'object' ? { ...CRM_OFF, ...status } : { ...CRM_OFF };
+    crmKnown = true;
+    crmSeen = { at: Date.now(), status: crm }; // the documents loader reuses it instead of asking again
+    document.querySelectorAll('.nav-company').forEach((el) => { el.hidden = !crm.configured; });
+    const field = $('#crm-url');
+    if (crm.url && document.activeElement !== field) field.value = String(crm.url).replace(/\/$/, '');
+    if (!crm.configured) {
+      invalidateFinance();
+      co = { docs: null, error: '', loading: false };
+    }
+    if (crm.running && crm.configured && !crmPoll) pollCrm();
+  }
+  function forgetCrm() {
+    clearTimeout(crmPoll);
+    crmPoll = null;
+    crm = { ...CRM_OFF };
+    crmKnown = false;
+    crmSeen = null;
+    crmBusy = '';
+    crmNote = '';
+    invalidateFinance();
+    co = { docs: null, error: '', loading: false };
+    document.querySelectorAll('.nav-company').forEach((el) => { el.hidden = true; });
+    $('#crm-form').reset();
+    crmFormError('');
+  }
+  async function loadCrm() {
+    if (!account) return;
+    try {
+      applyCrm(await api('GET', '/api/crm'));
+    } catch (err) {
+      if (err.status !== 404) return; // offline: keep what is shown
+      applyCrm(null); // a server without the CRM connection
+    }
+    render();
+  }
+  const crmSyncing = () => crmBusy === 'sync' || !!crm.running;
+
+  // A long sync answers 202 and goes on in the background: ask every 3 seconds until it is done.
+  function pollCrm() {
+    clearTimeout(crmPoll);
+    crmPoll = setTimeout(async () => {
+      crmPoll = null;
+      if (!account) return;
+      try {
+        applyCrm(await api('GET', '/api/crm'));
+      } catch (err) {
+        if (err.status === 401) return;
+      }
+      if (crm.running && crm.configured) {
+        if (!crmPoll) pollCrm();
+        render();
+        return;
+      }
+      await syncFinished();
+    }, 3000);
+  }
+  async function syncFinished() {
+    invalidateFinance();
+    render();
+    if (currentView === 'company') await refreshCompany({ force: true });
+  }
+  async function crmSync() {
+    if (crmBusy || crm.running || !crm.configured) return;
+    crmBusy = 'sync';
+    crmNote = '';
+    render();
+    try {
+      const res = await api('POST', '/api/crm/sync', {});
+      if (res && res.running && res.configured === undefined) crm = { ...crm, running: true };
+      else applyCrm(res);
+    } catch (err) {
+      crmNote = err.message;
+    }
+    crmBusy = '';
+    if (crm.running && crm.configured) {
+      if (!crmPoll) pollCrm();
+      render();
+      return;
+    }
+    await syncFinished();
+  }
+
+  // Settings: Connect the CRM.
+  function crmFormError(msg) {
+    const el = $('#crm-form-error');
+    el.textContent = msg || '';
+    el.hidden = !msg;
+  }
+  // The address the CRM answers on: http(s), a host and maybe a port, nothing more.
+  function crmOrigin(value) {
+    let u;
+    try { u = new URL(value); } catch { return null; }
+    if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.pathname !== '/' || u.search || u.hash) return null;
+    return u.origin;
+  }
+  $('#crm-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (crmBusy) return;
+    const urlField = $('#crm-url');
+    const tokenField = $('#crm-token');
+    const url = crmOrigin(urlField.value.trim());
+    const token = tokenField.value.trim();
+    if (!url) {
+      crmFormError("Enter the CRM's address only, like http://192.168.1.50:8080 (no path, user name or password).");
+      urlField.focus();
+      return;
+    }
+    if (!token || /\s/.test(token)) {
+      crmFormError(token ? 'The token has a space in it. Copy it again from the CRM.'
+        : crm.configured ? 'Paste the token again to save a change. Envelo never shows the saved one.' : 'Paste the token you created in the CRM.');
+      tokenField.focus();
+      return;
+    }
+    crmFormError('');
+    // Write-only: the field is emptied straight away, so the token never stays in the page.
+    tokenField.value = '';
+    crmBusy = 'save';
+    crmNote = '';
+    render();
+    let ok = false;
+    try {
+      applyCrm(await api('PUT', '/api/crm', { url, token }));
+      ok = true;
+    } catch (err) {
+      crmFormError(`${err.message} Paste the token again to retry.`);
+    }
+    crmBusy = '';
+    invalidateFinance();
+    render();
+    if (ok) {
+      toast('Saved. Fetching documents from the CRM…');
+      crmSync();
+    }
+  });
+  function openCrmSettings() {
+    goTo('settings');
+    setTimeout(() => {
+      $('#crm-card').scrollIntoView({ block: 'start', behavior: reduceMotion() ? 'auto' : 'smooth' });
+      $('#crm-url').focus({ preventScroll: true });
+    }, 0);
+  }
+  function openCrmDisconnect() {
+    const n = Number(crm.documentCount) || 0;
+    $('#crm-purge').checked = false;
+    $('#crm-purge-text').textContent = n ? `Also delete the downloaded invoices (${plural(n, 'document')})` : 'Also delete the downloaded invoices';
+    $('#crm-dialog').showModal();
+  }
+  async function crmDisconnect(purge) {
+    $('#crm-dialog').close();
+    if (crmBusy) return;
+    crmBusy = 'disconnect';
+    render();
+    try {
+      applyCrm(await api('DELETE', `/api/crm${purge ? '?purge=1' : ''}`));
+      crmNote = '';
+      crmFormError('');
+      $('#crm-token').value = '';
+      toast(`Disconnected${purge ? ', and the downloaded invoices deleted' : ''}. Revoke the token in the CRM's Settings too.`);
+    } catch (err) {
+      crmNote = err.message;
+    }
+    crmBusy = '';
+    render();
+  }
+  function crmStatusText() {
+    if (!crmKnown) return '';
+    const n = Number(crm.documentCount) || 0;
+    if (!crm.configured) return n ? `Not connected. ${plural(n, 'document')} from before ${n === 1 ? 'is' : 'are'} still stored here.` : 'Not connected.';
+    const when = crmSyncing() ? 'syncing…' : crm.lastSyncAt ? `last sync ${ago(crm.lastSyncAt)}` : 'not synced yet';
+    // The server normalises the address ("http://host:8080/"); shown without the trailing slash.
+    const where = crm.url ? String(crm.url).replace(/\/$/, '') : 'the CRM';
+    return `Connected to ${where} · ${when} · ${plural(n, 'document')}`;
+  }
+  // Each source as the CRM's health check sees it: "Moloni ✓ synced 2 hours ago", "Shopify ✗ <its error>".
+  function crmSourcesHtml() {
+    if (!crm.configured) return '';
+    const h = crm.health && typeof crm.health === 'object' ? crm.health : null;
+    const lines = [];
+    for (const [key, name] of [['moloni', 'Moloni'], ['shopify', 'Shopify']]) {
+      const src = h && h[key];
+      if (!src || typeof src !== 'object') continue;
+      if (src.ok === false) {
+        lines.push(`<li class="bad">${name} ✗ ${esc(typeof src.error === 'string' && src.error ? src.error : 'not working')}</li>`);
+      } else {
+        const when = src.last_sync ? ago(src.last_sync) : '';
+        lines.push(`<li class="ok">${name} ✓ ${when ? `synced ${esc(when)}` : 'connected'}</li>`);
+      }
+    }
+    // The health check failing is not a failed sync: a warning, with the last health known above it.
+    if (crm.healthError) lines.push(`<li class="warn">Could not check the sources just now: ${esc(String(crm.healthError))}</li>`);
+    return lines.length ? `<ul class="crm-sources">${lines.join('')}</ul>` : '';
+  }
+  function renderCrmSettings() {
+    const on = crm.configured;
+    const syncing = crmSyncing();
+    $('#crm-sync').hidden = !on;
+    $('#crm-disconnect').hidden = !on;
+    $('#crm-save').disabled = !!crmBusy;
+    $('#crm-sync').disabled = !!crmBusy || syncing;
+    $('#crm-disconnect').disabled = !!crmBusy;
+    $('#crm-save').textContent = crmBusy === 'save' ? 'Saving…' : 'Save';
+    $('#crm-sync').textContent = syncing ? 'Syncing…' : 'Sync now';
+    $('#crm-token').placeholder = on ? 'Saved (hidden)' : 'Paste the token from the CRM';
+    $('#crm-status').textContent = crmStatusText();
+    const sources = crmSourcesHtml();
+    const health = $('#crm-health');
+    if (health.dataset.html !== sources) { health.innerHTML = sources; health.dataset.html = sources; }
+    health.hidden = !sources;
+    const err = crmNote || (on && crm.lastError ? `Last sync failed: ${crm.lastError}` : '');
+    const box = $('#crm-error');
+    if (box.textContent !== err) box.textContent = err;
+    box.hidden = !err;
+  }
+
+  // The Company page.
+  async function openCompany() {
+    await loadCrm();
+    await refreshCompany();
+  }
+  async function refreshCompany({ force = false } = {}) {
+    const seq = ++coSeq;
+    if (!crm.configured) {
+      co = { docs: null, error: '', loading: false };
+      if (currentView === 'company') renderCompany();
+      return;
+    }
+    co = { ...co, loading: true };
+    if (currentView === 'company') renderCompany();
+    let next;
+    try {
+      const docs = await loadFinanceDocs({ force });
+      next = { docs: docs || [], error: '', loading: false };
+    } catch (err) {
+      next = { docs: co.docs, error: err.message || 'The documents could not be loaded.', loading: false };
+    }
+    if (seq !== coSeq) return;
+    co = next;
+    if (currentView === 'company') renderCompany();
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && account && currentView === 'company') openCompany();
+  });
+
+  function companyState() {
+    if (!crm.configured) return crmKnown ? 'disconnected' : 'loading';
+    if (!F) return 'error';
+    if (co.docs === null) return co.error ? 'error' : 'loading';
+    if (co.docs.length) return 'ready';
+    return crm.lastError || co.error ? 'error' : 'empty';
+  }
+
+  function renderCompany() {
+    const view = $('#view-company');
+    let state = companyState();
+    const syncing = crmSyncing();
+    const n = Number(crm.documentCount) || 0;
+    $('#co-sync-line').textContent = !crm.configured ? ''
+      : syncing ? 'Syncing with the CRM…'
+      : `${crm.lastSyncAt ? `Last sync ${ago(crm.lastSyncAt)}` : 'Not synced yet'} · ${plural(n, 'document')}`;
+    const btn = $('#co-sync-btn');
+    btn.hidden = !crm.configured;
+    btn.disabled = !!crmBusy || syncing;
+    btn.textContent = syncing ? 'Syncing…' : 'Sync now';
+
+    const problems = [];
+    if (crm.configured) {
+      if (crmNote) problems.push(crmNote);
+      if (!F) problems.push('The company calculations did not load. Reload the page.');
+      if (co.error) problems.push(`The documents could not be loaded: ${co.error}`);
+      if (crm.lastError) problems.push(`The last sync failed: ${crm.lastError}${co.docs && co.docs.length ? ' Showing what was fetched before.' : ''}`);
+    }
+    if (state === 'ready') {
+      // Charts measure their container, so the body is shown before drawing.
+      $('#company-body').hidden = false;
+      try {
+        drawCompany();
+      } catch (err) {
+        state = 'error';
+        problems.push(`Envelo could not read these documents: ${err.message}`);
+      }
+    }
+    const alertBox = $('#co-alert');
+    const alertText = problems.join('\n');
+    if (alertText !== coAlertText) {
+      coAlertText = alertText;
+      alertBox.innerHTML = problems.map((p) => `<p>${esc(p)}</p>`).join('');
+    }
+    alertBox.hidden = !alertText;
+
+    view.dataset.state = state;
+    view.setAttribute('aria-busy', String(state === 'loading'));
+    $('#company-body').hidden = state !== 'ready';
+    const msg = $('#co-message');
+    msg.hidden = state === 'ready';
+    const html = state === 'ready' ? '' : companyMessage(state, syncing);
+    if (html !== coMessageHtml) { coMessageHtml = html; msg.innerHTML = html; }
+  }
+
+  function companyMessage(state, syncing) {
+    const syncBtn = (cls) => `<button type="button" class="btn ${cls}" data-action="crm-sync"${syncing || crmBusy ? ' disabled' : ''}>${syncing ? 'Syncing…' : 'Sync now'}</button>`;
+    if (state === 'loading') return '<p class="co-loading">Loading documents…</p>';
+    if (state === 'disconnected') {
+      return `<div class="co-empty"><h3 class="co-h">Connect your CRM</h3>
+        <p>See what clients owe you, the bills to pay, IVA for the quarter, profit and how long your cash lasts, worked out from your CRM's invoices, bills and Shopify payouts.</p>
+        <button type="button" class="btn primary" data-action="crm-settings">Open Settings</button></div>`;
+    }
+    if (state === 'empty') {
+      return `<div class="co-empty"><h3 class="co-h">No documents yet</h3>
+        <p>${crm.lastSyncAt ? `The last sync (${esc(ago(crm.lastSyncAt))}) found no invoices, bills or payouts.` : 'Envelo has not fetched anything from the CRM yet.'} Sync now to fetch them.</p>
+        ${syncBtn('primary')}</div>`;
+    }
+    return `<div class="co-empty"><h3 class="co-h">Nothing to show yet</h3>
+      <p>The problem is described above. Check the address and token in Settings, then sync again.</p>
+      <div class="row">${syncBtn('primary')}<button type="button" class="btn" data-action="crm-settings">Open Settings</button></div></div>`;
+  }
+
+  function drawCompany() {
+    const today = todayISO();
+    const docs = co.docs;
+    const byId = new Map(docs.map((d) => [d.id, d]));
+    // Documents already linked to a transaction count as paid.
+    const linkedDocIds = new Set(budget.transactions.filter((t) => t.docId).map((t) => t.docId));
+    const owed = F.owedToYou(docs, today, { linkedDocIds });
+    const bills = F.billsToPay(docs, today, { linkedDocIds });
+    const period = readKey(IVA_PERIOD_KEY, 'quarter') === 'month' ? 'month' : 'quarter';
+    const iva = F.ivaPeriod(docs, { period, today });
+    const run = F.runway(budget, today);
+    const fc = F.forecast(budget, docs, { days: 90, today, linkedDocIds });
+    const ivaOwing = Number.isFinite(iva.totalDue) ? iva.totalDue : Number(iva.due) || 0;
+
+    const late = (r) => (r.overdueTotal > 0 ? `<span class="co-bad">${esc(eur(r.overdueTotal))} overdue</span>` : 'Nothing overdue');
+    const kpi = (label, value, sub) => `<div class="co-kpi"><div class="co-kpi-label">${esc(label)}</div><div class="co-kpi-value">${value}</div><div class="co-kpi-sub">${sub}</div></div>`;
+    $('#co-kpis').innerHTML = [
+      kpi('Owed to you', esc(eur(owed.total)), late(owed)),
+      kpi('Bills to pay', esc(eur(bills.total)), late(bills)),
+      kpi(period === 'month' ? 'IVA this month' : 'IVA this quarter', esc(eur(Math.max(0, ivaOwing))), `pay by ${esc(fmtDate(iva.paymentDeadline || iva.deadline))}`),
+      kpi('Runway', run.months === null ? '—' : `${esc(fmtNum(run.months))} <small>${run.months === 1 ? 'month' : 'months'}</small>`, `cash ${esc(money(run.cash))}`),
+    ].join('');
+
+    drawDocs('owed', owed, 'sale', byId);
+    drawDocs('bills', bills, 'purchase', byId);
+    drawIva(iva, period, ivaOwing);
+    drawProfit(docs, today);
+    drawCash(run, fc);
+  }
+
+  function drawDocs(key, res, side, byId) {
+    const rows = res.rows || [];
+    const lateRows = rows.filter((r) => r.overdue).length;
+    const who = side === 'sale' ? 'Client' : 'Supplier';
+    $(`#co-${key}-note`).innerHTML = rows.length
+      ? `${esc(plural(rows.length, side === 'sale' ? 'open invoice' : 'open bill'))}${lateRows ? ` · <span class="co-bad">${lateRows} overdue</span>` : ''}`
+      : '';
+    if (!rows.length) {
+      $(`#co-${key}-table`).innerHTML = `<p class="co-none">${side === 'sale' ? 'Nothing is owed to you right now.' : 'No bills to pay right now.'}</p>`;
+      return;
+    }
+    const vatTotal = rows.reduce((t, r) => t + (Number(r.vat) || 0), 0);
+    const body = rows.map((r) => {
+      const doc = byId.get(r.id) || {};
+      const name = r.party && typeof r.party.name === 'string' && r.party.name.trim() ? r.party.name.trim() : `${who} not named`;
+      const num = r.number ? String(r.number) : '';
+      const href = safeUrl(doc.url);
+      const numHtml = !num ? '<span class="co-muted">No number</span>'
+        : href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="Open ${esc(num)} in the CRM">${esc(num)}</a>` : esc(num);
+      const due = r.due_date ? esc(fmtDate(r.due_date)) : `<span class="co-muted">${r.date ? `Issued ${esc(fmtDate(r.date))}` : 'No date'}</span>`;
+      const badge = r.overdue ? `<span class="co-late">${esc(plural(Number(r.daysOverdue) || 0, 'day'))} overdue</span>` : '';
+      const total = Number(doc.total) || 0;
+      const of = total > r.outstanding ? `<span class="co-of">of ${esc(eur(total))}</span>` : '';
+      return `<tr class="co-row${r.overdue ? ' overdue' : ''}">
+        <td class="co-party"><span class="co-name" title="${esc(name)}">${esc(name)}</span></td>
+        <td class="co-num">${numHtml}</td>
+        <td class="co-due">${due}${badge}</td>
+        <td class="num co-out">${esc(eur(r.outstanding))}${of}</td>
+        <td class="num co-vat" data-label="IVA">${esc(eur(Number(r.vat) || 0))}</td>
+      </tr>`;
+    }).join('');
+    $(`#co-${key}-table`).innerHTML = `<table class="co-table co-docs">
+      <colgroup><col class="c-party"><col class="c-num"><col class="c-due"><col class="c-amt"><col class="c-vat"></colgroup>
+      <thead><tr><th scope="col">${who}</th><th scope="col">Number</th><th scope="col">Due</th><th scope="col" class="num">Outstanding</th><th scope="col" class="num">IVA</th></tr></thead>
+      <tbody>${body}</tbody>
+      <tfoot><tr><th scope="row" colspan="3">Total${res.overdueTotal ? ` <span class="co-foot-late">· ${esc(eur(res.overdueTotal))} overdue</span>` : ''}</th>
+        <td class="num co-out" id="co-${key}-total">${esc(eur(res.total))}</td><td class="num co-vat" data-label="IVA">${esc(eur(vatTotal))}</td></tr></tfoot>
+    </table>`;
+  }
+
+  // The envelope IVA is kept in: the one picked on this device, else "IVA a entregar" by name.
+  function ivaEnvelope() {
+    const saved = readKey(IVA_ENV_KEY, '');
+    if (saved === 'none') return null;
+    const chosen = saved && budget.envelopes.find((e) => e.id === saved);
+    if (chosen) return chosen;
+    const named = budget.envelopes.filter((e) => String(e.name).toLowerCase().replace(/\s+/g, ' ').includes('iva a entregar'));
+    return named.find((e) => !B.isHidden(budget, e)) || named[0] || null;
+  }
+  $('#co-iva-env').addEventListener('change', (ev) => {
+    writeKey(IVA_ENV_KEY, ev.target.value || 'none');
+    renderCompany();
+  });
+
+  function drawIva(iva, period, owing) {
+    $('#co-iva-h').textContent = period === 'month' ? 'IVA this month' : 'IVA this quarter';
+    document.querySelectorAll('#co-iva [data-period]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.period === period)));
+    const name = periodName(iva.start, iva.end);
+    $('#co-iva-period').textContent = period === 'month' ? name : `${name} · ${fmtDate(iva.start)} – ${fmtDate(iva.end)}`;
+    const due = Number(iva.due) || 0;
+    const filing = iva.filingDeadline || iva.deadline;
+    const paying = iva.paymentDeadline || null;
+    const when = (d) => `${esc(fmtDate(d))} <span class="co-muted">· ${esc(inDays(d))}</span>`;
+    $('#co-iva-figures').innerHTML = `
+      <div><dt>IVA charged on sales</dt><dd data-k="charged">${esc(eur(iva.charged))}</dd></div>
+      <div><dt>IVA deductible on purchases</dt><dd data-k="deductible">${esc(eur(iva.deductible))}</dd></div>
+      <div class="co-dl-total"><dt>${due >= 0 ? 'IVA due' : 'IVA to recover'}</dt><dd data-k="due">${esc(eur(Math.abs(due)))}</dd></div>
+      <div><dt>Return due</dt><dd>${when(filing)}</dd></div>
+      ${paying ? `<div><dt>Payment due</dt><dd>${when(paying)}</dd></div>` : ''}`;
+    const prev = (Array.isArray(iva.previous) ? iva.previous : []).filter((p) => p && Number(p.due) > 0);
+    const rates = (Array.isArray(iva.byRate) ? iva.byRate : []).filter((r) => r && (r.charged || r.deductible));
+    $('#co-iva-more').innerHTML = prev.map((p) => `<p class="co-prev">plus <b>${esc(eur(p.due))}</b> still due for ${esc(periodName(p.start, p.end))} (pay by ${esc(fmtDate(p.paymentDeadline || p.deadline || p.filingDeadline))})</p>`).join('')
+      + (rates.length > 1 ? `<p class="co-period">By rate: ${rates.map((r) => esc(`${r.rate}%: ${eur(r.charged)} charged, ${eur(r.deductible)} deductible`)).join(' · ')}</p>` : '');
+
+    const env = ivaEnvelope();
+    const sel = $('#co-iva-env');
+    const groups = new Map();
+    for (const e of budget.envelopes) {
+      if (B.isHidden(budget, e) && (!env || e.id !== env.id)) continue;
+      if (!groups.has(e.group)) groups.set(e.group, []);
+      groups.get(e.group).push(e);
+    }
+    const opts = `<option value="none">No envelope</option>${[...groups].map(([g, list]) => `<optgroup label="${esc(g)}">${list.map((e) => `<option value="${esc(e.id)}">${esc(e.name)}</option>`).join('')}</optgroup>`).join('')}`;
+    if (opts !== ivaOptionsHtml) { ivaOptionsHtml = opts; sel.innerHTML = opts; }
+    sel.value = env ? env.id : 'none';
+
+    const aside = $('#co-iva-aside');
+    if (owing <= 0) {
+      aside.className = 'co-aside ok';
+      aside.innerHTML = '<b>Nothing to set aside</b> <span>The deductible IVA is at least the IVA charged.</span>';
+    } else if (!env) {
+      aside.className = 'co-aside';
+      aside.innerHTML = `<b>${esc(eur(owing))} to pay</b> <span>Pick the envelope you keep IVA in to see how much more to set aside.</span>`;
+    } else {
+      const available = B.envelopeStatus(budget, env.id, thisMonth()).available;
+      const more = Number(F.ivaSetAside(iva, available).setAsideMore) || 0;
+      aside.className = `co-aside ${more > 0 ? 'need' : 'ok'}`;
+      aside.innerHTML = more > 0
+        ? `<b>Set aside ${esc(eur(more))} more</b> <span>${esc(env.name)} has ${esc(eur(available))} of the ${esc(eur(owing))} to pay.</span>`
+        : `<b>Covered ✓</b> <span>${esc(env.name)} has ${esc(eur(available))} for the ${esc(eur(owing))} to pay.</span>`;
+    }
+  }
+
+  function drawProfit(docs, today) {
+    const by = readKey(PROFIT_BY_KEY, 'month') === 'quarter' ? 'quarter' : 'month';
+    document.querySelectorAll('#co-profit [data-by]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.by === by)));
+    const six = F.profit(docs, { months: 6, today });
+    let rows;
+    if (by === 'quarter') {
+      // The last 3 complete quarters and this one so far.
+      const m = Number(today.slice(5, 7));
+      const p = F.profit(docs, { months: 9 + ((m - 1) % 3) + 1, today });
+      rows = (p.quarters || []).map((q) => ({ ...q, label: quarterName(q.quarter), short: quarterName(q.quarter) }));
+    } else {
+      rows = (six.months || []).map((r) => ({ ...r, label: fmtMonth(r.month), short: monthShort(r.month) }));
+    }
+    $('#co-profit-note').textContent = 'From the invoices and bills in the CRM, net of IVA, by document date.';
+    Charts.columns($('#co-profit-chart'), {
+      labels: rows.map((r) => r.short),
+      series: [
+        { name: 'Revenue', color: seriesColor(0), values: rows.map((r) => Math.max(0, r.revenue)) },
+        { name: 'Costs', color: seriesColor(1), values: rows.map((r) => Math.max(0, r.costs)) },
+      ],
+      fmt: eur, fmtAxis: compactEur, label: `Revenue and costs per ${by}`,
+    });
+    const tone = (v) => (v < 0 ? 'neg' : v > 0 ? 'pos' : 'zero');
+    $('#co-profit-table').innerHTML = `<table class="co-table co-profit-table">
+      <thead><tr><th scope="col">${by === 'quarter' ? 'Quarter' : 'Month'}</th><th scope="col" class="num">Revenue</th><th scope="col" class="num">Costs</th><th scope="col" class="num">Profit</th></tr></thead>
+      <tbody>${[...rows].reverse().map((r) => `<tr><th scope="row">${esc(r.label)}</th><td class="num">${esc(eur(r.revenue))}</td><td class="num">${esc(eur(r.costs))}</td><td class="num co-pl ${tone(r.profit)}">${esc(eur(r.profit))}</td></tr>`).join('')}</tbody>
+    </table>`;
+    const sh = six.shopify && six.shopify.total ? six.shopify.total : null;
+    const has = sh && (sh.sales || sh.fees || sh.refunds);
+    $('#co-shopify').innerHTML = has
+      ? `<dl class="co-dl co-dl-cols">
+          <div><dt>Sales paid out</dt><dd>${esc(eur(sh.sales))}</dd></div>
+          <div><dt>Fees</dt><dd>${esc(eur(-Math.abs(sh.fees)))}</dd></div>
+          <div><dt>Refunds</dt><dd>${esc(eur(-Math.abs(sh.refunds)))}</dd></div>
+          <div class="co-dl-total"><dt>Net cash</dt><dd>${esc(eur(Number.isFinite(sh.net) ? sh.net : sh.sales - sh.fees - sh.refunds))}</dd></div>
+        </dl>`
+      : '<p class="co-none">No Shopify payouts in the last 6 months.</p>';
+  }
+
+  function drawCash(run, fc) {
+    const months = run.months;
+    const burn = Number(run.avgMonthlyBurn) || 0;
+    $('#co-cash-note').textContent = 'Next 90 days';
+    $('#co-runway').innerHTML = `
+      <div class="co-kpi-label">Runway</div>
+      <div class="co-big${months !== null && months < 3 ? ' short' : ''}">${months === null ? '—' : `${esc(fmtNum(months))} <small>${months === 1 ? 'month' : 'months'}</small>`}</div>
+      <dl class="co-dl">
+        <div><dt>Cash on budget accounts</dt><dd${run.cash < 0 ? ' class="co-bad"' : ''}>${esc(money(run.cash))}</dd></div>
+        <div><dt>${burn >= 0 ? 'Average net outflow a month' : 'Average net inflow a month'}</dt><dd>${esc(money(Math.abs(burn)))}</dd></div>
+      </dl>
+      <p class="co-period">${months === null
+        ? 'Money in covered money out over the last 3 months, so cash is not running down.'
+        : 'Cash divided by the average net outflow of the last 3 complete months.'}</p>`;
+    const pts = Array.isArray(fc.points) ? fc.points : [];
+    if (pts.length) {
+      Charts.lines($('#co-forecast-chart'), {
+        labels: pts.map((p) => fmtDate(p.date)),
+        series: [{ name: 'Projected balance', color: seriesColor(0), values: pts.map((p) => p.balance) }],
+        fmt: money, fmtAxis: compact, label: 'Projected balance for the next 90 days', height: 220,
+      });
+    } else {
+      $('#co-forecast-chart').innerHTML = '';
+    }
+    const low = fc.low && typeof fc.low === 'object' ? fc.low : { balance: Number(fc.low) || 0, date: null };
+    const warn = $('#co-forecast-warn');
+    if (fc.firstNegative) {
+      warn.hidden = false;
+      warn.dataset.date = fc.firstNegative;
+      warn.innerHTML = `<b>The balance goes below zero on ${esc(fmtDay(fc.firstNegative))}</b> <span>(${esc(inDays(fc.firstNegative))}). Lowest: <span class="co-bad">${esc(money(low.balance))}</span>${low.date ? ` on ${esc(fmtDate(low.date))}` : ''}.</span>`;
+    } else {
+      warn.hidden = true;
+      delete warn.dataset.date;
+    }
+    const last = pts[pts.length - 1];
+    $('#co-forecast-note').textContent = last
+      ? `In 90 days: ${money(last.balance)}.${!fc.firstNegative && low.date ? ` Lowest ${money(low.balance)} on ${fmtDate(low.date)}.` : ''} From scheduled transactions, open invoices and open bills by due date.`
+      : '';
   }
 
   // The page knows its own version; when the server has a newer one (an
