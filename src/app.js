@@ -2297,6 +2297,16 @@
     announce(moved ? `${name} moved ${way}: ${siblings.indexOf(env) + 1} of ${siblings.length} in ${where}` : `${name} is already ${dir > 0 ? 'last' : 'first'} in ${where}`);
   }
 
+  // Holding Enter on a delete button deletes once. Focus moves on to the next row's delete button
+  // (focusAfterRowDelete), and a button acts on every auto-repeated Enter, so the repeats would
+  // delete row after row.
+  const DELETE_ONCE = '[data-action="delete-tx"], [data-action="delete-editing-tx"]';
+  for (const type of ['keydown', 'keypress']) {
+    document.addEventListener(type, (ev) => {
+      if (ev.repeat && ev.key === 'Enter' && ev.target.closest && ev.target.closest(DELETE_ONCE)) ev.preventDefault();
+    }, true);
+  }
+
   document.addEventListener('click', (ev) => {
     const viewBtn = ev.target.closest('[data-view]');
     if (viewBtn && !viewBtn.closest('[data-action]')) {

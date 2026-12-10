@@ -4087,6 +4087,40 @@ check('drawer-delete-focus', async (page, ctx) => {
   }
 });
 
+// Holding Enter on a row's × (or on the drawer's Delete) deletes one transaction: the key's
+// auto-repeats land on the next row's ×, where focus went, and must not delete it too.
+check('delete-hold-enter-once', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await openBigAccount(page, 40);
+  const hold = async () => {
+    await page.keyboard.down('Enter');
+    for (let n = 0; n < 6; n++) { await page.waitForTimeout(40); await page.keyboard.down('Enter'); } // repeat: true
+    await page.keyboard.up('Enter');
+    await page.waitForTimeout(150);
+  };
+  const gone = async (before) => { const left = new Set(await registerDeleteIds(page)); return before.filter((x) => !left.has(x)); };
+  try {
+    // A row's ×.
+    let ids = await registerDeleteIds(page);
+    await page.focus(`#register-rows [data-action="delete-tx"][data-id="${ids[2]}"]`);
+    await hold();
+    let g = await gone(ids);
+    if (g.length !== 1 || g[0] !== ids[2]) throw new Error(`holding Enter on a row's × deleted ${g.length} rows (${g.join(', ')})`);
+    // The drawer's Delete.
+    ids = await registerDeleteIds(page);
+    await page.focus(`#register-rows [data-action="edit-tx"][data-id="${ids[2]}"]`);
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#tx-dialog[open] #tx-delete:not([hidden])', { timeout: 3000 });
+    await page.waitForFunction(() => document.activeElement && document.activeElement.name === 'amount', null, { timeout: 3000 }); // the drawer focuses Amount itself
+    await page.focus('#tx-delete');
+    await hold();
+    g = await gone(ids);
+    if (g.length !== 1 || g[0] !== ids[2]) throw new Error(`holding Enter on the drawer's Delete deleted ${g.length} rows (${g.join(', ')})`);
+  } finally {
+    await mock.done();
+  }
+});
+
 // I12: accepting a suggestion takes its document away from other rows that suggested it too, and
 // unlinking gives it back, even though only the affected rows are matched again.
 check('csv-accept-updates-other-rows', async (page, ctx) => {
