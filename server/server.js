@@ -76,6 +76,9 @@ const SHARE_ROLES = ['view', 'edit'];
 // An invite is a one-time link (/?invite=<token>) for one email. Only the
 // token's hash is stored, and the link works for this long.
 const INVITE_MS = 14 * DAY_MS;
+// Links kept per sender (an account, or the admin): far more than a household
+// sends, and one sender can never push out anyone else's.
+const INVITES_PER_SENDER = 50;
 const INVITE_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/; // 32 random bytes, base64url
 const INVITE_GONE = 'This invite link has expired or was already used. Ask the person who sent it for a new one.';
 const INVITE_OTHER = 'This invite link is for a different email address. Use the address the invite was sent to.';
@@ -1641,8 +1644,14 @@ function createApp({
     const token = crypto.randomBytes(32).toString('base64url');
     const expires = Date.now() + INVITE_MS;
     db.invites = db.invites.filter((i) => !(i.email === email && i.by === by));
+    // Over the sender's cap: their expired links go first, then their oldest.
+    const mine = db.invites.filter((i) => i.by === by);
+    if (mine.length >= INVITES_PER_SENDER) {
+      const order = [...mine.filter((i) => !inviteLive(i)), ...mine.filter(inviteLive)];
+      const drop = new Set(order.slice(0, mine.length - INVITES_PER_SENDER + 1));
+      db.invites = db.invites.filter((i) => !drop.has(i));
+    }
     db.invites.push({ hash: sha256(token), email, by, at: new Date().toISOString(), expires });
-    if (db.invites.length > 1000) db.invites.shift();
     const linkPath = `/?invite=${token}`;
     return { path: linkPath, url: ownOrigin ? ownOrigin + linkPath : null, expiresAt: new Date(expires).toISOString() };
   }

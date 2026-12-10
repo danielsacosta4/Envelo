@@ -3400,3 +3400,56 @@ test('a request target that reads as another host ("/\\x/", "\\\\x") answers 400
     await s.close();
   }
 });
+
+test("invites are capped per sender: one account's many links never push out anyone else's", async () => {
+  const s = await start({ registration: 'invite' });
+  try {
+    const owner = client(s.base);
+    await owner('POST', '/api/register', { email: 'owner@example.com', password: 'longenough1' });
+    await owner('PUT', '/api/budget', sampleBudget());
+    const shared = await owner('POST', '/api/shares', { member: 'partner@example.com', envelopeIds: ['e1'] });
+    const partnerToken = inviteToken(shared.body.invite);
+    const busy = client(s.base);
+    const busyLink = await owner('POST', '/api/invites', { email: 'busy@example.com' });
+    assert.equal((await busy('POST', '/api/register', { email: 'busy@example.com', password: 'longenough1', invite: inviteToken(busyLink.body) })).status, 201);
+    // More links than the whole server used to keep (1000).
+    for (let i = 0; i <= 1000; i++) {
+      assert.equal((await busy('POST', '/api/invites', { email: `spam-${i}@example.com` })).status, 200);
+    }
+    // The busy account keeps its newest 50; the oldest went first.
+    const mine = (await busy('GET', '/api/invites')).body.invites;
+    assert.equal(mine.length, 50);
+    assert.equal(mine[0], 'spam-951@example.com');
+    assert.equal(mine[49], 'spam-1000@example.com');
+    // The owner's link still works.
+    assert.equal((await owner('GET', '/api/shares')).body.outgoing[0].invite.status, 'waiting');
+    const partner = client(s.base);
+    assert.equal((await partner('POST', '/api/register', { email: 'partner@example.com', password: 'longenough1', invite: partnerToken })).status, 201);
+    assert.equal((await partner('GET', '/api/shares')).body.incoming.length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a sender over the invite cap loses an expired link before a live one', async () => {
+  const s = await start({ registration: 'invite' });
+  const realNow = Date.now;
+  try {
+    const owner = client(s.base);
+    await owner('POST', '/api/register', { email: 'owner@example.com', password: 'longenough1' });
+    const first = await owner('POST', '/api/invites', { email: 'first@example.com' });
+    assert.equal(first.status, 200);
+    // 15 days later the first link has expired; then 49 more are made, and one past the cap.
+    const later = realNow() + 15 * 864e5;
+    Date.now = () => later;
+    await owner('POST', '/api/invites', { email: 'oldest-live@example.com' });
+    for (let i = 0; i < 49; i++) await owner('POST', '/api/invites', { email: `more-${i}@example.com` });
+    const list = (await owner('GET', '/api/invites')).body.invites;
+    assert.equal(list.length, 50);
+    assert.ok(!list.includes('first@example.com'), 'the expired link went first');
+    assert.equal(list[0], 'oldest-live@example.com');
+  } finally {
+    Date.now = realNow;
+    await s.close();
+  }
+});
