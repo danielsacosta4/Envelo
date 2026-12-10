@@ -531,6 +531,9 @@ async function restore(file) {
   const dataDir = path.resolve(DATA_DIR);
   const keyFile = path.resolve(KEY_FILE);
   try { fs.accessSync(file, fs.constants.R_OK); } catch (err) { throw new Error(explain(err, file)); }
+  // Tab completion easily stops at the folder the backup is in.
+  const kind = fs.statSync(file);
+  if (!kind.isFile()) throw new Error(`${file} is ${kind.isDirectory() ? 'a folder' : 'a special file'}, not a backup file. Nothing was changed.`);
   if (!testMode() && process.getuid && process.getuid() !== 0) throw new Error('Run envelo restore as root.');
   if (isDbCopy(file)) return restoreDbCopy(file, dataDir);
 

@@ -180,6 +180,17 @@ test('restore refuses a truncated backup and unexpected files', async () => {
   assert.deepEqual(fs.readdirSync(s.root).sort(), ['data', 'etc', 'out']);
 });
 
+test('restore given a folder says it is a folder, not a backup file, and changes nothing', async () => {
+  const s = makeInstall();
+  const before = fs.readFileSync(path.join(s.dataDir, 'db.json'));
+  const r = await run(['restore', s.out], s.env);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /is a folder, not a backup file\. Nothing was changed\./);
+  assert.doesNotMatch(r.stderr, /EISDIR/);
+  assert.deepEqual(fs.readFileSync(path.join(s.dataDir, 'db.json')), before);
+  assert.deepEqual(fs.readdirSync(s.root).sort(), ['data', 'etc', 'out']);
+});
+
 test('unlock calls the admin API with the token', async () => {
   const s = makeInstall();
   const seen = [];
