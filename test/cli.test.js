@@ -632,3 +632,54 @@ test('the server\'s own advice for a damaged db.json works: envelo restore on it
     await new Promise((r) => { server.closeAllConnections?.(); server.close(r); });
   }
 });
+
+// ---- 0.4.2 (OPS-10, OPS-12) ----
+
+test('two backups in the same second both succeed with different names (OPS-10)', async () => {
+  const s = makeInstall();
+  const a = await run(['backup', s.out], s.env);
+  const b = await run(['backup', s.out], s.env);
+  assert.equal(a.code, 0, a.stderr);
+  assert.equal(b.code, 0, b.stderr);
+  assert.equal(fs.readdirSync(s.out).filter((f) => f.endsWith('.tar.gz')).length, 2);
+});
+
+test('backup refuses when the key does not open the database, and leaves no archive (OPS-10)', async () => {
+  const s = makeInstall();
+  fs.writeFileSync(s.keyFile, `${crypto.randomBytes(32).toString('base64')}\n`);
+  const r = await run(['backup', s.out], s.env);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /does not open the database/);
+  assert.doesNotMatch(r.stderr, /EEXIST|at .*\.js:/);
+  assert.deepEqual(fs.readdirSync(s.out), []);
+  fs.writeFileSync(s.keyFile, 'junk\n');
+  const r2 = await run(['backup', s.out], s.env);
+  assert.notEqual(r2.code, 0);
+  assert.match(r2.stderr, /key/i);
+  assert.deepEqual(fs.readdirSync(s.out), []);
+});
+
+test('restore answers a folder or a symlinked receipts folder in plain words (OPS-12)', async () => {
+  const s = makeInstall();
+  const folder = await run(['restore', s.out], s.env);
+  assert.notEqual(folder.code, 0);
+  assert.match(folder.stderr, /not a backup file/);
+  assert.doesNotMatch(folder.stderr, /gzip|tar:/);
+  const { execFileSync } = require('node:child_process');
+  const w = path.join(s.root, 'sl');
+  fs.mkdirSync(w);
+  fs.copyFileSync(path.join(s.dataDir, 'db.json'), path.join(w, 'db.json'));
+  fs.writeFileSync(path.join(w, 'secret.key'), fs.readFileSync(s.keyFile));
+  fs.symlinkSync(s.keyFile, path.join(w, 'receipts'));
+  const tgz = path.join(s.root, 'sym.tgz');
+  execFileSync('tar', ['-czf', tgz, '-C', w, '.']);
+  const r = await run(['restore', tgz], s.env);
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /not a plain file|not a folder/);
+  assert.doesNotMatch(r.stderr, /ENOTDIR|scandir/);
+});
+  fs.symlinkSync(s.keyFile, path.join(w, 'receipts', 'u1', 'r1.bin'));
+  execFileSync('tar', ['-czf', tgz, '-C', w, '.']);
+  const r2 = await run(['restore', tgz], s.env);
+  assert.match(r2.stderr, /not a plain file|not a folder/);
+});

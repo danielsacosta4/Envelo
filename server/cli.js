@@ -249,7 +249,22 @@ function backup(dir) {
   try { key = fs.readFileSync(keyFile); } catch (err) { throw new Error(explain(err, keyFile)); }
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error(`${dir} is not a folder.`);
 
-  const out = path.join(path.resolve(dir), `envelo-backup-${stamp()}.tar.gz`);
+  // The key must open the database, or the backup could never be restored.
+  try {
+    const buf = fs.readFileSync(db);
+    store.decrypt(readKeyFile(keyFile), buf, { context: 'envelo:db', allowPlain: !fs.existsSync(path.join(dataDir, '.encrypted')) });
+  } catch (err) {
+    if (err.code === 'EACCES' || err.code === 'EPERM') throw new Error(explain(err, db));
+    if (/is not a 32-byte base64 key/.test(err.message)) throw new Error(`The encryption key is damaged: ${err.message} A backup with it could not be restored.`);
+    throw new Error(`The encryption key ${keyFile} does not open the database ${db} (wrong key, or the file is damaged). Nothing was backed up.`);
+  }
+  const base = path.join(path.resolve(dir), `envelo-backup-${stamp()}`);
+  // Two backups in the same second get -2, -3, ... instead of failing.
+  let out;
+  for (let n = 1; ; n++) {
+    out = n === 1 ? `${base}.tar.gz` : `${base}-${n}.tar.gz`;
+    if (!fs.existsSync(out)) break;
+  }
   // The key goes into the archive under a fixed name, from a private folder.
   const keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-key-'));
   try {
@@ -330,6 +345,10 @@ function checkExtracted(dir) {
       throw new Error(`The backup holds an unexpected file (${name}). Is it an Envelo backup?`);
     }
     walk(name);
+    // Some tar builds unpack a symlink as a plain file: receipts must still be a folder.
+    if (name === 'receipts' && !fs.lstatSync(path.join(dir, name)).isDirectory()) {
+      throw new Error('The backup holds receipts as a file, not a folder. Refusing to restore it.');
+    }
   }
   const keyPath = path.join(dir, BACKUP_KEY);
   const dbPath = path.join(dir, 'db.json');
