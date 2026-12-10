@@ -125,8 +125,14 @@
     const paidIn = transactions.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0);
     const original = loan.original || null;
     const principalRepaid = original ? Math.max(0, original - owed) : null;
-    // Payments that did not reduce the debt went to interest.
-    const interestPaid = original ? Math.max(0, paidIn - principalRepaid) : null;
+    // Payments that did not reduce the debt went to interest. Counted from what
+    // was owed when tracking started (the account's starting balance; without
+    // one, the original amount), so a loan tracked part-way through does not set
+    // the payments since then against principal repaid before. Never more than
+    // was paid in: interest recorded but not paid yet is not interest paid.
+    const starts = transactions.filter((t) => t.payee === 'Starting balance' && !t.transferId);
+    const openingOwed = starts.length ? -starts.reduce((s, t) => s + t.amount, 0) : original;
+    const interestPaid = original ? Math.max(0, Math.min(paidIn, paidIn - (openingOwed - owed))) : null;
     if (owed <= 0) {
       return { owed: 0, paidOff: true, paidIn, principalRepaid: original, interestPaid, progress: 1 };
     }

@@ -58,3 +58,33 @@ test('loan details are validated', () => {
   assert.deepEqual(L.normalizeLoan({ rate: '3.5', payment: 50000, original: 1000000, startDate: '2024-01-15' }),
     { rate: 3.5, payment: 50000, original: 1000000, startDate: '2024-01-15' });
 });
+
+test('interest paid so far counts from what was owed when tracking started', () => {
+  // Borrowed 180,000.00; tracked with 145,000.00 still owed. A year of 1,000.00 payments, with
+  // "Record interest" each month (as the Loans page does): 5,685.05 of interest in all.
+  const B = require('../src/budget.js');
+  const b = B.create();
+  const checking = B.addAccount(b, { name: 'Checking', balance: 1000000, date: '2026-01-01' });
+  const acct = B.addAccount(b, { name: 'Mortgage', balance: -14500000, date: '2026-01-01', offBudget: true });
+  const loan = L.normalizeLoan({ rate: 4, payment: 100000, original: 18000000, startDate: '2020-01-01' });
+  const pay = B.addEnvelope(b, { name: 'Mortgage payment', group: 'Bills' });
+  const own = () => b.transactions.filter((t) => t.accountId === acct.id);
+  let recorded = 0;
+  for (let m = 1; m <= 12; m++) {
+    const month = `2026-${String(m).padStart(2, '0')}`;
+    const interest = L.loanStatus(loan, own(), { today: `${month}-01` }).monthlyInterest;
+    B.addTransaction(b, { kind: 'spend', date: `${month}-01`, payee: 'Interest', amount: interest, accountId: acct.id });
+    recorded += interest;
+    B.addTransaction(b, { kind: 'transfer', date: `${month}-02`, amount: 100000, accountId: checking.id, toAccountId: acct.id, envelopeId: pay.id });
+  }
+  assert.equal(recorded, 568505);
+  const st = L.loanStatus(loan, own(), { today: '2026-12-15' });
+  assert.equal(st.paidIn, 1200000);
+  assert.equal(st.owed, 14500000 + 568505 - 1200000);
+  assert.equal(st.interestPaid, 568505);
+  assert.equal(st.principalRepaid, 18000000 - st.owed); // since the loan began
+  // Interest recorded but not paid yet is not interest paid.
+  const unpaid = [{ amount: -14500000, date: '2026-01-01', payee: 'Starting balance' }, { amount: -48333, date: '2026-01-01', payee: 'Interest' }];
+  assert.equal(L.loanStatus(loan, unpaid, { today: '2026-01-15' }).interestPaid, 0);
+  assert.equal(L.loanStatus(loan, [...unpaid, { amount: 30000, date: '2026-01-02', transferId: 't' }], { today: '2026-01-15' }).interestPaid, 30000);
+});
