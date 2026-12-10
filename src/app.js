@@ -520,6 +520,9 @@
   const undoStack = [];
   // The caller keeps the undo step itself (pushed before or after the change).
   const OWN_UNDO = Symbol('own undo');
+  // Returned by a change that turned out to change nothing (▲ on the first envelope): no undo
+  // step, no save.
+  const NO_CHANGE = Symbol('no change');
   // Run a change to the budget. All or nothing: if it fails part way, the
   // budget goes back to exactly how it was, so a half-done change (a split
   // removed but not re-added, money taken from one envelope but not given to
@@ -531,13 +534,17 @@
   function attempt(fn, undoLabel = null, { quiet = 'the last change', focus = null } = {}) {
     const snapshot = budgetJSON();
     try {
-      fn();
+      if (fn() === NO_CHANGE) {
+        showError('');
+        return true;
+      }
       showError('');
       if (undoLabel !== OWN_UNDO) {
         undoStack.push({ label: undoLabel || quiet, snapshot, focus });
         if (undoStack.length > 25) undoStack.shift();
       }
       if (typeof undoLabel === 'string' && undoLabel) toast(undoLabel, { action: 'Undo', onAction: undo });
+      else if (undoLabel !== OWN_UNDO) hideUndoToast();
       scheduleSave();
       render();
       return true;
@@ -561,10 +568,16 @@
     }
     undoStack.push({ label: undoLabel, snapshot });
     if (undoStack.length > 25) undoStack.shift();
+    hideUndoToast();
     showError('');
     scheduleSave();
     render();
     return null;
+  }
+  // A step kept without a toast of its own: a toast still offering Undo for an earlier change
+  // goes, so its Undo can never take back this one instead.
+  function hideUndoToast() {
+    if (toastState.step && $('#toast').classList.contains('show')) hideToast();
   }
 
   // `ev`: Ctrl+Z, or the click on the toast's Undo.
@@ -577,6 +590,8 @@
     }
     const had = document.activeElement;
     const fromToast = !!had && $('#toast').contains(had);
+    // Where focus was before it went to the toast (the toast drawn next forgets it).
+    const toastBack = fromToast ? toastState.back : null;
     budget = B.fromJSON(JSON.parse(last.snapshot), { trusted: true });
     showError('');
     scheduleSave();
@@ -590,7 +605,7 @@
     if (byPointer(ev) || !had || had === document.body || !lost()) return;
     const row = last.focus && [...document.querySelectorAll(`[data-action="${CSS.escape(last.focus.action)}"][data-id="${CSS.escape(last.focus.id)}"]`)].find(canFocus);
     if (row) row.focus();
-    else if (!fromToast) focusAgain(had);
+    else focusAgain(fromToast ? toastBack : had);
   }
 
   // Animations. Skipped entirely when the device asks for reduced motion.
@@ -600,7 +615,8 @@
   // region in the page from the start (screen readers only hear changes to a region that already
   // exists). It waits while it is hovered or focused, and once it has faded it is emptied, so
   // nothing invisible can be reached with Tab.
-  const toastState = { timer: null, gone: null, left: 0, started: 0, hover: false, focus: false, back: null };
+  // `step`: the undo step a toast's Undo takes back (null for a toast without Undo).
+  const toastState = { timer: null, gone: null, left: 0, started: 0, hover: false, focus: false, back: null, step: null };
   function hideToast() {
     const el = $('#toast');
     clearTimeout(toastState.timer);
@@ -651,11 +667,14 @@
     clearTimeout(toastState.gone);
     el.innerHTML = `<span>${esc(message)}</span>${action ? `<button type="button">${esc(action)}</button>` : ''}`;
     toastState.back = null;
+    // Undo takes back the change this toast names, and only while it is still the last one.
+    const step = onAction === undo ? undoStack[undoStack.length - 1] || null : null;
+    toastState.step = step;
     if (action) {
       el.querySelector('button').addEventListener('click', (ev) => {
         const back = toastState.back;
         hideToast();
-        onAction(ev);
+        if (!step || undoStack[undoStack.length - 1] === step) onAction(ev);
         // Unless the action moved focus itself, it goes back to where it was before the toast
         // (drawn anew by the action, as Undo does), else to the page's heading: never to nothing.
         const now = document.activeElement;
@@ -3395,7 +3414,10 @@
         const dir = Number(btn.dataset.dir);
         const back = focusAfter(btn, ev, { attr: isGroup ? 'group' : 'id' });
         let moved = false;
-        if (attempt(() => { moved = isGroup ? B.moveGroup(budget, key, dir) : B.moveEnvelope(budget, key, dir); }, null, { quiet: `Moved ${isGroup ? key : envName(key)}` })) {
+        if (attempt(() => {
+          moved = isGroup ? B.moveGroup(budget, key, dir) : B.moveEnvelope(budget, key, dir);
+          return moved ? undefined : NO_CHANGE; // already first or last
+        }, null, { quiet: `Moved ${isGroup ? key : envName(key)}` })) {
           Sounds.play('tick');
           announceMove(isGroup ? 'group' : 'envelope', key, dir, moved);
         }
@@ -3418,7 +3440,8 @@
       }
       case 'group-color': openColor(btn.dataset.group); break;
       case 'set-color':
-        if (attempt(() => B.setGroupColor(budget, colorGroup, Number(btn.dataset.color)), null, { quiet: `Changed the colour of ${colorGroup}` })) $('#color-dialog').close();
+        if (attempt(() => (budget.groupColors[colorGroup] === Number(btn.dataset.color) ? NO_CHANGE // its colour already
+          : B.setGroupColor(budget, colorGroup, Number(btn.dataset.color))), null, { quiet: `Changed the colour of ${colorGroup}` })) $('#color-dialog').close();
         break;
       case 'hide-group': {
         const back = focusAfter(btn, ev, { attr: 'group', next: ['#envelope-rows [data-action="toggle-hidden"]'] });

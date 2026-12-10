@@ -7895,6 +7895,78 @@ check('recap-not-before-first-month', async (page, ctx) => {
   }
 });
 
+// ---- 0.4.2 APPFLOWS, review fixes ----
+
+// Review I1: a toast's Undo takes back the change it names, never a later one made without a toast
+// of its own. Assigned is changed (toast with Undo), then Reorder and ▼ move an envelope: the toast's
+// Undo is gone, or using it does not take back the move instead.
+check('toast-undo-only-its-own-change', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  await withFakeSaves(page, (route) => coJson(route, { revision: 1, savedAt: new Date().toISOString() }), async () => {
+    const input = page.locator('#envelope-rows input[data-env]:visible').first();
+    await input.fill('12.34');
+    await input.press('Enter');
+    await page.waitForSelector('#toast.show button', { timeout: 4000 });
+    await page.click('#reorder-btn');
+    const before = (await visibleNames(page)).join('|');
+    await page.click('#envelope-rows [data-action="move-env"][data-dir="1"] >> nth=0');
+    await page.waitForFunction((b) => [...document.querySelectorAll('#envelope-rows button.env-link[data-action="select-envelope"]')]
+      .filter((x) => x.getClientRects().length).map((x) => x.textContent).join('|') !== b, before, { timeout: 3000 })
+      .catch(() => { throw new Error('fixture: ▼ did not move the envelope'); });
+    const moved = (await visibleNames(page)).join('|');
+    const offered = await page.evaluate(() => { const b = document.querySelector('#toast.show button'); return !!b && !b.inert && b.getClientRects().length > 0; });
+    if (!offered) return;
+    await page.click('#toast.show button', { timeout: 2000 });
+    await page.waitForTimeout(300);
+    const said = await page.evaluate(() => document.getElementById('toast').textContent);
+    if ((await visibleNames(page)).join('|') !== moved) throw new Error(`the Undo on the Assigned change's toast took back the move instead ("${said}")`);
+  });
+});
+
+// Review M1: a change that changes nothing (▲ on the first envelope, ▲ on the first group, the colour
+// a group already has) is no undo step and sends no save.
+check('no-op-change-no-undo-step', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  let puts = 0;
+  await withFakeSaves(page, (route) => { puts++; return coJson(route, { revision: 1, savedAt: new Date().toISOString() }); }, async () => {
+    await page.click('#reorder-btn');
+    await page.click('#envelope-rows [data-action="move-env"][data-dir="-1"] >> nth=0');
+    await page.click('#envelope-rows [data-action="move-group"][data-dir="-1"] >> nth=0');
+    await page.click('#reorder-btn');
+    await page.evaluate(() => document.querySelector('[data-action="group-color"]').click());
+    await page.waitForSelector('#color-dialog[open] #color-swatches button.on', { timeout: 3000 });
+    await page.click('#color-swatches button.on');
+    await page.waitForFunction(() => !document.getElementById('color-dialog').open, null, { timeout: 3000 });
+    await page.waitForTimeout(700);
+    if (puts) throw new Error(`${puts} save(s) sent for changes that changed nothing`);
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    await page.keyboard.press('Control+z');
+    await page.waitForFunction(() => /undo/i.test(document.getElementById('toast').textContent), null, { timeout: 3000 });
+    const said = await page.evaluate(() => document.getElementById('toast').textContent);
+    if (/Moved|colour/.test(said)) throw new Error(`Ctrl+Z after changes that changed nothing says "${said}"`);
+  });
+});
+
+// Review M3: Ctrl+Z pressed while the toast's Undo button has focus puts focus back where it was
+// before the toast (the Assigned field, drawn anew), not on <body>.
+check('undo-shortcut-on-toast-returns-focus', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  await withFakeSaves(page, (route) => coJson(route, { revision: 1, savedAt: new Date().toISOString() }), async () => {
+    const input = page.locator('#envelope-rows input[data-env]:visible').first();
+    const env = await input.getAttribute('data-env');
+    await input.fill('2.34');
+    await input.press('Enter');
+    await page.waitForSelector('#toast.show button', { timeout: 4000 });
+    await page.evaluate((id) => document.querySelector(`#envelope-rows input[data-env="${id}"]`).focus(), env);
+    await page.evaluate(() => document.querySelector('#toast button').focus());
+    await page.keyboard.press('Control+z');
+    await page.waitForFunction(() => /Undone/.test(document.getElementById('toast').textContent), null, { timeout: 3000 });
+    await page.waitForTimeout(100);
+    const f = await page.evaluate(() => { const a = document.activeElement; return { env: a && a.dataset ? a.dataset.env || null : null, what: a ? a.tagName : '' }; });
+    if (f.env !== env) throw new Error(`after Ctrl+Z on the toast's Undo focus is on ${f.what}, not the Assigned field it came from`);
+  });
+});
+
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
   const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });
