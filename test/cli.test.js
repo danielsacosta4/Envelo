@@ -678,8 +678,3 @@ test('restore answers a folder or a symlinked receipts folder in plain words (OP
   assert.match(r.stderr, /not a plain file|not a folder/);
   assert.doesNotMatch(r.stderr, /ENOTDIR|scandir/);
 });
-  fs.symlinkSync(s.keyFile, path.join(w, 'receipts', 'u1', 'r1.bin'));
-  execFileSync('tar', ['-czf', tgz, '-C', w, '.']);
-  const r2 = await run(['restore', tgz], s.env);
-  assert.match(r2.stderr, /not a plain file|not a folder/);
-});
