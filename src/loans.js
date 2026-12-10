@@ -51,7 +51,9 @@
       }
       const interest = Math.round((balance * rate) / 1200);
       const due = balance + interest;
-      const paid = Math.min(due, pay + Math.max(0, extra));
+      // The last payment of a term-based loan takes what is left, so rounding the
+      // interest each month never adds a month (or a few cents of one) to the term.
+      const paid = termBased && n >= months ? due : Math.min(due, pay + Math.max(0, extra));
       if (paid <= interest) {
         return { rows, neverPaysOff: true, payment: pay, totalInterest, totalPaid, months: Infinity, payoffMonth: null };
       }
@@ -131,7 +133,10 @@
     // the payments since then against principal repaid before. Never more than
     // was paid in: interest recorded but not paid yet is not interest paid.
     const starts = transactions.filter((t) => t.payee === 'Starting balance' && !t.transferId);
-    const openingOwed = starts.length ? -starts.reduce((s, t) => s + t.amount, 0) : original;
+    // Money drawn on the loan later (a top-up, a refinance) raises what is owed
+    // but is not interest, so it is added to what was owed at the start.
+    const drawn = -transactions.filter((t) => t.amount < 0 && t.transferId).reduce((s, t) => s + t.amount, 0);
+    const openingOwed = (starts.length ? -starts.reduce((s, t) => s + t.amount, 0) : original) + (original || starts.length ? drawn : 0);
     const interestPaid = original ? Math.max(0, Math.min(paidIn, paidIn - (openingOwed - owed))) : null;
     if (owed <= 0) {
       return { owed: 0, paidOff: true, paidIn, principalRepaid: original, interestPaid, progress: 1 };

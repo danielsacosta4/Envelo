@@ -88,3 +88,28 @@ test('interest paid so far counts from what was owed when tracking started', () 
   assert.equal(L.loanStatus(loan, unpaid, { today: '2026-01-15' }).interestPaid, 0);
   assert.equal(L.loanStatus(loan, [...unpaid, { amount: 30000, date: '2026-01-02', transferId: 't' }], { today: '2026-01-15' }).interestPaid, 30000);
 });
+
+// ---- 0.4.2 ----
+
+test('MONEY-15: a loan for N months is paid off in exactly N payments, the last takes what is left', () => {
+  for (const [principal, rate, months] of [[2000000, 1.5, 12], [2000000, 4.2, 24], [1000000, 2.5, 120]]) {
+    const s = L.schedule({ principal, annualRate: rate, months });
+    assert.equal(s.months, months, `${principal} at ${rate}% over ${months} months`);
+    assert.equal(s.rows.at(-1).balance, 0);
+    assert.ok(Math.abs(s.rows.at(-1).payment - s.payment) <= 5); // a few cents off the others, never a month more
+  }
+  assert.equal(L.schedule({ principal: 2000000, annualRate: 1.5, months: 12, rateChanges: [{ after: 6, rate: 3 }] }).months, 12);
+});
+
+test('interest paid ignores money drawn later on the loan', () => {
+  const loan = { rate: 6, payment: 100000, original: 10000000 };
+  const start = { amount: -10000000, date: '2026-01-01', payee: 'Starting balance' };
+  const interest = (amount, date) => ({ amount: -amount, date, payee: 'Interest' });
+  const paid = (amount, date) => ({ amount, date, transferId: `t${date}` });
+  const draw = (amount, date) => ({ amount: -amount, date, transferId: `d${date}` });
+  const base = [start, interest(50000, '2026-02-01'), paid(100000, '2026-02-02')];
+  assert.equal(L.loanStatus(loan, base, { today: '2026-03-01' }).interestPaid, 50000);
+  assert.equal(L.loanStatus(loan, [...base, draw(2000000, '2026-02-15')], { today: '2026-03-01' }).interestPaid, 50000);
+  const two = [start, interest(50000, '2026-02-01'), interest(50000, '2026-03-01'), paid(70000, '2026-02-02')];
+  assert.equal(L.loanStatus(loan, two, { today: '2026-03-02' }).interestPaid, 70000);
+});
