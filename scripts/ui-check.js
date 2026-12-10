@@ -1899,7 +1899,7 @@ async function withCompany(page, ctx, opts, fn) {
   const finishSync = () => { st.crm = { ...st.crm, running: false, lastSyncAt: new Date().toISOString(), lastError: st.syncError, documentCount: st.docs.length,
     // A failed health check keeps the last health it had and only sets healthError.
     ...(st.healthError ? { healthError: st.healthError } : { health: coHealth(), healthAt: new Date().toISOString(), healthError: null }) }; };
-  const budget = coBudget();
+  const budget = opts.budget || coBudget();
   const routes = [
     [(u) => u.pathname === '/api/crm' || u.pathname.startsWith('/api/crm/'), async (route) => {
       const req = route.request();
@@ -2110,7 +2110,8 @@ check('company-forecast-warning', async (page, ctx) => {
     st.slowSync = true;
     const before = st.requests.length;
     await page.click('#view-company [data-action="crm-sync"]');
-    await page.waitForFunction(() => { const b = document.getElementById('co-sync-btn'); return b.disabled && /Syncing/.test(b.textContent); }, null, { timeout: 2000 })
+    // Busy, not disabled: a disabled button would drop the keyboard focus (A11Y-1).
+    await page.waitForFunction(() => { const b = document.getElementById('co-sync-btn'); return !b.disabled && b.getAttribute('aria-disabled') === 'true' && /Syncing/.test(b.textContent); }, null, { timeout: 2000 })
       .catch(() => { throw new Error('no "Syncing…" state while the sync runs'); });
     await page.waitForFunction(() => { const w = document.getElementById('co-forecast-warn'); return !w || w.hidden; }, null, { timeout: 9000 })
       .catch(() => { throw new Error('warning still shown after the bill went away'); });
@@ -2118,7 +2119,7 @@ check('company-forecast-warning', async (page, ctx) => {
     const polls = sent.filter((q) => q === 'GET /api/crm').length;
     if (!sent.includes('POST /api/crm/sync') || !sent.includes('GET /api/finance') || !polls) throw new Error(`Sync now sent: ${sent.join(', ')}`);
     if (sent.lastIndexOf('GET /api/finance') < sent.indexOf('GET /api/crm')) throw new Error(`documents were not fetched after the sync finished: ${sent.join(', ')}`);
-    const idle = await page.evaluate(() => { const b = document.getElementById('co-sync-btn'); return !b.disabled && b.textContent.trim() === 'Sync now'; });
+    const idle = await page.evaluate(() => { const b = document.getElementById('co-sync-btn'); return !b.disabled && b.getAttribute('aria-disabled') !== 'true' && b.textContent.trim() === 'Sync now'; });
     if (!idle) throw new Error('Sync now button did not come back');
   });
 });
@@ -4231,6 +4232,170 @@ check('click-then-space-safe', async (page, ctx) => {
     await mock.done();
   }
   if (bad.length) throw new Error(bad.join('; '));
+});
+
+// I30 / A11Y-1: Sync now is busy, not disabled, while the sync runs, so the keyboard focus stays
+// on it (Company header, Settings and the empty state's button), and pressing it again sends nothing.
+check('company-sync-keeps-focus', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  await withCompany(page, ctx, {}, async (st) => {
+    st.slowSync = true;
+    st.syncMs = 1500;
+    const posts = () => st.requests.filter((q) => q.method === 'POST' && q.path === '/api/crm/sync').length;
+    const state = (sel) => page.evaluate((s) => {
+      const b = document.querySelector(s);
+      const a = document.activeElement;
+      return { text: b ? b.textContent.trim() : null, aria: b && b.getAttribute('aria-disabled'), disabled: !!(b && b.disabled), focused: !!b && a === b,
+        active: a ? `${a.tagName.toLowerCase()}${a.id ? `#${a.id}` : ''}${a.dataset && a.dataset.action ? `[${a.dataset.action}]` : ''}` : '' };
+    }, sel);
+    const run = async (where, sel) => {
+      await page.focus(sel);
+      const before = posts();
+      await page.keyboard.press('Enter');
+      await page.waitForFunction((s) => { const b = document.querySelector(s); return !!b && /Syncing/.test(b.textContent); }, sel, { timeout: 3000 })
+        .catch(() => { throw new Error(`${where}: no "Syncing…" state`); });
+      const busy = await state(sel);
+      if (busy.disabled || busy.aria !== 'true') throw new Error(`${where}: while syncing the button is ${JSON.stringify(busy)}`);
+      if (!busy.focused) throw new Error(`${where}: the focus moved to ${busy.active || 'nothing'} while syncing`);
+      await page.keyboard.press('Enter'); // ignored while the sync runs
+      await page.waitForTimeout(250);
+      if (posts() !== before + 1) throw new Error(`${where}: ${posts() - before} syncs sent, expected 1`);
+      await page.waitForFunction((s) => { const b = document.querySelector(s); return !!b && b.textContent.trim() === 'Sync now' && b.getAttribute('aria-disabled') !== 'true'; }, sel, { timeout: 8000 })
+        .catch(async () => { throw new Error(`${where}: Sync now did not come back: ${JSON.stringify(await state(sel))}`); });
+      await page.waitForTimeout(300); // the documents are fetched again
+      const idle = await state(sel);
+      if (!idle.focused) throw new Error(`${where}: the focus moved to ${idle.active || 'nothing'} after the sync`);
+    };
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    await run('Company', '#co-sync-btn');
+    await coOpen(page, 'settings');
+    await coCrmShown(page, /Connected/);
+    await run('Settings', '#crm-sync');
+    // Connected, nothing fetched yet: the empty state has its own Sync now, drawn again as it changes.
+    st.crm = coStatus({ documentCount: 0, lastSyncAt: null, health: null });
+    st.docs = [];
+    await st.reload();
+    await coOpen(page, 'company');
+    await coState(page, 'empty');
+    await run('Company (no documents yet)', '#co-message [data-action="crm-sync"]');
+  });
+});
+
+// I9 / VS-15: after the CRM address changes, nothing from the previous CRM is shown: not its
+// documents (the server keeps none, batch SERVER), the ticks of its sources, nor its last sync.
+check('company-crm-change-clears-old', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  await withCompany(page, ctx, {}, async (st) => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    await coOpen(page, 'settings');
+    await coCrmShown(page, /last sync 4 minutes ago · 15 documents/);
+    if (!/✓/.test(await coText(page, '#crm-health') || '')) throw new Error('fixture: the first CRM shows no sources');
+    // The new address cannot be reached. As the server does, a failed sync leaves the last sync unset.
+    const ERR = 'Could not reach the CRM (ECONNREFUSED).';
+    const isSync = (u) => u.pathname === '/api/crm/sync';
+    const failSync = (route) => {
+      st.requests.push({ method: 'POST', path: '/api/crm/sync' });
+      st.crm = { ...st.crm, lastError: ERR, healthError: ERR };
+      return coJson(route, st.crm);
+    };
+    await page.route(isSync, failSync);
+    try {
+      st.docs = [];
+      st.financeDelay = 1500;
+      await page.fill('#crm-url', 'http://crm-novo.example.test:9090');
+      await page.fill('#crm-token', 'fict-Tok3n-novo-7Rp');
+      await page.click('#crm-save');
+      await coCrmShown(page, /crm-novo\.example\.test:9090 · not synced yet · 0 documents/);
+      await page.waitForFunction(() => { const e = document.getElementById('crm-error'); return !!e && !e.hidden && /ECONNREFUSED/.test(e.textContent); }, null, { timeout: 4000 })
+        .catch(() => { throw new Error('the failed sync is not shown'); });
+      const health = await coText(page, '#crm-health') || '';
+      if (/✓|synced/.test(health)) throw new Error(`Settings still shows the previous CRM's sources: "${health}"`);
+      // The Company page never shows the previous CRM's documents, not even while the new ones load.
+      await coOpen(page, 'company');
+      const t0 = Date.now();
+      for (;;) {
+        const s = await page.evaluate(() => ({ state: document.getElementById('view-company').dataset.state,
+          rows: document.querySelectorAll('#co-owed tbody tr').length, body: !document.getElementById('company-body').hidden }));
+        if (s.state === 'ready' || (s.body && s.rows)) throw new Error(`the previous CRM's documents are shown: ${JSON.stringify(s)}`);
+        if (s.state === 'error' || Date.now() - t0 > 4000) break;
+        await page.waitForTimeout(50);
+      }
+      await coState(page, 'error');
+      const line = await coText(page, '#co-sync-line');
+      if (line !== 'Not synced yet · 0 documents') throw new Error(`Company sync line "${line}"`);
+      const alert = await coText(page, '#co-alert');
+      if (!/ECONNREFUSED/.test(alert || '') || /fetched before/.test(alert)) throw new Error(`Company alert "${alert}"`);
+    } finally {
+      await page.unroute(isSync, failSync);
+    }
+  });
+});
+
+// I10: an open credit note is taken off the same client's open invoices, earliest due first (the
+// CRM does not say which invoice it belongs to), and the page says so.
+check('company-credit-notes-shown', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width === 1000) return;
+  const docs = coDocs();
+  const ft = docs.find((d) => d.id === 'moloni:FT 26/250');
+  docs.push({ ...ft, id: 'moloni:NC 26/13', kind: 'sale_credit_note', number: 'NC 26/13', date: coDay(0), due_date: null,
+    net: 20000, vat: [{ rate: 23, base: 20000, amount: 4600 }], total: 24600, status: 'open', url: null });
+  await withCompany(page, ctx, { docs }, async () => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    const r = await page.evaluate(() => {
+      const t = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : '');
+      const row = [...document.querySelectorAll('#co-owed tbody tr')].find((tr) => /FT 26\/250/.test(t(tr.querySelector('.co-num'))));
+      return {
+        total: t(document.getElementById('co-owed-total')), late: t(document.querySelector('#co-owed .co-foot-late')),
+        out: t(row && row.querySelector('.co-out')), vat: t(row && row.querySelector('.co-vat')),
+        note: t(document.querySelector('#co-owed .co-credit-note')),
+        rows: document.querySelectorAll('#co-owed tbody tr').length,
+        bills: t(document.querySelector('#co-bills .co-credit-note')),
+      };
+    });
+    // Owed: 4,597.00 less 246.00 = 4,351.00. FT 26/250 (1,230.00, 20 days overdue) is now 984.00, so 1,353.00 is overdue;
+    // its IVA column shows the IVA in what is still owed: 230.00 × 984 / 1,230 = 184.00.
+    const m = async (c) => coMoney(page, c);
+    if (!r.total.includes(await m(435100))) throw new Error(`Owed total "${r.total}", expected ${await m(435100)}`);
+    if (!r.late.includes(await m(135300))) throw new Error(`overdue "${r.late}", expected ${await m(135300)}`);
+    if (r.rows !== 5) throw new Error(`Owed to you has ${r.rows} rows, expected 5`);
+    if (!r.out.startsWith(await m(98400)) || !r.out.includes(`less ${await m(24600)} credit note NC 26/13`)) throw new Error(`FT 26/250 reads "${r.out}"`);
+    if (r.vat !== await m(18400)) throw new Error(`FT 26/250 IVA "${r.vat}", expected ${await m(18400)}`);
+    if (!r.note.includes(`Open credit notes (${await m(24600)})`) || !/same client's open invoices, earliest due first/.test(r.note)) throw new Error(`note "${r.note}"`);
+    if (r.bills) throw new Error(`Bills to pay mentions credit notes: "${r.bills}"`);
+    await page.locator('#co-owed').screenshot({ path: path.join(SHOTS, `company-credit-note-${ctx.width}.png`) });
+  });
+});
+
+// I8: an earlier return counts as paid once the IVA envelope has spent its amount after that period
+// ended; the page says so and stops asking to set it aside.
+check('company-iva-paid-period', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  const budget = coBudget();
+  const iva = budget.envelopes.find((e) => /IVA a entregar/.test(e.name));
+  const acct = budget.accounts[0];
+  const B = require('../src/budget.js');
+  // Last month's return: 92.00 charged less the 23.00 credit carried in from the month before = 69.00, paid today.
+  B.addTransaction(budget, { kind: 'spend', date: coDay(0), payee: 'Autoridade Tributária', amount: 6900, envelopeId: iva.id, accountId: acct.id });
+  await withCompany(page, ctx, { docs: coDocs({ earlier: true }), budget: JSON.parse(JSON.stringify(budget)) }, async () => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    await page.click('#co-iva [data-action="co-iva-period"][data-period="month"]');
+    await page.waitForFunction(() => /this month/.test(document.getElementById('co-iva-h').textContent), null, { timeout: 3000 });
+    const r = await page.evaluate(() => {
+      const t = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : '');
+      const tile = [...document.querySelectorAll('#co-kpis .co-kpi')].find((k) => /IVA/.test(t(k.querySelector('.co-kpi-label'))));
+      return { value: t(tile && tile.querySelector('.co-kpi-value')), more: t(document.getElementById('co-iva-more')), aside: t(document.getElementById('co-iva-aside')) };
+    });
+    const m = async (c) => coMoney(page, c);
+    if (!new RegExp(`: ${(await m(6900)).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} paid from 🧾 IVA a entregar on .+ ✓`).test(r.more)) throw new Error(`no paid line: "${r.more}"`);
+    if (/still due|if not paid yet/.test(r.more)) throw new Error(`the paid return is still asked for: "${r.more}"`);
+    if (r.value !== await m(62100)) throw new Error(`tile shows ${r.value}, expected ${await m(62100)}`);
+    // 621.00 to pay; the envelope holds 300.00 less the 69.00 paid = 231.00.
+    if (!r.aside.startsWith(`Set aside ${await m(39000)} more`)) throw new Error(`aside "${r.aside}"`);
+  });
 });
 
 // ---- runner ----

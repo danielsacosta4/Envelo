@@ -5363,14 +5363,22 @@
   }
   const quarterName = (q) => { const m = /^(\d{4})-Q([1-4])$/.exec(q || ''); return m ? `Q${m[2]} ${m[1]}` : String(q || ''); };
 
+  // The CRM's address as the server normalises it ("http://host:8080/").
+  const crmAddress = (u) => String(u || '').replace(/\/+$/, '').toLowerCase();
   function applyCrm(status) {
+    const before = crm;
     crm = status && typeof status === 'object' ? { ...CRM_OFF, ...status } : { ...CRM_OFF };
     crmKnown = true;
     document.querySelectorAll('.nav-company').forEach((el) => { el.hidden = !crm.configured; });
     const field = $('#crm-url');
     if (crm.url && !crmUrlEdited && document.activeElement !== field) field.value = String(crm.url).replace(/\/$/, '');
-    if (!crm.configured) {
+    // Nothing from another CRM is shown (I9): after the address changes, or once the server says
+    // it holds nothing and has never synced, documents fetched before are dropped and loaded again.
+    const moved = before.configured && crm.configured && crmAddress(before.url) !== crmAddress(crm.url);
+    const emptied = crm.configured && !crm.lastSyncAt && !Number(crm.documentCount) && !!(co.docs && co.docs.length);
+    if (!crm.configured || moved || emptied) {
       invalidateFinance();
+      coSeq++; // a Company page load still on its way is from before: dropped
       co = { docs: null, error: '', loading: false };
     }
     if (!crm.running) crmGaveUp = false;
@@ -5635,6 +5643,13 @@
     if (crm.lastWarning) lines.push(`<li class="warn">${esc(String(crm.lastWarning))}</li>`);
     return lines.length ? `<ul class="crm-sources">${lines.join('')}</ul>` : '';
   }
+  // Sync now while a request runs: busy, not disabled, so the keyboard focus stays on it
+  // (a disabled button drops it to the page). crmSync ignores the press meanwhile.
+  function busyButton(btn, busy) {
+    btn.disabled = false;
+    if (busy) btn.setAttribute('aria-disabled', 'true');
+    else btn.removeAttribute('aria-disabled');
+  }
   function renderCrmSettings() {
     const on = crm.configured;
     const syncing = crmSyncing();
@@ -5643,7 +5658,7 @@
     $('#crm-check').disabled = !!crmBusy;
     $('#crm-disconnect').hidden = !on;
     $('#crm-save').disabled = !!crmBusy;
-    $('#crm-sync').disabled = !!crmBusy || syncing;
+    busyButton($('#crm-sync'), !!crmBusy || syncing);
     $('#crm-disconnect').disabled = !!crmBusy;
     $('#crm-save').textContent = crmBusy === 'save' ? 'Saving…' : 'Save';
     $('#crm-sync').textContent = syncing ? 'Syncing…' : 'Sync now';
@@ -5708,7 +5723,7 @@
       : `${crm.lastSyncAt ? `Last sync ${ago(crm.lastSyncAt)}` : 'Not synced yet'} · ${plural(n, 'document')}`;
     const btn = $('#co-sync-btn');
     btn.hidden = !crm.configured;
-    btn.disabled = !!crmBusy || syncing;
+    busyButton(btn, !!crmBusy || syncing);
     btn.textContent = syncing ? 'Syncing…' : 'Sync now';
 
     const problems = [];
@@ -5747,13 +5762,24 @@
     view.setAttribute('aria-busy', String(state === 'loading'));
     $('#company-body').hidden = state !== 'ready';
     const msg = $('#co-message');
+    // The message is drawn again as a sync starts and ends: the focus stays on its button, or
+    // moves to the header's Sync now when the message goes (checked before it is hidden).
+    const focused = msg.contains(document.activeElement) && document.activeElement !== msg ? document.activeElement.dataset.action || '' : '';
     msg.hidden = state === 'ready';
     const html = state === 'ready' ? '' : companyMessage(state, syncing);
-    if (html !== coMessageHtml) { coMessageHtml = html; msg.innerHTML = html; }
+    if (html !== coMessageHtml) {
+      coMessageHtml = html;
+      msg.innerHTML = html;
+      if (focused) {
+        const same = msg.hidden ? null : msg.querySelector(`[data-action="${focused}"]`);
+        const target = same || (focused === 'crm-sync' && !btn.hidden ? btn : null);
+        if (target) target.focus({ preventScroll: true });
+      }
+    }
   }
 
   function companyMessage(state, syncing) {
-    const syncBtn = (cls) => `<button type="button" class="btn ${cls}" data-action="crm-sync"${syncing || crmBusy ? ' disabled' : ''}>${syncing ? 'Syncing…' : 'Sync now'}</button>`;
+    const syncBtn = (cls) => `<button type="button" class="btn ${cls}" data-action="crm-sync"${syncing || crmBusy ? ' aria-disabled="true"' : ''}>${syncing ? 'Syncing…' : 'Sync now'}</button>`;
     if (state === 'loading') return '<p class="co-loading">Loading documents…</p>';
     if (state === 'disconnected') {
       return `<div class="co-empty"><h3 class="co-h">Connect your CRM</h3>
