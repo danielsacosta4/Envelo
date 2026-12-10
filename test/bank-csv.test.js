@@ -121,3 +121,23 @@ test('an imported row stays a duplicate after its payee is renamed', () => {
   assert.equal(C.markDuplicates([row], existing)[0].duplicate, true);
   assert.equal(C.markDuplicates([row, row], existing)[1].duplicate, false);
 });
+
+test('rows the budget could not save are left out as errors: huge amounts and years like 0226 (FLOW-8)', () => {
+  const text = [
+    'Date,Description,Amount',
+    '2026-10-01,Coffee,-3.50',
+    '2026-10-02,Typo,-99999999999999.00',
+    '0226-10-03,Old,-1.00',
+    '2026-10-04,' + 'P'.repeat(900) + ',-2.00',
+  ].join('\n');
+  const { transactions, errors } = C.toTransactions(C.analyze(text));
+  assert.deepEqual(transactions.map((t) => t.payee.length), [6, 80]);
+  assert.deepEqual(errors.map((e) => [e.row, e.reason]), [[2, 'amount'], [3, 'date']]);
+});
+
+test('payee and note are cut to the save limits on import, even from a long field (FLOW-8)', () => {
+  const text = ['Date,Description,Reference,Amount', `2026-10-01,${'D'.repeat(3000)},${'R'.repeat(5000)},-5.00`].join('\n');
+  const { transactions } = C.toTransactions(C.analyze(text));
+  assert.equal(transactions.length, 1);
+  assert.ok(transactions[0].payee.length <= 500 && transactions[0].note.length <= 2000);
+});

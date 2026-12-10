@@ -285,8 +285,11 @@
         const credit = c.credit >= 0 && r[c.credit] ? parseAmount(r[c.credit], decimal) : 0;
         if (!Number.isNaN(debit) && !Number.isNaN(credit)) amount = Math.abs(credit) - Math.abs(debit);
       }
-      if (!date || Number.isNaN(amount)) {
-        errors.push({ row: i + 1, reason: !date ? 'date' : 'amount' });
+      // What the budget cannot save is an error row, not an import that breaks the budget:
+      // a year outside 1900-2200 (like 0226) or an amount past 100,000,000,000.00.
+      const badDate = !date || Number(date.slice(0, 4)) < 1900 || Number(date.slice(0, 4)) > 2200;
+      if (badDate || Number.isNaN(amount) || Math.abs(amount) > 1e13) {
+        errors.push({ row: i + 1, reason: badDate ? 'date' : 'amount' });
         return;
       }
       if (amount === 0) return;
