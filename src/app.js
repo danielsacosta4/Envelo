@@ -1655,6 +1655,8 @@
     const net = income - spending;
     const worth = B.netWorthSeries(budget, r.months);
     const now = worth[worth.length - 1];
+    // Printed, the page says which months it covers (the month picker is not printed).
+    $('#report-range').textContent = `Last ${count} months: ${fmtMonth(r.months[0])} – ${fmtMonth(r.months[r.months.length - 1])}`;
 
     $('#report-kpis').innerHTML = [
       ['Average income', money(Math.round(income / count)), 'per month'],

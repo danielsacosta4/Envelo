@@ -702,7 +702,7 @@ input.amt.pulse { animation: pulse-in .5s cubic-bezier(.3,1.5,.5,1); }
 }
 
 /* Print: the view on screen (the other views are hidden), without the app chrome */
-.print-title { display: none; }
+.print-title, .print-only { display: none; }
 @media print {
   @page { margin: 14mm; }
   /* A light, high-contrast palette whatever the screen theme. The dark theme's selectors are repeated
@@ -733,9 +733,15 @@ input.amt.pulse { animation: pulse-in .5s cubic-bezier(.3,1.5,.5,1); }
   :root[data-theme="dark"] .gh, :root:not([data-theme="light"]) .gh { color: #161616; }
   :root[data-theme="dark"] .gh .tot.neg, :root:not([data-theme="light"]) .gh .tot.neg { color: #8a1a10; }
   body { background: #fff; }
-  .topbar, #kpis, .side, #error, .fab, .bottom-nav, .toolbar, .g-act, .fund-cell, .hidden-group, #recap-banner, dialog,
-  .toast, .update-bar, .page-actions { display: none !important; }
+  .topbar, #kpis, .side, #error, .fab, .bottom-nav, #view-budget .toolbar, .g-act, .fund-cell, .hidden-group, #recap-banner, dialog,
+  .toast, .update-bar, .page-actions, .register-more, .confetti { display: none !important; }
   .print-title { display: block; font: 700 20px/1.2 Georgia, serif; margin: 0 0 10px; padding-bottom: 8px; border-bottom: var(--bw-thin) solid #000; }
+  /* The Budget prints under its month title; every other view under its own heading, without the
+     toolbar's buttons and fields (Reports adds the months it covers). */
+  :root:has(#view-budget[hidden]) .print-title { display: none; }
+  .toolbar { justify-content: flex-start; align-items: baseline; }
+  .toolbar :is(button, label, select, input) { display: none !important; }
+  .print-only { display: block; }
   .layout { display: block; padding: 0; }
   .group { box-shadow: none; break-inside: avoid; margin-bottom: 12px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .group.is-collapsed .env { display: grid; }

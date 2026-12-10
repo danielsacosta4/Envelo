@@ -3379,6 +3379,9 @@ check('focus-not-under-tabbar', async (page, ctx) => {
 });
 
 // I25: every view prints (not a blank sheet), with the app chrome hidden.
+// F2: and under its own heading. The Budget's month title prints only on the Budget; the other
+// views print their own heading without the toolbar's buttons and fields, and Reports says which
+// months it covers. A register's "Show more" row and the confetti never print.
 check('print-any-view', async (page, ctx) => {
   if (ctx.width !== 1440 || ctx.theme !== 'light') return;
   await page.emulateMedia({ media: 'print' });
@@ -3387,11 +3390,40 @@ check('print-any-view', async (page, ctx) => {
       const sec = document.getElementById(`view-${view}`);
       const cs = getComputedStyle(sec);
       const chrome = ['#sidebar', '.bottom-nav', '#page-head'].map((s) => [s, getComputedStyle(document.querySelector(s)).display]);
-      return { display: cs.display, h: sec.getBoundingClientRect().height, chrome };
+      const shown = (el) => !!el && el.getClientRects().length > 0;
+      const head = sec.querySelector('.page-h');
+      const tools = [...sec.querySelectorAll('.toolbar :is(button, label, select, input)')].filter(shown)
+        .map((e) => `${e.tagName.toLowerCase()} "${(e.textContent || e.value || '').trim().slice(0, 20)}"`);
+      const range = document.getElementById('report-range');
+      // The app's own markup for these two (register rows and app.js celebrate()).
+      const tb = document.createElement('tbody');
+      tb.innerHTML = '<tr class="register-more"><td colspan="6" class="empty"><button type="button" class="btn sm">Show 200 more</button></td></tr>';
+      const table = document.createElement('table'); table.appendChild(tb); sec.appendChild(table);
+      const confetti = document.createElement('div'); confetti.className = 'confetti'; confetti.innerHTML = '<i></i>'; document.body.appendChild(confetti);
+      const stray = [['tr.register-more', shown(tb.firstElementChild)], ['.confetti', shown(confetti.firstElementChild)]].filter(([, s]) => s).map(([n]) => n);
+      table.remove(); confetti.remove();
+      return {
+        display: cs.display, h: sec.getBoundingClientRect().height, chrome,
+        title: shown(document.querySelector('.print-title')),
+        head: head && { shown: shown(head), text: head.textContent.trim() },
+        tools, range: { shown: shown(range), text: range ? range.textContent.trim() : '(none)' }, stray,
+      };
     }, ctx.view);
     if (r.display === 'none' || r.h < 50) throw new Error(`#view-${ctx.view} prints blank (display ${r.display}, height ${Math.round(r.h)})`);
     for (const [s, d] of r.chrome) if (d !== 'none') throw new Error(`${s} is display:${d} in print`);
+    if (r.title !== (ctx.view === 'budget')) throw new Error(`the Budget's print title is ${r.title ? 'printed' : 'missing'} on ${ctx.view}`);
+    if (ctx.view !== 'budget' && r.head && !r.head.shown) throw new Error(`${ctx.view} prints without its heading "${r.head.text}"`);
+    if (r.tools.length) throw new Error(`${ctx.view} prints its toolbar controls: ${r.tools.join(', ')}`);
+    if (ctx.view === 'reports' && !(r.range.shown && /^Last \d+ months: \S+ \d{4} – \S+ \d{4}$/.test(r.range.text))) {
+      throw new Error(`printed Reports does not say which months it covers (${r.range.shown ? 'shown' : 'hidden'}: "${r.range.text}")`);
+    }
+    if (ctx.view !== 'reports' && r.range.shown) throw new Error(`the Reports range prints on ${ctx.view}`);
+    if (r.stray.length) throw new Error(`printed: ${r.stray.join(', ')}`);
   } finally { await page.emulateMedia({ media: 'screen' }); }
+  // On screen the range line stays hidden (the month picker says it).
+  if (ctx.view === 'reports' && await page.evaluate(() => !!document.getElementById('report-range')?.getClientRects().length)) {
+    throw new Error('the printed range line shows on screen');
+  }
 });
 
 // I29: Classic's keyboard ring reads on cream, yellow and dark surfaces (at least 3:1 for one of its two colours).
