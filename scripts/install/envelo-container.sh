@@ -440,9 +440,14 @@ is_sandbox_error() {
   grep -Eq 'status=(226/NAMESPACE|228/SECCOMP)|Failed to set up mount namespacing|Failed at step (NAMESPACE|SECCOMP)'
 }
 
-# Restart with the sandboxing. It is taken back only when Envelo does not come
-# up and the log since this restart shows a sandboxing error; any other
-# failure (a bug, a bad setting) is left for `update` to roll back.
+# Restart with the sandboxing. When Envelo does not come up:
+#  - the log since this restart shows a sandboxing error: it runs without it;
+#  - otherwise (no journald, other wording, or another failure): it is tried
+#    once without the sandboxing, which stays off only if Envelo then comes
+#    up. If not, the sandboxing is put back and the failure (a bug, a bad
+#    setting) is left for `update` to roll back. The `update` of 0.3.x runs
+#    this too and has no rollback, so a container that only runs without the
+#    sandboxing must never be left down here.
 check_hardening() {
   systemctl cat envelo >/dev/null 2>&1 || return 0
   systemctl daemon-reload
@@ -457,9 +462,20 @@ check_hardening() {
     rm -f "$HARDENING"
     systemctl daemon-reload
     systemctl restart envelo || true
-  else
-    echo "Envelo did not answer after the restart. The log shows no sandboxing error, so the sandboxing is kept. See: journalctl -u envelo -n 50"
+    return 0
   fi
+  echo "Envelo did not answer after the restart, and the log shows no sandboxing error. Trying once without the extra sandboxing..."
+  rm -f "$HARDENING"
+  systemctl daemon-reload
+  systemctl restart envelo || true
+  if wait_healthy; then
+    echo "Envelo runs without the extra sandboxing on this container, so it was left off."
+    return 0
+  fi
+  install_hardening
+  systemctl daemon-reload
+  systemctl restart envelo || true
+  echo "Envelo did not answer without the extra sandboxing either, so the sandboxing is kept. See: journalctl -u envelo -n 50"
 }
 
 install_console() {

@@ -422,3 +422,84 @@ test('the README says the Proxmox installer takes TRUST_PROXY and PUBLIC_ORIGIN,
   assert.doesNotMatch(row('PUBLIC_ORIGIN'), /In a container install, set it in/);
   assert.match(readme, /^\| `envelo health` \|/m);
 });
+
+// ---- 0.4.0 final review ----------------------------------------------------
+
+// Runs check_hardening against a drop-in in a temp folder, with fake
+// systemctl, journalctl and health check. systemd is modelled closely:
+// daemon-reload reads whether the drop-in is there, restart runs what was
+// last read. `when` says when Envelo answers: 'always', 'never', or
+// 'without-dropin' (only when it runs without the extra sandboxing).
+// `journal` is what journalctl prints; null is a container without journald.
+function fakeHardening({ when, journal = null }) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-hardening-'));
+  const dropin = path.join(tmp, 'envelo.service.d', 'hardening.conf');
+  const code = `
+    HARDENING="$DROPIN"
+    install_hardening
+    systemctl() {
+      echo "systemctl $*" >> "$TMPD/systemctl.log"
+      case "$1" in
+        daemon-reload) if [[ -f "$HARDENING" ]]; then echo on > "$TMPD/loaded"; else echo off > "$TMPD/loaded"; fi ;;
+        restart) cp "$TMPD/loaded" "$TMPD/running"; echo "restart dropin=$(cat "$TMPD/running")" >> "$TMPD/systemctl.log" ;;
+      esac
+      return 0
+    }
+    if [[ "$HAS_JOURNAL" == 1 ]]; then journalctl() { printf '%s\\n' "$JOURNAL"; }; else journalctl() { return 127; }; fi
+    sleep() { :; }
+    healthy() {
+      case "$WHEN" in
+        always) return 0 ;;
+        never) return 1 ;;
+        without-dropin) [[ "$(cat "$TMPD/running" 2>/dev/null)" == off ]] ;;
+      esac
+    }
+    check_hardening
+  `;
+  const r = bash(`source "$SCRIPT"\n${code}`, { SCRIPT, DROPIN: dropin, TMPD: tmp, WHEN: when, HAS_JOURNAL: journal === null ? '0' : '1', JOURNAL: journal || '' });
+  const read = (p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null);
+  const log = read(path.join(tmp, 'systemctl.log')) || '';
+  return {
+    ...r,
+    dropin: read(dropin),
+    running: (read(path.join(tmp, 'running')) || '').trim(),
+    restarts: log.split('\n').filter((l) => l.startsWith('restart dropin=')).map((l) => l.slice('restart dropin='.length)),
+  };
+}
+
+test('check_hardening keeps the sandboxing when Envelo comes up with it', () => {
+  const h = fakeHardening({ when: 'always' });
+  assert.equal(h.code, 0, h.stderr);
+  assert.match(h.dropin, /ProtectHome=true/);
+  assert.deepEqual(h.restarts, ['on']);
+});
+
+test('check_hardening drops the sandboxing when the log shows a sandboxing error', () => {
+  const h = fakeHardening({ when: 'without-dropin', journal: 'envelo.service: Main process exited, code=exited, status=226/NAMESPACE' });
+  assert.equal(h.code, 0, h.stderr);
+  assert.equal(h.dropin, null);
+  assert.equal(h.running, 'off');
+  assert.match(h.stdout, /sandboxing error/);
+});
+
+test('check_hardening tries once without the sandboxing when the log says nothing (no journald, other wording)', () => {
+  for (const journal of [null, '', "envelo.service: Failed with result 'exit-code'."]) {
+    const h = fakeHardening({ when: 'without-dropin', journal });
+    assert.equal(h.code, 0, h.stderr);
+    assert.equal(h.dropin, null, `journal: ${journal}`);
+    assert.equal(h.running, 'off');
+    assert.deepEqual(h.restarts, ['on', 'off']);
+    assert.match(h.stdout, /without the extra sandboxing/);
+  }
+});
+
+test('check_hardening puts the sandboxing back when Envelo fails without it too', () => {
+  for (const journal of [null, 'envelo.service: Main process exited, code=exited, status=1/FAILURE']) {
+    const h = fakeHardening({ when: 'never', journal });
+    assert.equal(h.code, 0, h.stderr);
+    assert.match(h.dropin, /ProtectHome=true/, 'the drop-in is back');
+    assert.equal(h.running, 'on', 'and the service runs with it again (the original failure stands)');
+    assert.deepEqual(h.restarts, ['on', 'off', 'on']);
+    assert.match(h.stdout, /sandboxing is kept/);
+  }
+});
