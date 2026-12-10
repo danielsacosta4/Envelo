@@ -18,6 +18,12 @@
   // month's figures. Data already saved is loaded as it is.
   const YEAR_MIN = 1900;
   const YEAR_MAX = 2200;
+  // Amounts the server saves: |cents| <= 1e13 (100,000,000,000.00). Refused at
+  // entry, so a typo with one zero too many cannot make the budget unsaveable.
+  const MAX_CENTS = 1e13;
+  function checkCents(cents) {
+    if (Math.abs(cents) > MAX_CENTS) throw new Error('That amount is too large: Envelo takes up to 100,000,000,000.00.');
+  }
   function checkYear(date) {
     const year = Number(String(date).slice(0, 4));
     if (!(year >= YEAR_MIN && year <= YEAR_MAX)) throw new Error(`Year must be between ${YEAR_MIN} and ${YEAR_MAX}.`);
@@ -624,10 +630,12 @@
     const acct = (b.accounts || []).find((a) => a.id === id);
     if (!acct) throw new Error('Unknown account.');
     if (!Number.isInteger(bankBalance)) throw new Error('Enter the balance your bank shows.');
+    checkCents(bankBalance);
     const day = date || todayISO();
     if (!DATE_RE.test(day)) throw new Error('Date must be YYYY-MM-DD.');
     checkYear(day);
     const diff = bankBalance - accountBalance(b, id, day);
+    checkCents(diff);
     if (diff !== 0) {
       b.transactions.push({
         id: newId(), date: day, payee: 'Reconciliation adjustment', note: '',
@@ -654,6 +662,7 @@
     checkYear(date);
     const cents = Number(amount);
     if (!Number.isInteger(cents) || cents <= 0) throw new Error('Amount must be greater than zero.');
+    checkCents(cents);
     const acctId = accountId || defaultAccountId(b);
     if (!b.accounts.some((a) => a.id === acctId)) throw new Error('Pick an account.');
     const base = {
@@ -722,13 +731,14 @@
   // transfer leg: neither pays one whole invoice, and a link left there would
   // keep the invoice counted as settled.
   const KEPT_FIELDS = ['importKey', 'adjustment', 'createdBy', 'contribution', 'recurringId', 'receiptId', 'receiptType', 'receiptName', 'docId'];
-  function keepHistory(from, to) {
+  // `tick` false: leave out the reconciled ✓ (a line that is gone passes the rest of its history on, not its ✓).
+  function keepHistory(from, to, tick = true) {
     if (!from || !to) return;
     for (const f of KEPT_FIELDS) {
       if (f === 'docId' && (to.splitId || to.transferId)) continue;
       if (from[f] !== undefined && to[f] === undefined) to[f] = from[f];
     }
-    if (from.reconciled && from.amount === to.amount && from.date === to.date) to.reconciled = true;
+    if (tick && from.reconciled && from.amount === to.amount && from.date === to.date) to.reconciled = true;
   }
 
   // Edit a transaction: `fields` as for addTransaction, plus `lines` (as for
@@ -795,7 +805,7 @@
       leg.id = from.has(leg) ? from.get(leg).id : newId();
       keepHistory(from.get(leg), leg);
     }
-    for (const gone of oldLegs.filter((o) => free.has(o))) keepHistory(gone, mine.find((l) => !l.importKey) || mine[0]);
+    for (const gone of oldLegs.filter((o) => free.has(o))) keepHistory(gone, mine.find((l) => !l.importKey) || mine[0], false);
     b.transactions.push(...legs);
     return legs[0];
   }
@@ -867,8 +877,11 @@
     // Check both ends first, so a failure never leaves money taken but not given.
     if (!MONTH_RE.test(month)) throw new Error('Bad month.');
     for (const id of [fromId, toId]) if (id && !b.envelopes.some((e) => e.id === id)) throw new Error('Unknown envelope.');
-    if (fromId) setAssigned(b, month, fromId, assignedIn(b, month, fromId) - cents);
-    if (toId) setAssigned(b, month, toId, assignedIn(b, month, toId) + cents);
+    const fromTo = fromId ? assignedIn(b, month, fromId) - cents : 0;
+    const toTo = toId ? assignedIn(b, month, toId) + cents : 0;
+    checkCents(fromTo); checkCents(toTo);
+    if (fromId) setAssigned(b, month, fromId, fromTo);
+    if (toId) setAssigned(b, month, toId, toTo);
   }
 
   // Payees: names used before, most used first, and what they were last used for.
@@ -1210,6 +1223,7 @@
     // Negative amounts are allowed (as in YNAB and Actual): they move money
     // back to Ready to Assign.
     if (!Number.isInteger(cents)) throw new Error('Assigned amount must be a number.');
+    checkCents(cents);
     const row = (b.assignments[month] ||= {});
     if (cents === 0) {
       delete row[envId];
@@ -1483,8 +1497,10 @@
 
   function shiftMonth(month, delta) {
     const [y, m] = month.split('-').map(Number);
-    const d = new Date(Date.UTC(y, m - 1 + delta, 1));
-    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+    // Date.UTC reads years 0-99 as 19xx: set the year on its own.
+    const d = new Date(Date.UTC(2000, 0, 1));
+    d.setUTCFullYear(y, m - 1 + delta, 1);
+    return `${Number.isNaN(d.getTime()) ? 'NaN' : String(d.getUTCFullYear()).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
   }
 
   // Accepts "1234.56", "1,234.56", "1.234,56", "12,5", "-40". Returns cents or NaN.
@@ -1504,7 +1520,7 @@
       int = m[1] || '0';
       frac = m[2] || '';
     } else {
-      m = s.match(/^(\d{1,3}(?:([.,'])\d{3})(?:\2\d{3})*)(?:([.,])(\d{1,2}))?$/);
+      m = s.match(/^([1-9]\d{0,2}(?:([.,'])\d{3})(?:\2\d{3})*)(?:([.,])(\d{1,2}))?$/);
       if (!m || (m[3] && m[3] === m[2])) return NaN;
       int = m[1].replace(/[.,']/g, '');
       frac = m[4] || '';
@@ -1541,7 +1557,6 @@
   const DOC_ID_RE = /^[A-Za-z0-9_.:/ -]{1,120}$/;
   const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
   const ID_FIELDS = ['id', 'envelopeId', 'accountId', 'toAccountId', 'transferId', 'splitId', 'recurringId', 'receiptId', 'parentId'];
-  const MAX_CENTS = 1e13;
   function validateBudget(b) {
     const problems = [];
     const bad = (msg) => { if (problems.length < 20) problems.push(msg); };
@@ -2114,6 +2129,9 @@
       if (count >= 3) {
         const avg = Math.round(spent / 3);
         const suggest = Math.ceil(avg / 500) * 500; // round up to 5
+        // Only a real raise: not "0.00", and never below what the target already asks.
+        const now = env.target ? (targetNeed(env.target, month, 0, 0, r.income[1]).monthAmount || 0) : 0;
+        if (suggest <= 0 || suggest <= now) continue;
         hints.push({ id: env.id, name: env.name, months: count, suggest });
       }
     }
@@ -2144,6 +2162,14 @@
       netWorth: worth[1].total,
       netWorthChange: worth[1].total - worth[0].total,
     };
+  }
+
+  // What is overspent in `month` and comes off next month's Ready to Assign:
+  // envelopes that carry their overspending do not count (it stays in them).
+  function overspentComingOff(b, month) {
+    const envs = viewIn(ledgerIndex(b), month).groups.flatMap((g) => g.envelopes);
+    return envs.filter((e) => e.available < 0 && !e.inbox && !carriesIn(b.envelopes.find((x) => x.id === e.id) || {}, month))
+      .reduce((t, e) => t - e.available, 0);
   }
 
   // Streaks, counted back from `month` (inclusive) while the condition holds.
@@ -2252,7 +2278,7 @@
     updateEnvelope, carriesIn, carrySpan, deleteEnvelope, updateTransaction, transactionKind,
     moveGroup, moveEnvelope, childrenOf, updateRecurring, upcoming,
     accountTransactionsToDelete, deleteAccountTransactions, isInbox,
-    envelopeGoals, validateBudget, keepHistory, groupColor,
+    overspentComingOff, envelopeGoals, validateBudget, keepHistory, groupColor,
     payeeList, renamePayees, savePayeeRule, removePayeeRule, matchPayeeRule, applyPayeeRule, applyPayeeRules,
     matchTransfers, findTransferPairs, linkTransfer, startingBalanceOverlap, fixStartingBalance,
     addAccount, updateAccount, deleteAccount, accountBalance, reconcileAccount, ensureAccounts,

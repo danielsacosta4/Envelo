@@ -1672,7 +1672,9 @@ test('month figures equal 0.4.0 on 520 random budgets: views, Ready to Assign, s
       same(`${at} goalStatuses(2)`, (X) => (X === Old ? goals().map((g) => Old.goalStatus(b, g, q, 2)) : X.goalStatuses(b, goals(), q, 2)));
       if (i % 3 !== seed % 3 && i !== qs.length - 3) return;
       same(`${at} streaks`, (X) => X.streaks(b, q));
-      same(`${at} recap`, (X) => X.recap(b, q));
+      // Hints differ on purpose since 0.4.2 (none for 0.00 or below the target): the rest is equal.
+      same(`${at} recap`, (X) => { const r = X.recap(b, q); return { ...r, hints: [] }; });
+      assert.ok(B.recap(b, q).hints.every((h) => Old.recap(b, q).hints.some((o) => o.id === h.id && o.suggest === h.suggest)), `${at} hints`);
       for (const g of goals()) same(`${at} goalStatus ${g.name}`, (X) => X.goalStatus(b, g, q));
       same(`${at} goalStatuses`, (X) => (X === Old ? goals().map((g) => Old.goalStatus(b, g, q)) : X.goalStatuses(b, goals(), q)));
       if (b.envelopes.length) same(`${at} envelopeInsight`, (X) => X.envelopeInsight(b, b.envelopes[seed % b.envelopes.length].id, q, `${q}-15`));
@@ -2099,4 +2101,150 @@ test('a budget that already holds a year like 0226 still loads as it is', () => 
   // Fixing the date of the old transaction works.
   B.updateTransaction(loaded, 'old-typo', { kind: 'spend', date: '2026-12-05', amount: 500, envelopeId: food.id, accountId: a.id });
   assert.equal(loaded.transactions.find((x) => x.id === 'old-typo').date, '2026-12-05');
+});
+
+// ---- 0.4.2 money model minors ----
+
+test('parseMoney: a lone dot or comma after a 0 is not thousands (MONEY-12)', () => {
+  for (const s of ['0.125', '0,125', '0,999', '00.125', '01.234']) assert.ok(Number.isNaN(B.parseMoney(s)), s);
+  assert.equal(B.parseMoney('1.234'), 123400);
+  assert.equal(B.parseMoney('0.12'), 12);
+  assert.equal(B.parseMoney('0,5'), 50);
+  assert.equal(B.parseMoney('1.234,56'), 123456);
+});
+
+test('amounts above the save limit are refused at entry, with a message (MONEY-11)', () => {
+  const { b, food } = sample();
+  const a = B.addAccount(b, { name: 'Checking', balance: 1000, date: '2026-01-01' });
+  const big = 1e13 + 1;
+  const msg = /too large/;
+  const tx = (kind) => () => B.addTransaction(b, { kind, date: '2026-12-01', amount: big, envelopeId: food.id, accountId: a.id });
+  assert.throws(tx('spend'), msg);
+  assert.throws(tx('income'), msg);
+  assert.throws(() => B.setAssigned(b, '2026-12', food.id, big), msg);
+  assert.throws(() => B.setAssigned(b, '2026-12', food.id, -big), msg);
+  assert.throws(() => B.reconcileAccount(b, a.id, big, '2026-12-01'), msg);
+  assert.throws(() => B.addSplit(b, { date: '2026-12-01', accountId: a.id, lines: [{ envelopeId: food.id, amount: big }, { envelopeId: food.id, amount: 5 }] }), msg);
+  B.setAssigned(b, '2026-12', food.id, 1e13 - 5);
+  assert.throws(() => B.moveMoney(b, '2026-12', null, food.id, 100), msg);
+  assert.equal(B.assignedIn(b, '2026-12', food.id), 1e13 - 5, 'a refused move changes nothing');
+  assert.equal(b.transactions.filter((t) => Math.abs(t.amount) === big).length, 0);
+  // The limit itself is fine, and what is saved validates.
+  B.addTransaction(b, { kind: 'income', date: '2026-12-02', amount: 1e13 });
+  assert.deepEqual(B.validateBudget(JSON.parse(JSON.stringify(b))), []);
+});
+
+test('shiftMonth keeps four-digit years for years below 1000 (year 0226)', () => {
+  assert.equal(B.shiftMonth('0226-12', 1), '0227-01');
+  assert.equal(B.shiftMonth('0226-01', -1), '0225-12');
+  assert.equal(B.shiftMonth('0099-01', -1), '0098-12');
+  assert.equal(B.shiftMonth('0099-12', 1), '0100-01');
+  assert.equal(B.shiftMonth('2026-12', 1), '2027-01');
+  assert.equal(B.shiftMonth('2026-01', -13), '2024-12');
+});
+
+test('a saved budget with a year-0226 transaction shows its month figures, and still loads', () => {
+  const { b, food } = sample();
+  const a = B.addAccount(b, { name: 'Checking', balance: 300000, date: '2026-01-01' });
+  const saved = JSON.parse(JSON.stringify(b));
+  saved.transactions.push({ id: 'old-typo', date: '0226-12-05', payee: '', note: '', amount: -500, envelopeId: food.id, accountId: a.id });
+  const loaded = B.fromJSON(saved);
+  const row = (m) => B.monthView(loaded, m).groups.flatMap((g) => g.envelopes).find((e) => e.id === food.id);
+  assert.equal(row('0226-12').activity, -500);
+  assert.equal(row('0227-01').activity, 0);
+  assert.equal(row('0226-12').available, -500);
+});
+
+test('recap hints skip a zero suggestion and one that would not raise the target (MONEY-14)', () => {
+  const b = B.create();
+  const a = B.addAccount(b, { name: 'Checking', balance: 1000000, date: '2026-01-01' });
+  const old = B.addEnvelope(b, { name: 'Old overspend', group: 'x' });
+  const high = B.addEnvelope(b, { name: 'High target', group: 'x' });
+  const low = B.addEnvelope(b, { name: 'Low target', group: 'x' });
+  B.setTarget(b, high.id, { type: 'monthly', amount: 50000 });
+  B.setTarget(b, low.id, { type: 'monthly', amount: 10000 });
+  // Old overspend: spent long ago, nothing in the last three months.
+  B.addTransaction(b, { kind: 'spend', date: '2026-05-10', amount: 90000, envelopeId: old.id, accountId: a.id });
+  for (const e of [high, low]) {
+    for (const m of ['2026-09', '2026-10', '2026-11', '2026-12']) {
+      B.addTransaction(b, { kind: 'spend', date: `${m}-10`, amount: 30000, envelopeId: e.id, accountId: a.id });
+    }
+  }
+  const r = B.recap(b, '2026-12');
+  const names = r.hints.map((h) => h.name);
+  assert.ok(!names.includes('Old overspend'), 'no "raise to 0.00"');
+  assert.ok(!names.includes('High target'), 'would lower a 500.00 target to 300.00');
+  assert.ok(names.includes('Low target'), 'a real raise is still suggested');
+  assert.ok(r.hints.every((h) => h.suggest > 0));
+});
+
+test('a removed split line does not hand its reconciled tick to another line (TX minor)', () => {
+  const { b, rent, food } = sample();
+  const a = B.addAccount(b, { name: 'Checking', balance: 500000, date: '2026-01-01' });
+  const first = B.addSplit(b, { date: '2026-12-05', payee: 'Shop', accountId: a.id, lines: [{ envelopeId: rent.id, amount: 1000 }, { envelopeId: food.id, amount: 1000 }] });
+  b.transactions.find((t) => t.id === first.id).reconciled = true; // only the rent line was ticked
+  // The split becomes one Groceries purchase of 10.00: the rent line is gone.
+  const one = B.updateTransaction(b, first.id, { kind: 'spend', date: '2026-12-05', payee: 'Shop', accountId: a.id, amount: 1000, envelopeId: food.id });
+  assert.ok(!b.transactions.find((t) => t.id === one.id).reconciled, 'the tick went with the removed line');
+  // An edit that keeps a ticked line keeps its tick.
+  const s2 = B.addSplit(b, { date: '2026-12-06', payee: 'Shop', accountId: a.id, lines: [{ envelopeId: rent.id, amount: 1000 }, { envelopeId: food.id, amount: 1000 }] });
+  b.transactions.find((t) => t.id === s2.id).reconciled = true;
+  B.updateTransaction(b, s2.id, { kind: 'spend', date: '2026-12-06', payee: 'Shop', note: 'x', accountId: a.id, lines: [{ envelopeId: rent.id, amount: 1000 }, { envelopeId: food.id, amount: 1000 }] });
+  const lines = b.transactions.filter((t) => t.date === '2026-12-06');
+  assert.ok(lines.find((t) => t.envelopeId === rent.id).reconciled);
+  assert.ok(!lines.find((t) => t.envelopeId === food.id).reconciled);
+});
+
+test('the "comes off next month" figure leaves out envelopes that carry (carry)', () => {
+  const { b, food, rent } = sample();
+  const a = B.addAccount(b, { name: 'Checking', balance: 100000, date: '2026-01-01' });
+  B.updateEnvelope(b, rent.id, { name: rent.name, group: rent.group, carryOverspending: true, month: '2026-12' });
+  B.addTransaction(b, { kind: 'spend', date: '2026-12-03', amount: 500, envelopeId: rent.id, accountId: a.id });
+  B.addTransaction(b, { kind: 'spend', date: '2026-12-03', amount: 700, envelopeId: food.id, accountId: a.id });
+  assert.equal(B.overspentComingOff(b, '2026-12'), 700);
+});
+
+test('streaks stop at 240 months, whatever the history holds (0.4.0 does too)', () => {
+  const b = B.create();
+  const a = B.addAccount(b, { name: 'Checking', balance: 0, date: '2000-01-01' });
+  const e = B.addEnvelope(b, { name: 'Food', group: 'x' });
+  for (let i = 0; i < 300; i++) {
+    const m = B.shiftMonth('2026-11', -i);
+    B.addTransaction(b, { kind: 'income', date: `${m}-01`, amount: 10000, accountId: a.id });
+    B.addTransaction(b, { kind: 'spend', date: `${m}-02`, amount: 4000, envelopeId: e.id, accountId: a.id });
+    B.setAssigned(b, m, e.id, 10000);
+  }
+  const s = B.streaks(b, '2026-11');
+  assert.equal(s.saving, 240);
+  assert.equal(s.allAssigned, 240);
+  same('streaks 300 months', (X) => X.streaks(b, '2026-11'));
+});
+
+test('streaks fall back to the plain walk when amounts are too big to add exactly (size guard alone)', () => {
+  const b = B.create();
+  const a = B.addAccount(b, { name: 'Checking', balance: 0, date: '2026-01-01' });
+  const e = B.addEnvelope(b, { name: 'Food', group: 'x' });
+  // Every number is a safe integer, but their total is not.
+  for (const m of ['2026-09', '2026-10', '2026-11']) {
+    // Past what entry accepts (a file can hold it), so put the rows in directly.
+    b.transactions.push({ id: `big-${m}`, date: `${m}-01`, payee: '', note: '', amount: 4e15, envelopeId: null, accountId: a.id });
+    b.assignments[m] = { [e.id]: 4e15 };
+  }
+  for (const m of ['2026-11', '2026-10']) same(`streaks ${m}`, (X) => X.streaks(b, m));
+});
+
+test('streaks: a transaction with an empty date after a real one gives what 0.4.0 gives', () => {
+  const { b, food } = sample();
+  const a = B.addAccount(b, { name: 'Checking', balance: 100000, date: '2026-01-01' });
+  B.addTransaction(b, { kind: 'spend', date: '2026-11-03', amount: 500, envelopeId: food.id, accountId: a.id });
+  b.transactions.push({ id: 'blank', date: '', payee: '', note: '', amount: -100, envelopeId: food.id, accountId: a.id });
+  same('streaks blank date', (X) => X.streaks(b, '2026-11'));
+  same('monthView blank date', (X) => X.monthView(b, '2026-11'));
+});
+
+test('monthView on 15,000 transactions is much faster than the 0.4.0 algorithm in the same run (I13)', () => {
+  const b = disciplinedBudget({ years: 5, envelopes: 60, transactions: 15000, seed: 11 });
+  const now = fastest(() => B.monthView(b, '2026-11')).ms;
+  const was = fastest(() => Old.monthView(b, '2026-11')).ms;
+  assert.ok(now * 3 < was, `new ${now.toFixed(1)} ms vs 0.4.0 ${was.toFixed(1)} ms`);
 });
