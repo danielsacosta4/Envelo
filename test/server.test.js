@@ -2489,3 +2489,32 @@ test("using an invite link tells the owner's open tabs, so the share stops showi
     await s.close();
   }
 });
+
+// ---- 0.4.1: request hardening, sign-in limits under load, CRM switching ----
+
+// One raw HTTP/1.1 request; resolves whatever came back (the status line first).
+function rawRequest(base, text, timeoutMs = 5000) {
+  const net = require('node:net');
+  return new Promise((resolve) => {
+    const sock = net.connect(Number(new URL(base).port), '127.0.0.1', () => sock.write(text));
+    let buf = '';
+    sock.on('data', (d) => { buf += d; });
+    sock.on('close', () => resolve(buf));
+    sock.on('error', () => resolve(buf));
+    sock.setTimeout(timeoutMs, () => sock.destroy());
+  });
+}
+const statusOf = (raw) => Number((/^HTTP\/1\.1 (\d{3})/.exec(raw) || [])[1]) || null;
+
+test('a malformed request target answers 400, and the server keeps answering', async () => {
+  const s = await start();
+  try {
+    for (const target of ['//', '///', '/\\', 'http://a:b/', '//x/api/health', '/src/%E0%A4%A', '/api/%ZZ']) {
+      const raw = await rawRequest(s.base, `GET ${target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`);
+      assert.equal(statusOf(raw), 400, `${target}: ${raw.split('\r\n')[0]}`);
+      assert.equal((await fetch(`${s.base}/api/health`)).status, 200, target);
+    }
+  } finally {
+    await s.close();
+  }
+});
