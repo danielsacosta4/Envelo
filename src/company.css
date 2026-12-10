@@ -144,6 +144,9 @@
 #view-company .co-runway .co-period { margin: 10px 0 0; }
 #view-company .co-warn { margin: 0 0 12px; border-left-color: var(--amber); }
 #view-company .co-warn b { font-weight: 700; }
+/* Documents the CRM sync skipped: a warning (amber marker, ink text), not an error. */
+#view-company .co-crm-warn { margin: 0 0 18px; overflow-wrap: anywhere; }
+#view-company .co-crm-warn .link { padding: 0; font-size: 13.5px; }
 #view-company .co-forecast .co-period { margin: 8px 0 0; }
 @media (min-width: 1000px) { #view-company .co-cash { grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: 32px; } }
 

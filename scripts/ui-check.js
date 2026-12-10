@@ -159,6 +159,36 @@ check('rta-contrast', async (page, ctx) => {
   for (const [sel, r] of res) if (r < 4.5) throw new Error(`${sel} contrast ${r.toFixed(2)} < 4.5`);
 });
 
+// Final review: a coral focus ring on the coral card vanishes. Every button on the Ready to Assign
+// card ("Fund all", "Cover it now") shows a ring that stands out 3:1 from what is behind it.
+check('rta-focus-ring', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.style !== 'studio') return;
+  if (!await page.locator('#kpis .kpi.rta [data-action="fund-all"]').count()) throw new Error('no Fund all button on the Ready to Assign card');
+  const n = await page.locator('#kpis .kpi.rta button').count();
+  const bad = [];
+  await page.keyboard.press('Shift'); // keyboard modality, so focus() shows :focus-visible
+  try {
+    for (let i = 0; i < n; i++) {
+      await page.locator('#kpis .kpi.rta button').nth(i).focus();
+      const r = await page.evaluate((fn) => {
+        const ratio = new Function(`return (${fn})()`)();
+        const el = document.activeElement;
+        const cs = getComputedStyle(el);
+        let p = el.parentElement;
+        let bg = getComputedStyle(p).backgroundColor;
+        while (/rgba\(.*, 0\)$/.test(bg) && p.parentElement) { p = p.parentElement; bg = getComputedStyle(p).backgroundColor; }
+        return { label: el.textContent.trim(), fv: el.matches(':focus-visible'), style: cs.outlineStyle, width: parseFloat(cs.outlineWidth), color: cs.outlineColor, bg, ratio: ratio(cs.outlineColor, bg) };
+      }, contrastFn.toString());
+      if (!r.fv) { bad.push(`"${r.label}" did not get :focus-visible`); continue; }
+      if (r.style === 'none' || r.width < 2) bad.push(`"${r.label}" has no focus ring (${r.style} ${r.width}px)`);
+      else if (r.ratio < 3) bad.push(`"${r.label}" ring ${r.color} on ${r.bg} is ${r.ratio.toFixed(2)}:1`);
+    }
+  } finally {
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  }
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
 check('rta-classic-yellow', async (page, ctx) => {
   // Task 9: Classic's Ready to Assign is a black sticker with a yellow edge (the yellow moved from the fill to the border).
   if (ctx.view !== 'budget' || ctx.style !== 'classic') return;
@@ -684,6 +714,144 @@ check('inspector-width-sweep', async (page, ctx) => {
   if (bad.length) throw new Error(bad.join('; '));
 });
 
+// ---- Final review (0.4.0): inspector ----
+const focusedName = (page) => page.evaluate(() => {
+  const a = document.activeElement;
+  if (!a || a === document.body) return 'BODY';
+  if (a.matches('#envelope-rows button.env-link[data-action="select-envelope"]')) return a.textContent;
+  return `${a.tagName}${a.id ? `#${a.id}` : ''}${a.dataset && a.dataset.action ? `[${a.dataset.action}]` : ''}`;
+});
+const visibleNames = (page) => page.evaluate(() => [...document.querySelectorAll('#envelope-rows button.env-link[data-action="select-envelope"]')]
+  .filter((b) => b.getClientRects().length).map((b) => b.textContent));
+
+// Hiding or deleting the open envelope from its inspector hands focus to the next envelope's name
+// (the one before it when it was the last).
+check('inspector-hide-delete-focus', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.style !== 'studio' || ctx.theme !== 'light') return;
+  const toggle = page.locator('#envelope-rows [data-action="toggle-hidden"]');
+  if (await toggle.count() && await toggle.getAttribute('aria-expanded') === 'true') await toggle.click();
+  for (const [how, name] of [['hide', 'Electricity'], ['delete', 'Emergency fund']]) {
+    // The next envelope, or the one before when it is the last one shown.
+    const before = await visibleNames(page);
+    const next = before[before.indexOf(name) + 1] || before[before.indexOf(name) - 1];
+    if (!before.includes(name) || !next) throw new Error(`fixture: ${name} is not shown with another envelope`);
+    await selectEnv(page, name);
+    await page.click('#inspector-detail [data-action="edit-target"]');
+    await page.waitForSelector('#target-dialog[open]', { timeout: 3000 });
+    if (how === 'hide') {
+      await page.check('#target-form input[name="envHidden"]');
+      await page.click('#target-form button[type="submit"]');
+    } else {
+      await page.evaluate(() => { document.querySelector('#target-form .danger-zone').open = true; });
+      await page.click('#target-dialog [data-action="delete-envelope"]');
+    }
+    try {
+      await page.waitForFunction(() => !document.querySelector('#target-dialog[open]'), null, { timeout: 3000 });
+      await page.waitForTimeout(150);
+      if ((await visibleNames(page)).includes(name)) throw new Error(`${name} is still shown after ${how}`);
+      const f = await focusedName(page);
+      if (f !== next) throw new Error(`after ${how} of ${name} focus is on ${f}, expected the next envelope "${next}"`);
+    } finally {
+      await page.evaluate(() => { document.querySelectorAll('dialog[open]').forEach((d) => d.close()); document.activeElement && document.activeElement.blur(); });
+      if (!(await visibleNames(page)).includes(name)) {
+        await page.keyboard.press('Control+z');
+        await page.waitForFunction((n) => [...document.querySelectorAll('#envelope-rows .env-link')].some((b) => b.textContent === n), name, { timeout: 3000 });
+        // The undo is saved before the next check starts (it may route saves elsewhere).
+        await page.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent), null, { timeout: 4000 });
+      }
+    }
+  }
+});
+
+// Signing out with the details open and back in again: the details stay closed and nothing is inert.
+check('inspector-closed-after-sign-in', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.style !== 'studio' || ctx.theme !== 'light') return;
+  const me = await page.evaluate(async () => (await (await fetch('/api/me')).json()).user);
+  const auth = [
+    [(u) => u.pathname === '/api/logout', (route) => coJson(route, { ok: true })],
+    [(u) => u.pathname === '/api/login', (route) => coJson(route, { user: me })],
+  ];
+  for (const [m, h] of auth) await page.route(m, h);
+  try {
+    await selectEnv(page, 'Groceries');
+    await page.evaluate(() => document.querySelector('[data-action="logout"]').click());
+    await page.waitForSelector('#auth:not([hidden])', { timeout: 4000 });
+    await page.fill('#auth-form input[name="email"]', me.email);
+    await page.fill('#auth-password', 'fictional-password-1');
+    await page.click('#auth-submit');
+    await page.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    await page.waitForTimeout(150);
+    const r = await page.evaluate(() => ({
+      open: document.getElementById('inspector').classList.contains('open'),
+      detail: !document.getElementById('inspector-detail').hidden,
+      backdrop: document.getElementById('inspector-backdrop').getClientRects().length > 0,
+      selected: document.querySelectorAll('#envelope-rows .env-row.selected').length,
+      inert: ['#sidebar', '#page-head', '#kpis', '#error', '#view-budget .budget-main', '#budget-side', '.bottom-nav']
+        .filter((s) => { const el = document.querySelector(s); return el && el.inert; }),
+    }));
+    if (r.open || r.detail || r.backdrop || r.selected) throw new Error(`the details reopened after signing in again: ${JSON.stringify(r)}`);
+    if (r.inert.length) throw new Error(`still inert after signing in again: ${r.inert.join(', ')}`);
+  } finally {
+    for (const [m, h] of auth) await page.unroute(m, h);
+    if (await page.locator('#inspector.open').count()) await closeInspector(page);
+  }
+});
+
+// An error while the sheet is open shows above the backdrop, is not inert, and leaves the sheet's Close usable.
+check('error-above-sheet', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width >= 1200 || ctx.theme !== 'light') return;
+  const refuse = (route) => (route.request().method() === 'PUT'
+    ? coJson(route, { error: 'This budget has data Envelo cannot accept: a fictional refusal for the check.' }, 400)
+    : route.fallback());
+  await selectEnv(page, 'Groceries');
+  await page.route('**/api/budget', refuse);
+  try {
+    await page.click('#inspector-detail .insp-recent [data-action="edit-tx"]');
+    await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+    await page.click('#tx-submit');
+    await page.waitForFunction(() => !document.querySelector('#tx-dialog[open]'), null, { timeout: 3000 });
+    await page.waitForSelector('#error:not([hidden])', { timeout: 3000 });
+    await page.waitForTimeout(100);
+    const r = await page.evaluate(() => {
+      const e = document.getElementById('error');
+      const b = e.getBoundingClientRect();
+      const hit = (x, y) => document.elementFromPoint(x, y);
+      const mid = hit(b.left + b.width / 2, b.top + Math.min(b.height / 2, 12));
+      const close = document.querySelector('#inspector-detail [data-action="close-inspector"]');
+      // The sheet may be scrolled (the edited row was further down): bring its Close button back first.
+      close.scrollIntoView({ block: 'nearest' });
+      const cb = close.getBoundingClientRect();
+      const d = document.getElementById('inspector-detail').getBoundingClientRect();
+      return {
+        clear: b.bottom <= d.top + 0.5 || b.right <= d.left + 0.5 || b.top >= d.bottom - 0.5 || b.left >= d.right - 0.5,
+        sheet: document.getElementById('inspector').classList.contains('open'),
+        inert: !!e.closest('[inert]'),
+        onTop: !!mid && e.contains(mid),
+        top: mid ? `${mid.tagName}#${mid.id}.${String(mid.className).split(' ')[0]}` : null,
+        inView: b.width > 0 && b.top >= 0 && b.bottom <= innerHeight && b.left >= 0 && b.right <= innerWidth,
+        closeFree: close.contains(hit(cb.left + cb.width / 2, cb.top + cb.height / 2)),
+      };
+    });
+    if (!r.sheet) throw new Error('the sheet closed when the error appeared');
+    if (r.inert) throw new Error('#error is inert behind the sheet');
+    if (!r.inView) throw new Error('#error is off screen while the sheet is open');
+    if (!r.onTop) throw new Error(`#error is covered by ${r.top}`);
+    if (!r.clear) throw new Error('#error overlaps the sheet');
+    if (!r.closeFree) throw new Error('#error covers the sheet\'s Close button');
+  } finally {
+    await page.unroute('**/api/budget', refuse);
+    if (await page.locator('#inspector.open').count()) await closeInspector(page);
+    // The refused save is still pending: undoing the edit saves again, for real this time.
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    await page.keyboard.press('Control+z');
+    await page.waitForFunction(() => document.getElementById('error').hidden && /Saved/.test(document.getElementById('sync').textContent), null, { timeout: 4000 })
+      .catch(async () => {
+        const st = await page.evaluate(() => ({ error: document.getElementById('error').hidden ? '' : document.getElementById('error').textContent, sync: document.getElementById('sync').textContent, dialogs: [...document.querySelectorAll('dialog[open]')].map((d) => d.id) }));
+        throw new Error(`undoing the refused edit did not save it: ${JSON.stringify(st)}`);
+      });
+  }
+});
+
 // ---- Task 8: reports ----
 // Each check inspects the Reports page, then opens the Monthly recap, inspects it too, and returns to Reports.
 const reportsPages = async (page, inspect, arg) => {
@@ -1036,18 +1204,27 @@ check('core-no-overflow', async (page, ctx) => {
   if (bad.length) throw new Error(`overflow: ${bad.join('; ')}`);
 });
 
+// Printing gives a light page whatever the screen theme: Studio in both themes, and Classic dark
+// (whose dark token blocks used to beat its print block). The status colours stay readable on white,
+// and so does every piece of text on the printed budget.
 check('studio-print-tokens', async (page, ctx) => {
-  if (ctx.style !== 'studio' || ctx.view !== 'budget') return;
+  if (ctx.view !== 'budget' || (ctx.style !== 'studio' && ctx.theme !== 'dark')) return;
   await page.emulateMedia({ media: 'print' });
   try {
-    const r = await page.evaluate(() => {
+    const r = await page.evaluate((fn) => {
+      const ratio = new Function(`return (${fn})()`)();
       const c = (v) => { const p = document.createElement('i'); p.style.color = `var(${v})`; document.body.appendChild(p); const x = getComputedStyle(p).color; p.remove(); return x; };
       const b = getComputedStyle(document.body);
-      return { edge: c('--edge'), rule: c('--rule'), color: b.color, bg: b.backgroundColor };
-    });
+      const status = Object.fromEntries(['--good', '--bad', '--amber', '--chip-ok-bg'].map((v) => [v, ratio(c(v), 'rgb(255, 255, 255)')]));
+      return { edge: c('--edge'), rule: c('--rule'), paper: c('--paper'), card: c('--card'), ink: c('--ink'), color: b.color, bg: b.backgroundColor, status };
+    }, contrastFn.toString());
     if (r.edge !== 'rgb(0, 0, 0)') throw new Error(`--edge is ${r.edge} in print`);
     if (r.rule !== 'rgb(187, 187, 187)') throw new Error(`--rule is ${r.rule} in print`);
+    if (r.paper !== 'rgb(255, 255, 255)' || r.card !== 'rgb(255, 255, 255)' || r.ink !== 'rgb(0, 0, 0)') throw new Error(`print tokens --paper ${r.paper}, --card ${r.card}, --ink ${r.ink}`);
     if (r.color !== 'rgb(0, 0, 0)' || r.bg !== 'rgb(255, 255, 255)') throw new Error(`print body ${r.color} on ${r.bg}`);
+    for (const [v, x] of Object.entries(r.status)) if (x < 4.5) throw new Error(`${v} is ${x.toFixed(2)}:1 on white in print`);
+    const low = await page.evaluate(`(${contrastScan})("#view-budget .budget-main, .print-title")`);
+    if (low.length) throw new Error(`low contrast in print: ${low.join('; ')}`);
   } finally { await page.emulateMedia({ media: 'screen' }); }
 });
 
@@ -1056,14 +1233,22 @@ check('studio-print-tokens', async (page, ctx) => {
 // (the server keeps the demo budget; the page is reloaded afterwards), and the company
 // server is mocked with fictional fixtures.
 const MATCH_ONCE = (ctx) => ctx.view === 'budget' && ctx.style === 'studio' && ctx.theme === 'light' && ctx.width === 1440;
+// Opens a transaction's edit dialog the way its "edit-tx" buttons do, wherever it is listed.
+const editTxById = (page, id) => page.evaluate((i) => {
+  const b = document.createElement('button');
+  b.type = 'button'; b.hidden = true; b.dataset.action = 'edit-tx'; b.dataset.id = i;
+  document.getElementById('app').appendChild(b);
+  b.click();
+  b.remove();
+}, id);
 const isoDay = (offset) => { const d = new Date(); d.setDate(d.getDate() + offset); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const FICTIONAL_DOCS = () => [
   { id: 'moloni:FT 26/284', source: 'moloni', kind: 'sale_invoice', number: 'FT 26/284', date: isoDay(-6), due_date: isoDay(9),
     party: { name: 'Cliente Exemplo Lda', nif: '500000000', country: 'PT' }, currency: 'EUR', net: 100000,
-    vat: [{ rate: 23, base: 100000, amount: 23000 }], total: 123000, status: 'open', paid_amount: 0, paid_at: null, updated_at: `${isoDay(-6)}T09:00:00Z`, url: '' },
+    vat: [{ rate: 23, base: 100000, amount: 23000 }], total: 123000, status: 'open', paid_amount: 0, paid_at: null, updated_at: `${isoDay(-6)}T09:00:00Z`, url: null },
   { id: 'moloni:FC 26/41', source: 'moloni', kind: 'purchase_invoice', number: 'FC 26/41', date: isoDay(-9), due_date: isoDay(5),
     party: { name: 'Fornecedor Teste SA', nif: '500000001', country: 'PT' }, currency: 'EUR', net: 40000,
-    vat: [{ rate: 23, base: 40000, amount: 9200 }], total: 49200, status: 'open', paid_amount: 0, paid_at: null, updated_at: `${isoDay(-9)}T09:00:00Z`, url: '' },
+    vat: [{ rate: 23, base: 40000, amount: 9200 }], total: 49200, status: 'open', paid_amount: 0, paid_at: null, updated_at: `${isoDay(-9)}T09:00:00Z`, url: null },
 ];
 // Mock the company server and capture budget saves. Returns { saved(): last saved budget, done() }.
 async function mockCompany(page, { extraDocs = [] } = {}) {
@@ -1071,7 +1256,7 @@ async function mockCompany(page, { extraDocs = [] } = {}) {
   const puts = [];
   const counts = { finance: 0 };
   await page.route('**/api/crm*', (r) => r.fulfill({ status: 200, contentType: 'application/json',
-    body: JSON.stringify({ configured: true, url: 'http://crm.example.test', lastSyncAt: new Date().toISOString(), lastError: null, documentCount: docs.length }) }));
+    body: JSON.stringify({ configured: true, url: 'http://crm.example.test', lastSyncAt: new Date().toISOString(), lastError: null, skipped: 0, lastWarning: null, documentCount: docs.length }) }));
   await page.route('**/api/finance', (r) => { counts.finance++; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ documents: docs }) }); });
   await page.route('**/api/budget', (r) => {
     if (r.request().method() !== 'PUT') return r.continue();
@@ -1154,6 +1339,8 @@ check('business-starter', async (page, ctx) => {
     await page.click('#welcome-dialog label:has(input[name="w-kind"][value="business"])');
     const text = await page.textContent('#welcome-body');
     if (!/21\.4\s?%/.test(text) || !/change/i.test(text)) throw new Error('the guide does not say Segurança Social starts at 21.4% and can be changed');
+    // IVA: 18.7% of income, the IVA inside income that includes it at 23% (23/123), not 23% of it.
+    if (!/18\.7\s?%/.test(text) || !/IVA included in your income at 23\s?%/.test(text)) throw new Error(`the guide does not explain the IVA preset (18.7%, IVA included at 23%): "${text.replace(/\s+/g, ' ').slice(0, 400)}"`);
     await page.click('#w-next'); // create
     await page.waitForSelector('#welcome-dialog [data-action="close-dialog"]', { timeout: 3000 });
     await page.click('#welcome-dialog [data-action="close-dialog"]');
@@ -1172,7 +1359,7 @@ check('business-starter', async (page, ctx) => {
     if (second.length !== first.length) throw new Error(`a second run created duplicates: ${first.length} -> ${second.length}`);
     const saved = await waitSaved(mock, (b) => b.envelopes.some((e) => /IVA a entregar/.test(e.name)));
     const tgt = (re) => (saved.envelopes.find((e) => re.test(e.name)) || {}).target || {};
-    if (tgt(/IVA a entregar/).type !== 'percent' || tgt(/IVA a entregar/).percent !== 23) throw new Error(`IVA target is ${JSON.stringify(tgt(/IVA a entregar/))}`);
+    if (tgt(/IVA a entregar/).type !== 'percent' || tgt(/IVA a entregar/).percent !== 18.7) throw new Error(`IVA target is ${JSON.stringify(tgt(/IVA a entregar/))}`);
     if (tgt(/Segurança Social/).type !== 'percent' || tgt(/Segurança Social/).percent !== 21.4) throw new Error(`Segurança Social target is ${JSON.stringify(tgt(/Segurança Social/))}`);
     const newGroups = new Set(saved.envelopes.filter((e) => /IVA a entregar|Segurança Social/.test(e.name)).map((e) => e.group));
     if (newGroups.size < 1) throw new Error('the business envelopes have no group');
@@ -1342,10 +1529,12 @@ check('tx-invoice-ineligible-kinds', async (page, ctx) => {
     if (await hint(true)) throw new Error('the link survived becoming a transfer');
     if (!await hint(false)) throw new Error('the suggestion did not come back');
     await page.click('#tx-invoice .inv-suggest button');
-    // A future date stops new suggestions but never clears a link that exists.
+    // A new transaction dated in the future is scheduled, and a schedule carries no link
+    // (tx-new-future-drops-link covers saving it).
     await page.fill('#tx-form input[name="date"]', isoDay(3));
-    if (!await hint(true)) throw new Error('a future date cleared the link');
+    if (await page.locator('#tx-invoice .inv-suggest').count()) throw new Error('a new transaction dated in the future shows an invoice hint');
     await page.fill('#tx-form input[name="date"]', isoDay(0));
+    if (await hint(true)) throw new Error('the link came back with today\'s date');
     await page.selectOption('#tx-form select[name="repeat"]', 'monthly');
     if (await page.locator('#tx-invoice .inv-suggest').count()) throw new Error('a repeating transaction shows an invoice hint');
     await page.selectOption('#tx-form select[name="repeat"]', '');
@@ -1354,6 +1543,36 @@ check('tx-invoice-ineligible-kinds', async (page, ctx) => {
     await page.waitForSelector('#tx-invoice .inv-suggest button', { timeout: 3000 });
     await page.click('#split-toggle');
     if (await page.locator('#tx-invoice .inv-suggest').count()) throw new Error('a split shows an invoice hint');
+    // A linked transaction split into lines later: no line keeps the link (it would be invisible and could not be removed).
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    await page.evaluate(() => document.querySelector('[data-action="new-tx"]').click());
+    await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+    await page.check('#tx-form input[name="kind"][value="spend"]', { force: true });
+    await page.fill('#tx-form input[name="amount"]', '492.00');
+    await page.fill('#tx-form input[name="date"]', isoDay(0));
+    await page.waitForSelector('#tx-invoice .inv-suggest button', { timeout: 3000 });
+    await page.click('#tx-invoice .inv-suggest button');
+    await page.click('#tx-submit');
+    const linked = await waitSaved(mock, (b) => b.transactions.some((t) => t.docId === 'moloni:FC 26/41'));
+    const id = linked.transactions.find((t) => t.docId === 'moloni:FC 26/41').id;
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    await editTxById(page, id);
+    await page.waitForSelector('#tx-dialog[open] #tx-invoice .inv-suggest.linked', { timeout: 3000 });
+    await page.click('#split-toggle');
+    await page.waitForSelector('#split-rows .split-row:nth-child(2)', { timeout: 3000 });
+    await page.evaluate(() => {
+      const [a, b] = document.querySelectorAll('#split-rows .split-row');
+      const set = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
+      set(a.querySelector('input'), '300.00');
+      const other = [...b.querySelector('select').options].find((o) => o.value && o.value !== a.querySelector('select').value);
+      set(b.querySelector('select'), other.value);
+      set(b.querySelector('input'), '192.00');
+    });
+    await page.click('#tx-submit');
+    const split = await waitSaved(mock, (b) => b.transactions.some((t) => t.splitId && t.amount === -19200));
+    const legs = split.transactions.filter((t) => t.payee === 'Fornecedor Teste SA' && t.splitId);
+    if (legs.length !== 2) throw new Error(`expected 2 split lines, saved ${legs.length}`);
+    if (legs.some((t) => t.docId)) throw new Error(`a split line kept the invoice link: ${JSON.stringify(legs.map((t) => t.docId))}`);
   } finally {
     await mock.done();
   }
@@ -1416,6 +1635,110 @@ check('invoice-button-focus-ring', async (page, ctx) => {
   }
 });
 
+// Final review: a NEW transaction dated in the future is saved as a scheduled one, which carries no
+// link, so it shows no suggestion and no "Linked to" (else the forecast counts that money twice).
+// Editing an existing linked transaction keeps its link whatever the date.
+check('tx-new-future-drops-link', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  const hints = () => page.$$eval('#tx-invoice .inv-suggest', (els) => els.map((e) => e.className));
+  try {
+    await openTxIncome(page, '1230.00');
+    await page.waitForSelector('#tx-invoice .inv-suggest button', { timeout: 3000 });
+    await page.click('#tx-invoice .inv-suggest button');
+    if (!(await hints()).some((c) => /linked/.test(c))) throw new Error('no linked hint after accepting');
+    await page.fill('#tx-form input[name="date"]', isoDay(3));
+    if ((await hints()).length) throw new Error(`a new transaction dated in the future shows ${JSON.stringify(await hints())}`);
+    // Back to today: the suggestion is offered again, not the old link.
+    await page.fill('#tx-form input[name="date"]', isoDay(0));
+    await page.waitForSelector('#tx-invoice .inv-suggest:not(.linked)', { timeout: 3000 });
+    await page.click('#tx-invoice .inv-suggest button');
+    await page.fill('#tx-form input[name="date"]', isoDay(3));
+    await page.click('#tx-submit');
+    const saved = await waitSaved(mock, (b) => (b.recurring || []).some((r) => r.payee === 'Cliente Exemplo Lda'));
+    const rule = saved.recurring.find((r) => r.payee === 'Cliente Exemplo Lda');
+    if (rule.docId) throw new Error(`the scheduled transaction carries the link ${rule.docId}`);
+    if (saved.transactions.some((t) => t.docId)) throw new Error('a transaction was saved with the link');
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    // An existing linked transaction keeps its link when moved to a later date.
+    await openTxIncome(page, '1230.00');
+    await page.waitForSelector('#tx-invoice .inv-suggest button', { timeout: 3000 });
+    await page.click('#tx-invoice .inv-suggest button');
+    await page.click('#tx-submit');
+    const first = await waitSaved(mock, (b) => b.transactions.some((t) => t.docId === 'moloni:FT 26/284'));
+    const id = first.transactions.find((t) => t.docId === 'moloni:FT 26/284').id;
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    await editTxById(page, id);
+    await page.waitForSelector('#tx-dialog[open] #tx-invoice .inv-suggest.linked', { timeout: 3000 });
+    await page.fill('#tx-form input[name="date"]', isoDay(3));
+    if (!(await hints()).some((c) => /linked/.test(c))) throw new Error('editing a linked transaction to a later date dropped its link');
+    await page.click('#tx-submit');
+    const moved = await waitSaved(mock, (b) => b.transactions.some((t) => t.id === id && t.date === isoDay(3)));
+    if (moved.transactions.find((t) => t.id === id).docId !== 'moloni:FT 26/284') throw new Error('the edited transaction lost its link');
+  } finally {
+    await mock.done();
+  }
+});
+
+// Final review: a realistic company (fictional) imports a bank file without freezing. 1,500
+// documents, 3,000 transactions and a 200-row file: one pass of the invoice suggestions over the
+// preview (what every envelope pick or Accept runs) takes under 500 ms.
+check('csv-invoice-perf', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const parties = Array.from({ length: 120 }, (_, i) => ({ name: `Empresa Ficticia ${i} Lda`, nif: String(500100000 + i), country: 'PT' }));
+  const docs = Array.from({ length: 1500 }, (_, i) => {
+    const sale = i % 2 === 0;
+    const status = i % 10 < 8 ? 'paid' : i % 10 === 8 ? 'open' : 'partial';
+    const total = 5000 + ((i * 7919) % 400000);
+    const number = `${sale ? 'FT' : 'FC'} 25/${1000 + i}`;
+    return { id: `moloni:${number}`, source: 'moloni', kind: sale ? 'sale_invoice' : 'purchase_invoice', number, date: isoDay(-(i % 400)), due_date: isoDay(30 - (i % 400)),
+      party: parties[i % parties.length], currency: 'EUR', net: total, vat: [], total, status, paid_amount: status === 'paid' ? total : status === 'partial' ? 1000 : 0,
+      paid_at: null, updated_at: `${isoDay(0)}T09:00:00Z`, url: null };
+  });
+  const mock = await mockCompany(page, { extraDocs: docs });
+  await page.route('**/api/budget', async (r) => {
+    if (r.request().method() !== 'GET') return r.fallback();
+    const res = await r.fetch();
+    const body = await res.json();
+    const acct = body.budget.accounts.find((a) => a.name === 'Savings');
+    const env = body.budget.envelopes[0];
+    for (let i = 0; i < 3000; i++) {
+      body.budget.transactions.push({ id: `perf-tx-${i}`, date: isoDay(-70 - (i % 600)), payee: `Loja Teste ${i % 300}`, note: '', amount: -(100 + ((i * 37) % 9000)),
+        accountId: acct.id, envelopeId: env.id, ...(i < 1200 ? { docId: docs[i].id } : {}) });
+    }
+    return r.fulfill({ response: res, body: JSON.stringify(body) });
+  });
+  const rows = Array.from({ length: 199 }, (_, i) => `${isoDay(-(i % 60))},COMPRA LOJA ${i} LISBOA,${i % 3 ? '-' : ''}${(10 + ((i * 104729) % 3000)).toFixed(2)}`);
+  const csvText = `Date,Description,Amount\n${isoDay(0)},TRF CLIENTE EXEMPLO LDA,1230.00\n${rows.join('\n')}\n`;
+  try {
+    await page.reload();
+    await page.waitForSelector('[data-view="budget"]', { state: 'attached' });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => document.querySelector('[data-action="bank-import"]').click());
+    await page.waitForSelector('#csv-dialog[open] #csv-file', { state: 'attached', timeout: 3000 });
+    await page.selectOption('#csv-account', { label: 'Checking' }).catch(() => {});
+    await page.setInputFiles('#csv-file', { name: 'extrato.csv', mimeType: 'text/csv', buffer: Buffer.from(csvText) });
+    await page.waitForSelector('#csv-dialog .inv-suggest', { timeout: 60000 });
+    const r = await page.evaluate(() => {
+      const slots = document.querySelectorAll('#csv-dialog .inv-slot').length;
+      const sel = document.querySelector('#csv-dialog select[data-csv-env]');
+      const times = [];
+      for (let i = 0; i < 3; i++) {
+        const t0 = performance.now();
+        sel.dispatchEvent(new Event('change'));
+        times.push(performance.now() - t0);
+      }
+      return { slots, times, hints: document.querySelectorAll('#csv-dialog .inv-suggest').length };
+    });
+    if (r.slots !== 200) throw new Error(`fixture: ${r.slots} rows with a suggestion slot, expected 200`);
+    if (!r.hints) throw new Error('the suggestion went away after a pass');
+    const median = [...r.times].sort((a, b) => a - b)[1];
+    if (median >= 500) throw new Error(`a pass over 200 rows took ${Math.round(median)} ms (${r.times.map(Math.round).join(', ')})`);
+  } finally {
+    await mock.done();
+  }
+});
+
 // ---- Company page ----
 // The CRM is mocked with page.route and small fictional fixtures (made-up companies, NIFs 5000000xx).
 // Each Company check also swaps in a small fictional business budget (GET and PUT /api/budget are
@@ -1438,10 +1761,11 @@ const coHealth = () => ({
   documents: 15,
 });
 const coStatus = (extra = {}) => ({
-  configured: true, url: `${CO_URL}/`, running: false, lastSyncAt: coAgo(4), lastError: null, documentCount: 15,
-  health: coHealth(), healthAt: coAgo(4), healthError: null, ...extra,
+  configured: true, url: `${CO_URL}/`, lastSyncAt: coAgo(4), lastError: null, skipped: 0, lastWarning: null, documentCount: 15,
+  health: coHealth(), healthAt: coAgo(4), healthError: null, running: false, ...extra,
 });
-const CO_OFF = { configured: false, url: null, running: false, lastSyncAt: null, lastError: null, documentCount: 0, health: null, healthAt: null, healthError: null };
+// The server's status shape, in its key order.
+const CO_OFF = { configured: false, url: null, lastSyncAt: null, lastError: null, skipped: 0, lastWarning: null, documentCount: 0, health: null, healthAt: null, healthError: null, running: false };
 
 function coDocs({ bigBill = true, earlier = false } = {}) {
   const T = coDay(0);
@@ -1496,10 +1820,10 @@ function coDocs({ bigBill = true, earlier = false } = {}) {
 const CO_IVA = { charged: 66700, deductible: 4600, due: 62100, envelope: 30000, aside: 32100 };
 
 // Cash: 10,000.00 starting balance, then 3 months of 4,000.00 in and 5,500.00 out = 5,500.00 today.
-// Runway: 5,500.00 / 1,500.00 a month = 3.7 months. Forecast: -246.00 and +123.00 today, -800.00 rent
-// in 5 days, +1,599.00 (the overdue invoices, a week from today), +415.00 in 10 days, then the
-// 9,840.00 bill in 12 days takes it to -3,249.00: below zero from coDay(12). The 246.00 bill in 20 days
-// makes the lowest point -3,495.00.
+// Runway: 5,500.00 / 1,500.00 a month = 3.7 months. Forecast: -246.00 today, -800.00 rent in 5 days,
+// +1,599.00 (the overdue invoices, a week from today), +415.00 in 10 days, then the 9,840.00 bill in
+// 12 days takes it below zero from coDay(12). The 246.00 bill in 20 days makes the lowest point; the
+// invoice without a due date (+123.00) counts 30 days after its date, so the check asks Finance.
 function coBudget() {
   const B = require('../src/budget.js');
   const b = B.create();
@@ -1747,8 +2071,14 @@ check('company-forecast-warning', async (page, ctx) => {
     if (!r.shown) throw new Error('no below-zero warning');
     if (r.date !== coDay(12)) throw new Error(`warning date ${r.date}, expected ${coDay(12)}`);
     if (!/below zero/i.test(r.text)) throw new Error(`warning text: ${r.text}`);
-    const low = await coMoney(page, -349500);
-    if (!r.text.includes(low)) throw new Error(`warning "${r.text}" lacks the lowest balance ${low}`);
+    // The lowest point as Finance works it out (an invoice without a due date counts 30 days after its date).
+    const fc = await page.evaluate(([b, docs, today]) => {
+      const f = Finance.forecast(Budget.fromJSON(b, { trusted: true }), docs, { days: 90, today, linkedDocIds: new Set() });
+      return { firstNegative: f.firstNegative, low: f.low.balance };
+    }, [coBudget(), coDocs(), coDay(0)]);
+    if (fc.firstNegative !== coDay(12)) throw new Error(`fixture: Finance says below zero from ${fc.firstNegative}, expected ${coDay(12)}`);
+    const low = await coMoney(page, fc.low);
+    if (fc.low > -349500 || !r.text.includes(low)) throw new Error(`warning "${r.text}" lacks the lowest balance ${low}`);
     if (!r.chart) throw new Error('no forecast chart');
     if (!/3\.7/.test(r.runway)) throw new Error(`runway "${r.runway}", expected 3.7 months`);
     // Without the big bill it stays above zero. Sync now (a slow one: 202, then polled while running)
@@ -2115,51 +2445,65 @@ check('crm-url-edit-survives-poll', async (page, ctx) => {
 });
 
 // IVA from an earlier period that is not paid yet (and one with a credit) adds up to the tile.
+// A credit from the period just before is carried into this one: "credit carried from", no "pay by".
 check('company-iva-earlier-period', async (page, ctx) => {
   if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
-  const docs = coDocs({ earlier: true });
-  await withCompany(page, ctx, { docs }, async () => {
-    await coOpen(page, 'company');
-    await coState(page, 'ready');
-    await page.click('#co-iva [data-action="co-iva-period"][data-period="month"]');
-    await page.waitForFunction(() => /this month/.test(document.getElementById('co-iva-h').textContent), null, { timeout: 3000 });
-    const r = await page.evaluate(([list, today]) => {
-      const iva = Finance.ivaPeriod(list, { period: 'month', today });
-      const eur = (c) => Budget.formatMoney(c, 'EUR');
-      const fmtDate = (d) => { const [y, mo, day] = d.split('-').map(Number); const o = { day: 'numeric', month: 'short' }; if (y !== new Date().getFullYear()) o.year = 'numeric'; return new Date(y, mo - 1, day).toLocaleDateString(undefined, o); };
-      const name = (start) => { const [y, m] = start.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleString(undefined, { month: 'long', year: 'numeric' }); };
-      const due = iva.previous.filter((p) => p.due > 0);
-      const credit = iva.previous.filter((p) => p.due < 0);
-      const tile = [...document.querySelectorAll('#co-kpis .co-kpi')].find((k) => /IVA/.test(k.querySelector('.co-kpi-label').textContent));
-      const t = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : '');
-      return {
-        dueCount: due.length,
-        want: {
-          label: 'IVA to pay',
-          value: eur(iva.totalDue),
-          sub: `pay by ${fmtDate(due.map((p) => p.paymentDeadline).sort()[0] || iva.paymentDeadline)}`,
-          lines: [
-            ...due.map((p) => `plus ${eur(p.due)} still due for ${name(p.start)} (pay by ${fmtDate(p.paymentDeadline)})`),
-            ...credit.map((p) => `less ${eur(-p.due)} to recover from ${name(p.start)}`),
-            `${eur(iva.totalDue)} to pay in all`,
-          ],
-          aside: `Set aside ${eur(iva.totalDue - 30000)} more`,
-        },
-        got: {
-          label: t(tile && tile.querySelector('.co-kpi-label')), value: t(tile && tile.querySelector('.co-kpi-value')), sub: t(tile && tile.querySelector('.co-kpi-sub')),
-          more: t(document.getElementById('co-iva-more')), figures: t(document.getElementById('co-iva-figures')), aside: t(document.getElementById('co-iva-aside')),
-        },
-      };
-    }, [docs, coDay(0)]);
-    if (!r.dueCount) throw new Error('fixture: no earlier period with IVA due');
-    if (r.got.label !== r.want.label) throw new Error(`tile label "${r.got.label}"`);
-    if (r.got.value !== r.want.value) throw new Error(`tile shows ${r.got.value}, expected ${r.want.value}`);
-    if (r.got.sub !== r.want.sub) throw new Error(`tile says "${r.got.sub}", expected "${r.want.sub}"`);
-    for (const line of r.want.lines) if (!r.got.more.includes(line)) throw new Error(`missing "${line}" in "${r.got.more}"`);
-    if (!/Payment due/.test(r.got.figures)) throw new Error(`no "Payment due": "${r.got.figures}"`);
-    if (!r.got.aside.startsWith(r.want.aside)) throw new Error(`aside "${r.got.aside}", expected "${r.want.aside}"`);
-    await page.locator('#co-iva').screenshot({ path: path.join(SHOTS, 'company-iva-earlier.png') });
-    await page.locator('#co-kpis').screenshot({ path: path.join(SHOTS, 'company-kpis-earlier.png') });
+  const B = require('../src/budget.js');
+  const lastMonth = `${B.shiftMonth(coDay(0).slice(0, 7), -1)}-15`;
+  const credit = [...coDocs(), { ...coDocs()[9], id: 'moloni:FC 2026/101', number: 'FC 2026/101', date: lastMonth, due_date: lastMonth,
+    net: 20000, vat: [{ rate: 23, base: 20000, amount: 4600 }], total: 24600, status: 'paid', paid_amount: 24600, paid_at: lastMonth }];
+  const fixtures = [['earlier', coDocs({ earlier: true })], ['carried credit', credit]];
+  await withCompany(page, ctx, { docs: fixtures[0][1] }, async (st) => {
+    for (const [label, docs] of fixtures) {
+      if (st.docs !== docs) { st.docs = docs; await st.reload(); }
+      await coOpen(page, 'company');
+      await coState(page, 'ready');
+      await page.click('#co-iva [data-action="co-iva-period"][data-period="month"]');
+      await page.waitForFunction(() => /this month/.test(document.getElementById('co-iva-h').textContent), null, { timeout: 3000 });
+      const r = await page.evaluate(([list, today]) => {
+        const iva = Finance.ivaPeriod(list, { period: 'month', today });
+        const eur = (c) => Budget.formatMoney(c, 'EUR');
+        const fmtDate = (d) => { const [y, mo, day] = d.split('-').map(Number); const o = { day: 'numeric', month: 'short' }; if (y !== new Date().getFullYear()) o.year = 'numeric'; return new Date(y, mo - 1, day).toLocaleDateString(undefined, o); };
+        const name = (start) => { const [y, m] = start.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleString(undefined, { month: 'long', year: 'numeric' }); };
+        const due = iva.previous.filter((p) => p.due > 0);
+        const credits = iva.previous.filter((p) => p.due < 0);
+        const tile = [...document.querySelectorAll('#co-kpis .co-kpi')].find((k) => /IVA/.test(k.querySelector('.co-kpi-label').textContent));
+        const t = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : '');
+        return {
+          dueCount: due.length,
+          carried: credits.filter((p) => p.carried).length,
+          creditLines: [...document.querySelectorAll('#co-iva-more .co-prev')].map(t).filter((x) => /^less /.test(x)),
+          want: {
+            label: 'IVA to pay',
+            value: eur(Math.max(0, iva.totalDue)),
+            sub: `pay by ${fmtDate(due.map((p) => p.paymentDeadline).sort()[0] || iva.paymentDeadline)}`,
+            lines: [
+              ...due.map((p) => `plus ${eur(p.due)} still due for ${name(p.start)} (pay by ${fmtDate(p.paymentDeadline)})`),
+              ...credits.map((p) => (p.carried ? `less ${eur(-p.due)} credit carried from ${name(p.start)}` : `less ${eur(-p.due)} to recover from ${name(p.start)}`)),
+              `${eur(iva.totalDue)} to pay in all`,
+            ],
+            aside: `Set aside ${eur(iva.totalDue - 30000)} more`,
+          },
+          got: {
+            label: t(tile && tile.querySelector('.co-kpi-label')), value: t(tile && tile.querySelector('.co-kpi-value')), sub: t(tile && tile.querySelector('.co-kpi-sub')),
+            more: t(document.getElementById('co-iva-more')), figures: t(document.getElementById('co-iva-figures')), aside: t(document.getElementById('co-iva-aside')),
+          },
+        };
+      }, [docs, coDay(0)]);
+      if (label === 'earlier' && !r.dueCount) throw new Error('fixture: no earlier period with IVA due');
+      if (label === 'carried credit' && r.carried !== 1) throw new Error(`fixture: ${r.carried} carried credits, expected 1`);
+      if (r.got.label !== r.want.label) throw new Error(`${label}: tile label "${r.got.label}"`);
+      if (r.got.value !== r.want.value) throw new Error(`${label}: tile shows ${r.got.value}, expected ${r.want.value}`);
+      if (r.got.sub !== r.want.sub) throw new Error(`${label}: tile says "${r.got.sub}", expected "${r.want.sub}"`);
+      for (const line of r.want.lines) if (!r.got.more.includes(line)) throw new Error(`${label}: missing "${line}" in "${r.got.more}"`);
+      for (const line of r.creditLines) if (/pay by/.test(line)) throw new Error(`${label}: a credit says when to pay: "${line}"`);
+      if (!/Payment due/.test(r.got.figures)) throw new Error(`${label}: no "Payment due": "${r.got.figures}"`);
+      if (!r.got.aside.startsWith(r.want.aside)) throw new Error(`${label}: aside "${r.got.aside}", expected "${r.want.aside}"`);
+      if (label === 'earlier') {
+        await page.locator('#co-iva').screenshot({ path: path.join(SHOTS, 'company-iva-earlier.png') });
+        await page.locator('#co-kpis').screenshot({ path: path.join(SHOTS, 'company-kpis-earlier.png') });
+      }
+    }
   });
 });
 
@@ -2170,18 +2514,9 @@ check('company-profit-and-shopify', async (page, ctx) => {
   const B = require('../src/budget.js');
   const month = coDay(0).slice(0, 7);
   const sums = new Map();
-  const shop = { sales: 0, fees: 0, refunds: 0 };
-  const first = B.shiftMonth(month, -5);
   for (const d of docs) {
-    if (d.status === 'void' || !d.date) continue;
+    if (d.status === 'void' || !d.date || d.source === 'shopify') continue;
     const m = d.date.slice(0, 7);
-    if (d.source === 'shopify') {
-      if (m < first) continue;
-      if (d.kind === 'payout') shop.sales += d.net;
-      if (d.kind === 'fee') shop.fees += d.net;
-      if (d.kind === 'refund') shop.refunds += d.net;
-      continue;
-    }
     const row = sums.get(m) || { revenue: 0, costs: 0 };
     if (d.kind === 'sale_invoice') row.revenue += d.net;
     if (d.kind === 'sale_credit_note') row.revenue -= d.net;
@@ -2221,11 +2556,15 @@ check('company-profit-and-shopify', async (page, ctx) => {
     const wantQuarters = await fmt([...quarters].map(([q, v]) => [`Q${q.slice(-1)} ${q.slice(0, 4)}`, v]));
     const gotQuarters = await table();
     if (JSON.stringify(gotQuarters) !== JSON.stringify(wantQuarters)) throw new Error(`quarters:\n got  ${JSON.stringify(gotQuarters)}\n want ${JSON.stringify(wantQuarters)}`);
+    // The Shopify figures come from Finance.profit on the same documents (sales is the gross,
+    // net what was paid out to the bank), so only the labels and their order are fixed here.
     const cash = await page.evaluate(() => [...document.querySelectorAll('#co-shopify dl > div')].map((d) => [d.querySelector('dt').textContent.trim(), d.querySelector('dd').textContent.trim()]));
-    const wantCash = [['Sales paid out', await coMoney(page, shop.sales)], ['Fees', await coMoney(page, -shop.fees)], ['Refunds', await coMoney(page, -shop.refunds)],
-      ['Net cash', await coMoney(page, shop.sales - shop.fees - shop.refunds)]];
+    const wantCash = await page.evaluate(([list, today]) => {
+      const t = Finance.profit(list, { months: 6, today }).shopify.total;
+      const eur = (c) => Budget.formatMoney(c, 'EUR');
+      return [['Sales (before fees and refunds)', eur(t.sales)], ['Fees', eur(-Math.abs(t.fees))], ['Refunds', eur(-Math.abs(t.refunds))], ['Paid out to your bank', eur(t.net)]];
+    }, [docs, coDay(0)]);
     if (JSON.stringify(cash) !== JSON.stringify(wantCash)) throw new Error(`Shopify cash ${JSON.stringify(cash)}, expected ${JSON.stringify(wantCash)}`);
-    if (shop.sales - shop.fees - shop.refunds !== 259500) throw new Error('fixture: Shopify net');
     const heading = await coText(page, '#co-profit .co-sub');
     if (!/Shopify cash/.test(heading)) throw new Error(`Shopify heading "${heading}"`);
     await page.click('#co-profit [data-action="co-profit-by"][data-by="month"]');
@@ -2303,6 +2642,265 @@ check('crm-disconnect-keeps-or-purges', async (page, ctx) => {
     await coState(page, 'empty');
     if (!st.requests.slice(asked).some((q) => q.path === '/api/finance') || st.financeServed !== 0) throw new Error(`documents not deleted: ${st.financeServed} served`);
   });
+});
+
+// Final review: an invoice or bill without a due date is due 30 days after its date
+// (Finance sets dueAssumed and dueDate); the Due column says so instead of a date.
+check('company-due-assumed', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  const docs = coDocs();
+  await withCompany(page, ctx, { docs }, async () => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    const r = await page.evaluate(([list, today]) => {
+      const rows = Finance.owedToYou(list, today).rows;
+      const shown = [...document.querySelectorAll('#co-owed tbody tr')].map((tr) => (tr.querySelector('.co-due') || {}).textContent.replace(/\s+/g, ' ').trim());
+      return { assumed: rows.map((x, i) => [x.dueAssumed === true, x.due_date, shown[i]]) };
+    }, [docs, coDay(0)]);
+    const assumed = r.assumed.filter(([a]) => a);
+    if (assumed.length !== 1) throw new Error(`fixture: ${assumed.length} rows with an assumed due date, expected 1 (is the finance fix merged?)`);
+    for (const [a, due, text] of r.assumed) {
+      if (a && text !== 'no due date (30 days assumed)') throw new Error(`a row with an assumed due date shows "${text}"`);
+      if (!a && (/assumed/.test(text) || !due)) throw new Error(`a row with its own due date ${due} shows "${text}"`);
+    }
+  });
+});
+
+// Final review: the server reports documents it skipped (lastWarning): an amber warning in the
+// Settings card and a small amber note on the Company page; neither is an error.
+check('crm-last-warning', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width === 1000) return;
+  const WARN = "Skipped 2 documents the CRM sent in a form Envelo can't read (first: moloni:FT 26/9: bad due date)";
+  await withCompany(page, ctx, { crm: coStatus({ skipped: 2, lastWarning: WARN }) }, async (st) => {
+    await coOpen(page, 'settings');
+    await coCrmShown(page, /Connected/);
+    const card = await page.evaluate((w) => {
+      const li = [...document.querySelectorAll('#crm-health li')].find((l) => l.textContent.includes(w));
+      const p = document.createElement('i'); p.style.color = 'var(--bad)'; document.body.appendChild(p); const bad = getComputedStyle(p).color; p.remove();
+      return { found: !!li, cls: li ? li.className : '', red: li ? getComputedStyle(li).color === bad : false, visible: !!li && li.getClientRects().length > 0, err: !document.getElementById('crm-error').hidden };
+    }, WARN);
+    if (!card.found || !card.visible) throw new Error(`the warning is not shown in Settings: "${await coText(page, '#crm-card')}"`);
+    if (card.cls !== 'warn' || card.red) throw new Error(`the warning is not an amber warning: ${JSON.stringify(card)}`);
+    if (card.err) throw new Error('the warning is shown as a sync failure');
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    const co = await page.evaluate(() => {
+      const n = document.getElementById('co-crm-warn');
+      return { shown: !!n && !n.hidden && n.getClientRects().length > 0, text: n ? n.textContent.replace(/\s+/g, ' ').trim() : '', border: n ? getComputedStyle(n).borderLeftColor : '' };
+    });
+    const amber = await tokenColour(page, '--amber');
+    if (!co.shown || !/could not be read/.test(co.text) || !/Settings/.test(co.text)) throw new Error(`Company page note: ${JSON.stringify(co)}`);
+    if (co.border !== amber) throw new Error(`the Company page note is not amber (${co.border}, amber is ${amber})`);
+    // A clean sync clears it in both places.
+    st.crm = coStatus();
+    await st.reload();
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    if (await page.evaluate(() => { const n = document.getElementById('co-crm-warn'); return !!n && !n.hidden; })) throw new Error('the Company note stayed after a clean sync');
+    await coOpen(page, 'settings');
+    await coCrmShown(page, /Connected/);
+    if ((await coText(page, '#crm-health')).includes('Skipped')) throw new Error('the Settings warning stayed after a clean sync');
+  });
+});
+
+// Final review: changes kept on this device from an older revision (made offline) are sent only
+// once the person has picked a version: not while the app opens, not when the tab is hidden and not
+// when the connection comes back. "Take the latest" never sends them; "Keep mine" does.
+check('conflict-dialog-blocks-save', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const KEY = 'envelo.pending.demo@example.com';
+  const R1 = 7001;
+  const R2 = 7002;
+  const copies = await page.evaluate(async (today) => {
+    const res = await (await fetch('/api/budget')).json();
+    const copy = () => Budget.fromJSON(JSON.parse(JSON.stringify(res.budget)), { trusted: true });
+    const theirs = copy();
+    Budget.addEnvelope(theirs, { name: 'Other device', group: theirs.envelopes[0].group });
+    Budget.ensureGroupColors(theirs);
+    const mine = copy();
+    // A new group (it needs a colour) and a scheduled payment due today: opening the app
+    // changes this copy straight away, a change that would normally be saved at once.
+    const env = Budget.addEnvelope(mine, { name: 'Offline edit', group: 'Offline group' });
+    Budget.addRecurring(mine, { kind: 'spend', payee: 'Offline rent', amount: 1000, envelopeId: env.id, accountId: mine.accounts[0].id, freq: 'monthly', every: 1, next: today });
+    return { theirs: JSON.parse(JSON.stringify(theirs)), mine: JSON.parse(JSON.stringify(mine)) };
+  }, isoDay(0));
+  const server = { budget: copies.theirs, revision: R2 };
+  const puts = [];
+  const handler = (route) => {
+    const req = route.request();
+    if (req.method() === 'GET') return coJson(route, { budget: server.budget, revision: server.revision, savedAt: new Date().toISOString() });
+    const ifMatch = req.headers()['if-match'];
+    const body = req.postDataJSON();
+    puts.push({ ifMatch, names: body.envelopes.map((e) => e.name) });
+    if (Number(ifMatch) !== server.revision) {
+      return coJson(route, { error: 'Your budget was changed on another device.', budget: server.budget, savedAt: new Date().toISOString(), revision: server.revision }, 409);
+    }
+    server.budget = body;
+    server.revision += 1;
+    return coJson(route, { revision: server.revision, savedAt: new Date().toISOString() });
+  };
+  const open = () => page.evaluate(() => document.getElementById('conflict-dialog').open);
+  const seed = async () => {
+    server.budget = copies.theirs;
+    server.revision = R2;
+    puts.length = 0;
+    await page.evaluate(([k, v]) => localStorage.setItem(k, v), [KEY, JSON.stringify({ revision: R1, budget: copies.mine })]);
+    await page.reload();
+    await page.waitForFunction(() => document.getElementById('conflict-dialog').open, null, { timeout: 5000 });
+    // The tab is hidden (the browser may close it), then shown again, and the connection comes back.
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => {
+      delete document.visibilityState;
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('online'));
+    });
+    await page.waitForTimeout(900);
+    if (puts.length) throw new Error(`the copy on this device was sent before a version was picked (If-Match ${puts.map((p) => p.ifMatch).join(', ')})`);
+    if (!await open()) throw new Error('the conflict dialog closed by itself');
+  };
+  await page.route('**/api/budget', handler);
+  try {
+    await seed();
+    await page.click('#conflict-theirs');
+    await page.waitForTimeout(800);
+    const shown = await page.evaluate(() => [...document.querySelectorAll('#envelope-rows .env-link')].map((b) => b.textContent));
+    if (!shown.includes('Other device') || shown.includes('Offline edit')) throw new Error(`"Take the latest" shows ${shown.includes('Offline edit') ? "this device's copy" : 'something else'}`);
+    if (puts.some((p) => p.names.includes('Offline edit'))) throw new Error('"Take the latest" still sent this device\'s copy');
+    if (await page.evaluate((k) => localStorage.getItem(k), KEY) !== null) throw new Error('"Take the latest" kept the copy on this device');
+
+    await seed();
+    await page.click('#conflict-mine');
+    const t0 = Date.now();
+    while (!puts.some((p) => p.ifMatch === String(R2) && p.names.includes('Offline edit')) && Date.now() - t0 < 4000) await page.waitForTimeout(100);
+    if (!puts.some((p) => p.ifMatch === String(R2) && p.names.includes('Offline edit'))) throw new Error(`"Keep mine" did not send this device's copy over revision ${R2}: ${JSON.stringify(puts.map((p) => p.ifMatch))}`);
+    if (await open()) throw new Error('the conflict dialog is still open after "Keep mine"');
+  } finally {
+    // Nothing from the fictional copies may reach the real server.
+    const swallow = (route) => (route.request().method() === 'GET' ? route.continue() : coJson(route, { revision: 1, savedAt: new Date().toISOString() }));
+    await page.route('**/api/budget', swallow);
+    await page.unroute('**/api/budget', handler);
+    await page.waitForTimeout(400);
+    await page.evaluate((k) => {
+      try { delete document.visibilityState; } catch { /* ignore */ }
+      try { localStorage.removeItem(k); } catch { /* ignore */ }
+      document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+    }, KEY);
+    await page.reload();
+    await page.waitForSelector('[data-view="budget"]', { state: 'attached' });
+    await page.waitForTimeout(400);
+    await page.unroute('**/api/budget', swallow);
+  }
+});
+
+// Final review: drawing never changes the budget. Group colours that are missing are filled in
+// when a budget is loaded and saved the normal way, not while the budget is drawn.
+check('render-never-writes', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const calls = await page.evaluate(async () => {
+    const orig = Budget.ensureGroupColors;
+    let n = 0;
+    Budget.ensureGroupColors = function counted(...a) { n++; return orig.apply(this, a); };
+    const wait = () => new Promise((r) => setTimeout(r, 60));
+    try {
+      for (const a of ['next-month', 'prev-month', 'prev-month', 'next-month']) { document.querySelector(`[data-action="${a}"]`).click(); await wait(); }
+      for (const v of ['reports', 'budget', 'settings', 'budget']) {
+        const el = [...document.querySelectorAll(`[data-view="${v}"]`)].find((e) => e.offsetParent !== null);
+        if (el) { el.click(); await wait(); }
+      }
+    } finally {
+      Budget.ensureGroupColors = orig;
+    }
+    return n;
+  });
+  if (calls) throw new Error(`drawing the budget called ensureGroupColors ${calls} times (drawing must not write)`);
+  // A budget saved without colours (an older version) gets them once, through the normal save.
+  const puts = [];
+  const handler = async (route) => {
+    const req = route.request();
+    if (req.method() === 'GET') {
+      const res = await route.fetch();
+      const j = await res.json();
+      if (j.budget) delete j.budget.groupColors;
+      return coJson(route, j);
+    }
+    puts.push(req.postDataJSON());
+    return coJson(route, { revision: 999999, savedAt: new Date().toISOString() });
+  };
+  await page.route('**/api/budget', handler);
+  try {
+    await page.reload();
+    await page.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    const t0 = Date.now();
+    while (!puts.length && Date.now() - t0 < 3000) await page.waitForTimeout(100);
+    if (!puts.length) throw new Error('missing group colours were not saved');
+    const b = puts[puts.length - 1];
+    const groups = [...new Set(b.envelopes.map((e) => e.group).filter(Boolean))];
+    const missing = groups.filter((g) => !Number.isInteger((b.groupColors || {})[g]));
+    if (missing.length) throw new Error(`saved without a colour for ${missing.join(', ')}`);
+  } finally {
+    const swallow = (route) => (route.request().method() === 'GET' ? route.continue() : coJson(route, { revision: 1, savedAt: new Date().toISOString() }));
+    await page.route('**/api/budget', swallow);
+    await page.unroute('**/api/budget', handler);
+    await page.waitForTimeout(400);
+    await page.evaluate(() => { try { localStorage.removeItem('envelo.pending.demo@example.com'); } catch { /* ignore */ } });
+    await page.reload();
+    await page.waitForSelector('[data-view="budget"]', { state: 'attached' });
+    await page.waitForTimeout(400);
+    await page.unroute('**/api/budget', swallow);
+  }
+});
+
+// Final review: the browser bar matches the page: Studio light #fbfaf7, Studio dark #121314,
+// Classic keeps coral. The manifest has Studio light's, the default style.
+check('theme-color', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width !== 1440) return;
+  const meta = () => page.evaluate(() => { const m = document.querySelectorAll('meta[name="theme-color"]'); return m.length === 1 ? m[0].content.toLowerCase() : `${m.length} theme-color metas`; });
+  const want = (style, dark) => (style === 'classic' ? '#ff5a3c' : dark ? '#121314' : '#fbfaf7');
+  const now = await meta();
+  if (now !== want(ctx.style, ctx.theme === 'dark')) throw new Error(`theme-color is ${now} for ${ctx.style}/${ctx.theme}`);
+  if (ctx.style !== 'studio' || ctx.theme !== 'light') return;
+  const manifest = await page.evaluate(async () => (await (await fetch(document.querySelector('link[rel="manifest"]').href)).json()).theme_color);
+  if (String(manifest).toLowerCase() !== '#fbfaf7') throw new Error(`the manifest's theme_color is ${manifest}`);
+  // Settings changes, and "Match device" following the system, update it at once.
+  const set = (sel, v) => page.evaluate(([s, val]) => { const el = document.querySelector(s); el.value = val; el.dispatchEvent(new Event('change', { bubbles: true })); }, [sel, v]);
+  const expect = async (label, c) => { await page.waitForTimeout(60); const m = await meta(); if (m !== c) throw new Error(`${label}: theme-color is ${m}, expected ${c}`); };
+  try {
+    await set('#theme', 'dark');
+    await expect('Studio, dark', '#121314');
+    await set('#style', 'classic');
+    await expect('Classic, dark', '#ff5a3c');
+    await set('#style', 'studio');
+    await set('#theme', 'auto');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect('Studio, match device (dark)', '#121314');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await expect('Studio, match device (light)', '#fbfaf7');
+  } finally {
+    await page.emulateMedia({ colorScheme: 'light' });
+    await set('#style', ctx.style);
+    await set('#theme', ctx.theme);
+  }
+});
+
+// Final review: every bundled font family ships with its licence; Inter's has its own copyright line.
+check('font-licences', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const dir = path.join(ROOT, 'src', 'fonts');
+  const files = fs.readdirSync(dir);
+  const body = fs.readFileSync(path.join(dir, 'OFL-space-grotesk.txt'), 'utf8').split('\n').slice(1).join('\n');
+  const inter = path.join(dir, 'inter-OFL.txt');
+  if (!fs.existsSync(inter)) throw new Error('src/fonts/inter-OFL.txt is missing (Inter is bundled under the SIL OFL)');
+  const lines = fs.readFileSync(inter, 'utf8').split('\n');
+  if (lines[0] !== 'Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)') throw new Error(`inter-OFL.txt starts "${lines[0]}"`);
+  if (lines.slice(1).join('\n') !== body) throw new Error('inter-OFL.txt: the licence text is not the same as the other OFL files');
+  const licences = files.filter((f) => f.endsWith('.txt')).join(' ');
+  for (const fam of new Set(files.filter((f) => f.endsWith('.woff2')).map((f) => f.split('-latin-')[0]))) {
+    if (!licences.includes(fam)) throw new Error(`no licence file for the bundled font ${fam}`);
+  }
 });
 
 // no-page-errors is handled per page (errors are collected as they happen).

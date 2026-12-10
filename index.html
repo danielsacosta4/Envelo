@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Envelo</title>
-  <meta name="theme-color" content="#ff5a3c">
+  <meta name="theme-color" content="#fbfaf7">
   <link rel="icon" href="src/brand/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="src/brand/apple-touch-icon.png">
   <link rel="manifest" href="manifest.webmanifest">
@@ -356,6 +356,7 @@
       <button type="button" class="btn sm" id="co-sync-btn" data-action="crm-sync">Sync now</button>
     </div>
     <div id="co-alert" class="co-alert" role="alert" hidden></div>
+    <p id="co-crm-warn" class="co-warn co-crm-warn" role="status" hidden></p>
     <div id="co-message" class="co-message" hidden></div>
     <div id="company-body" hidden>
       <div id="co-kpis" class="co-kpis"></div>
@@ -717,9 +718,9 @@
         </select>
       </label>
       <label data-for="percent">Percent of income
-        <input type="text" name="percent" inputmode="decimal" placeholder="23">
+        <input type="text" name="percent" inputmode="decimal" placeholder="18.7">
       </label>
-      <p class="hint" id="target-percent-help" data-for="percent">Each month, set aside this share of the money that came in (e.g. 23% for IVA).</p>
+      <p class="hint" id="target-percent-help" data-for="percent">Each month, set aside this share of the money that came in (e.g. 18.7% for IVA: the 23% IVA included in your income).</p>
       <label data-for="monthly weekly refill balance byDate repeating">Amount
         <input type="text" name="amount" inputmode="decimal" placeholder="0.00">
       </label>

@@ -67,7 +67,18 @@
     if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
     else delete document.documentElement.dataset.theme;
     try { localStorage.setItem(THEME_KEY, theme); } catch { /* storage blocked: theme still applies now */ }
+    syncThemeColor();
   }
+  // The browser's bar matches the page: Studio's paper (light or dark), Classic's coral.
+  const darkMQ = window.matchMedia('(prefers-color-scheme: dark)');
+  function syncThemeColor() {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (!meta) return;
+    const root = document.documentElement;
+    const dark = root.dataset.theme === 'dark' || (root.dataset.theme !== 'light' && darkMQ.matches);
+    meta.content = root.dataset.style === 'classic' ? '#ff5a3c' : dark ? '#121314' : '#fbfaf7';
+  }
+  darkMQ.addEventListener('change', syncThemeColor);
   applyTheme(readTheme());
 
   // Style: Studio (default) or Classic. Per device.
@@ -84,6 +95,7 @@
       if (preview) preview.hidden = style !== 'classic';
     }
     try { localStorage.setItem(STYLE_KEY, style); } catch { /* applies until reload */ }
+    syncThemeColor();
   }
   applyStyle(readStyle());
 
@@ -149,6 +161,8 @@
   let saveTimer = null;
   let inFlight = false;
   let dirty = false;
+  // Set while the conflict dialog waits for a choice: nothing is sent until then.
+  let conflictPending = false;
 
   function setSync(text, isError = false) {
     const el = $('#sync');
@@ -169,9 +183,12 @@
   }
 
   function scheduleSave() {
+    // Every change is saved through here: a group it added gets its colour now,
+    // before the budget is drawn (drawing never changes the budget).
+    B.ensureGroupColors(budget);
     changeCount++;
     dirty = true;
-    setSync('Saving…');
+    if (!conflictPending) setSync('Saving…');
     clearTimeout(saveTimer);
     saveTimer = setTimeout(flush, 300);
   }
@@ -180,6 +197,11 @@
     clearTimeout(saveTimer);
     saveTimer = null;
     if (inFlight || !dirty || !account) return;
+    if (conflictPending) {
+      // Not until a version is picked; keep the latest changes on this device meanwhile.
+      keepPending();
+      return;
+    }
     inFlight = true;
     dirty = false;
     try {
@@ -249,6 +271,7 @@
   };
   function askConflict(latest, words = CONFLICT_TEXT) {
     conflictLatest = latest || {};
+    conflictPending = true;
     $('#conflict-title').textContent = words.title;
     $('#conflict-text').textContent = words.text;
     const when = conflictLatest.savedAt ? new Date(conflictLatest.savedAt).toLocaleString() : '';
@@ -260,6 +283,7 @@
   function resolveConflict(keepMine) {
     const latest = conflictLatest || {};
     conflictLatest = null;
+    conflictPending = false;
     $('#conflict-dialog').close();
     if (keepMine) {
       revision = latest.revision || 0;
@@ -273,8 +297,15 @@
       dropPending();
       undoStack.length = 0;
       setSync('Showing the latest version');
+      settleLoaded();
       render();
     }
+  }
+  // A budget just loaded: add the scheduled transactions that came due, and give groups
+  // saved without a colour (by an older version) theirs. Both are changes, saved as usual.
+  function settleLoaded() {
+    const due = B.applyRecurring(budget, todayISO()) > 0;
+    if (B.ensureGroupColors(budget) || due) scheduleSave();
   }
 
   // Run a change, surface any validation error, then re-render and save.
@@ -750,7 +781,6 @@
   });
 
   function renderBudget(view) {
-    if (B.ensureGroupColors(budget)) scheduleSave();
     const collapsed = readCollapsed();
     const parts = [];
     const hiddenRows = [];
@@ -956,30 +986,58 @@
   }
   // A dialog opened from the inspector hands focus back to it on close, even if the
   // inspector was rebuilt meanwhile (the opener the browser remembers is gone).
+  // If the dialog hides or deletes the envelope, the details close with it: focus then goes
+  // to the next envelope's name (or the one before it), so it never falls to the page.
   let inspectorOpener = null;
+  let inspectorRows = null;
+  const shownEnvIds = () => [...document.querySelectorAll('#envelope-rows button.env-link[data-action="select-envelope"]')]
+    .filter((b) => b.getClientRects().length).map((b) => b.dataset.id);
   document.addEventListener('click', (ev) => {
     const b = ev.target.closest && ev.target.closest('#inspector-detail [data-action]');
-    if (b) inspectorOpener = focusKey(b);
+    if (b) {
+      inspectorOpener = focusKey(b);
+      inspectorRows = { id: selectedEnv, order: shownEnvIds() };
+    }
   }, true);
+  function focusNearRow({ id, order }) {
+    const i = order.indexOf(id);
+    // Its own name if it is still shown, else the next one, else the one before.
+    const near = i < 0 ? [] : [id, ...order.slice(i + 1), ...order.slice(0, i).reverse()];
+    for (const other of near) {
+      const b = envNameButton(other);
+      if (b && b.getClientRects().length) { b.focus(); return; }
+    }
+    // No envelope left to show: the table itself.
+    const rows = $('#envelope-rows');
+    if (rows) {
+      if (!rows.hasAttribute('tabindex')) rows.tabIndex = -1;
+      rows.focus();
+    }
+  }
   document.addEventListener('close', (ev) => {
     if (!(ev.target instanceof HTMLDialogElement) || !inspectorOpener) return;
     const key = inspectorOpener;
+    const rows = inspectorRows;
     setTimeout(() => {
       if (document.querySelector('dialog[open]')) return;
       inspectorOpener = null;
+      inspectorRows = null;
       const a = document.activeElement;
-      if (!selectedEnv || (a && a !== document.body && a.isConnected)) return;
-      refocusInspector(key);
+      if (a && a !== document.body && a.isConnected) return;
+      if (selectedEnv) refocusInspector(key);
+      else if (rows && rows.id && account && !$('#view-budget').hidden) focusNearRow(rows);
     }, 0);
   }, true);
 
   // While the sheet is open the rest of the page is inert (dialogs and toasts stay usable).
-  const SHEET_INERT = ['#sidebar', '#page-head', '#kpis', '#error', '#view-budget .budget-main', '#budget-side', '.bottom-nav'];
+  // #error is not inert: a save that fails while the sheet is open shows above it (layout.css).
+  const SHEET_INERT = ['#sidebar', '#page-head', '#kpis', '#view-budget .budget-main', '#budget-side', '.bottom-nav'];
   function setSheetInert(on) {
     for (const sel of SHEET_INERT) {
       const el = document.querySelector(sel);
       if (el) el.inert = on;
     }
+    $('#app').classList.toggle('sheet-open', on);
   }
   sheetMQ.addEventListener('change', () => { if (budget) renderInspector(); });
 
@@ -1694,6 +1752,13 @@
     forgetCrm();
     currentView = 'budget';
     budget = B.create();
+    // Signing in again starts with the details closed and nothing inert. A version choice
+    // still waiting is asked again after signing in (the copy stays on this device).
+    selectedEnv = null;
+    renderInspector();
+    conflictPending = false;
+    conflictLatest = null;
+    if ($('#conflict-dialog').open) $('#conflict-dialog').close();
     $('#app').hidden = true;
     $('.bottom-nav').hidden = true;
     $('#auth').hidden = false;
@@ -1761,8 +1826,16 @@
 
   $('#conflict-mine').addEventListener('click', () => resolveConflict(true));
   $('#conflict-theirs').addEventListener('click', () => resolveConflict(false));
-  // Escape must not dismiss the choice and leave the edits in limbo.
+  // Escape must not dismiss the choice and leave the edits in limbo, and nothing else may:
+  // closed while the choice still waits, the dialog opens again (nothing is sent until then).
   $('#conflict-dialog').addEventListener('cancel', (ev) => ev.preventDefault());
+  $('#conflict-dialog').addEventListener('close', () => {
+    if (!conflictPending) return;
+    setTimeout(() => {
+      const d = $('#conflict-dialog');
+      if (conflictPending && account && !d.open) d.showModal();
+    }, 0);
+  });
 
   $('#auth-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
@@ -1808,23 +1881,29 @@
     revision = res.revision || 0;
     setSync('');
     undoStack.length = 0;
+    conflictPending = false;
+    conflictLatest = null;
     try {
       const pending = JSON.parse(localStorage.getItem(pendingKey()) || 'null');
       if (pending && pending.budget) {
-        const latest = { budget: res.budget, revision, savedAt: res.savedAt };
+        const latest = { budget: res.budget, revision: res.revision || 0, savedAt: res.savedAt };
         budget = B.fromJSON(pending.budget, { trusted: true });
         if (pending.revision === revision) {
           scheduleSave();
           setSync('Sending changes made offline…');
         } else {
-          // Changed elsewhere since: ask instead of throwing either away.
+          // Changed elsewhere since: ask instead of throwing either away. Nothing is sent
+          // until a version is picked, and this copy keeps the revision it was based on,
+          // so the server would refuse it anyway.
+          revision = pending.revision;
           dirty = true;
+          conflictPending = true;
           setTimeout(() => askConflict(latest), 0);
         }
       }
     } catch { /* ignore a damaged copy */ }
     // Create any recurring transactions that came due since the last visit.
-    if (B.applyRecurring(budget, todayISO()) > 0) scheduleSave();
+    settleLoaded();
   }
 
   async function logout() {
@@ -2425,9 +2504,11 @@
     const f = $('#tx-form');
     txSuggestion = null;
     let html = '';
-    // Splits, repeats, scheduled (future) dates and transfers carry no link.
-    // A date in the future only stops new suggestions: an existing link stays.
-    const blocked = f.kind.value === 'transfer' || splitOn || !!editingRule || !!f.repeat.value;
+    // Splits, repeats, scheduled transactions and transfers carry no link. A new transaction
+    // dated in the future is scheduled, so it drops a link too. Editing a saved transaction,
+    // a later date only stops new suggestions: its link stays.
+    const scheduled = !editingTx && !!f.date.value && f.date.value > todayISO();
+    const blocked = f.kind.value === 'transfer' || splitOn || !!editingRule || !!f.repeat.value || scheduled;
     if (blocked) editingDocId = null;
     if (blocked) {
       html = '';
@@ -2929,6 +3010,7 @@
         revision = res.revision || 0;
         // Undo would bring back this device's older copy over the new one.
         undoStack.length = 0;
+        if (B.ensureGroupColors(budget)) scheduleSave();
         render();
         setSync(`Updated from another device at ${new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`);
       }
@@ -3222,17 +3304,39 @@
     if (financeCache && Date.now() - financeCache.at >= (financeCache.docs ? FINANCE_TTL : FINANCE_OFF_TTL)) invalidateFinance();
     return loadFinanceDocs();
   }
-  // Transactions linked to a finance document (for later use: "paid by ...").
-  function linkedTransactions(b, docId) {
-    return b.transactions.filter((t) => t.docId === docId);
-  }
   const partyName = (m) => String((m && (typeof m.party === 'string' ? m.party : m.party && m.party.name)) || '').trim().slice(0, 80);
-  // The best open document for a bank row or a hand-made transaction, or null.
-  // `taken` holds documents already picked in this import.
-  function invoiceSuggestion(tx, taken = new Set()) {
+  // What suggestions come from, worked out once per pass (an import can have hundreds of rows and
+  // a CRM thousands of documents): the open or part-paid documents, less those linked to a
+  // transaction or picked in this import (`taken`). Matching also reads every party's NIF from the
+  // documents it gets, to rule out a row that names another party, so one document for each other
+  // known NIF comes along; paid, linked and taken ones are never suggested.
+  function invoicePool(taken = new Set()) {
     if (!F || !financeCache || !financeCache.docs) return null;
-    const docs = financeCache.docs.filter((d) => usableDoc(d) && !taken.has(d.id) && !linkedTransactions(budget, d.id).length);
-    const found = F.matchInvoice(tx, docs);
+    const skip = new Set(taken);
+    for (const t of budget.transactions) if (t.docId) skip.add(t.docId);
+    const nifOf = (d) => String((d.party && d.party.nif) || '').replace(/\D/g, '');
+    const docs = [];
+    const rest = [];
+    const nifs = new Set();
+    for (const d of financeCache.docs) {
+      if (!usableDoc(d) || d.status === 'void') continue;
+      if ((d.status === 'open' || d.status === 'partial') && !skip.has(d.id)) {
+        docs.push(d);
+        nifs.add(nifOf(d));
+      } else {
+        rest.push(d);
+      }
+    }
+    for (const d of rest) {
+      const nif = nifOf(d);
+      if (nif.length >= 5 && !nifs.has(nif)) { nifs.add(nif); docs.push(d); }
+    }
+    return { docs, skip };
+  }
+  // The best open document for a bank row or a hand-made transaction, or null.
+  function invoiceSuggestion(tx, taken = new Set(), pool = invoicePool(taken)) {
+    if (!pool) return null;
+    const found = F.matchInvoice(tx, pool.docs, { linkedDocIds: pool.skip });
     const best = Array.isArray(found) ? found[0] : found;
     return best && usableDoc(best) ? best : null;
   }
@@ -3403,6 +3507,7 @@
       return;
     }
     const taken = new Set([...csv.docPicks.values()].map((p) => p.id));
+    let pool = null; // built on the first row that needs it, then shared by the others
     const setPayee = (slot, text) => { const td = slot.closest('td'); if (!td) return; if (td.firstChild && td.firstChild.nodeType === 3) td.firstChild.nodeValue = text; else td.insertBefore(document.createTextNode(text), td.firstChild); };
     slots.forEach((slot) => {
       const row = csv.rows[Number(slot.dataset.inv)];
@@ -3421,7 +3526,8 @@
         });
       } else {
         if (row.envelopeId === '__transfer') return; // a transfer between own accounts
-        const m = invoiceSuggestion({ date: row.date, amount: row.amount, payee: row.bankPayee || row.payee, memo: row.note }, taken);
+        if (!pool) pool = invoicePool(taken);
+        const m = invoiceSuggestion({ date: row.date, amount: row.amount, payee: row.bankPayee || row.payee, memo: row.note }, taken, pool);
         if (!m) return;
         slot.innerHTML = invoiceHint(m, false);
         slot.querySelector('button').addEventListener('click', () => {
@@ -3756,7 +3862,8 @@
   // The business starter: groups and envelopes from Finance.businessStarter, none
   // twice (names compared without emoji), with a share of income preset for the taxes.
   const plainName = (n) => String(n).replace(/[^\p{L}\p{N} ]/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
-  const STARTER_PERCENTS = [['iva a entregar', 23], ['seguranca social', 21.4]];
+  // IVA: income is counted with its IVA, so at 23% the IVA inside it is 23/123 of it: 18.7%.
+  const STARTER_PERCENTS = [['iva a entregar', 18.7], ['seguranca social', 21.4]];
   function addBusinessStarter(groups) {
     const key = (n) => plainName(n).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
     for (const g of F.businessStarter) {
@@ -3803,7 +3910,7 @@
         ${F ? `<div id="w-business" ${w.kind === 'business' ? '' : 'hidden'}>
           <div class="templates">${F.businessStarter.map((t) => `<div class="template"><label class="check"><input type="checkbox" data-biz="${esc(t.group)}" ${w.biz.has(t.group) ? 'checked' : ''}><span>${esc(t.group)}</span></label>
             <p>${esc(t.envelopes.join(', '))}</p></div>`).join('')}</div>
-          <p class="hint">"IVA a entregar" starts at 23% of income and "Seguran\u00e7a Social" at 21.4%. Those are usual starting points, not advice: you can change both in each envelope's target.</p></div>` : ''}
+          <p class="hint">"IVA a entregar" starts at 18.7% of income: the IVA included in your income at 23% (23 of every 123). "Seguran\u00e7a Social" starts at 21.4%. Those are usual starting points, not advice: you can change both in each envelope's target.</p></div>` : ''}
         <div class="row"><button type="button" class="btn primary" id="w-next">Create my budget</button><button type="button" class="btn" id="w-back">Back</button></div>`;
       document.querySelectorAll('[data-tpl]').forEach((c) => c.addEventListener('change', () => {
         if (c.checked) w.templates.add(c.dataset.tpl); else w.templates.delete(c.dataset.tpl);
@@ -4668,7 +4775,8 @@
   // token is write-only: sent once when saved, never shown or sent back.
   // Everything the CRM sends is outside text: it goes in with esc() or
   // textContent only, and a document link is used only when it is http(s).
-  const CRM_OFF = { configured: false, url: null, running: false, lastSyncAt: null, lastError: null, documentCount: 0, health: null, healthAt: null, healthError: null };
+  // The server's status shape (GET /api/crm), in its key order.
+  const CRM_OFF = { configured: false, url: null, lastSyncAt: null, lastError: null, skipped: 0, lastWarning: null, documentCount: 0, health: null, healthAt: null, healthError: null, running: false };
   const IVA_PERIOD_KEY = 'envelo.ivaPeriod';
   const IVA_ENV_KEY = 'envelo.ivaEnvelope';
   const PROFIT_BY_KEY = 'envelo.profitBy';
@@ -5008,6 +5116,8 @@
     }
     // The health check failing is not a failed sync: a warning, with the last health known above it.
     if (crm.healthError) lines.push(`<li class="warn">Could not check the sources just now: ${esc(String(crm.healthError))}</li>`);
+    // Documents the last syncs skipped (the CRM sent them in a form Envelo cannot read): a warning too.
+    if (crm.lastWarning) lines.push(`<li class="warn">${esc(String(crm.lastWarning))}</li>`);
     return lines.length ? `<ul class="crm-sources">${lines.join('')}</ul>` : '';
   }
   function renderCrmSettings() {
@@ -5110,6 +5220,13 @@
       alertBox.innerHTML = problems.map((p) => `<p>${esc(p)}</p>`).join('');
     }
     alertBox.hidden = !alertText;
+    // Some documents were skipped: the figures leave them out. Details are in Settings.
+    const warnBox = $('#co-crm-warn');
+    const warnHtml = crm.configured && crm.lastWarning
+      ? '<b>Some documents from the CRM could not be read</b> and are left out here. <button type="button" class="link" data-action="crm-settings">See Settings</button>'
+      : '';
+    if (warnBox.dataset.html !== warnHtml) { warnBox.innerHTML = warnHtml; warnBox.dataset.html = warnHtml; }
+    warnBox.hidden = !warnHtml;
 
     view.dataset.state = state;
     view.setAttribute('aria-busy', String(state === 'loading'));
@@ -5188,7 +5305,11 @@
       const href = safeUrl(doc.url);
       const numHtml = !num ? '<span class="co-muted">No number</span>'
         : href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="Open ${esc(num)} in the CRM">${esc(num)}</a>` : esc(num);
-      const due = r.due_date ? esc(fmtDate(r.due_date)) : `<span class="co-muted">${r.date ? `Issued ${esc(fmtDate(r.date))}` : 'No date'}</span>`;
+      // Without a due date of its own a document is due 30 days after its date (Finance's dueDate).
+      const dueDate = r.dueDate || r.due_date;
+      const due = r.dueAssumed ? '<span class="co-muted">no due date (30 days assumed)</span>'
+        : dueDate ? esc(fmtDate(dueDate))
+          : `<span class="co-muted">${r.date ? `Issued ${esc(fmtDate(r.date))}` : 'No date'}</span>`;
       const badge = r.overdue ? `<span class="co-late">${esc(plural(Number(r.daysOverdue) || 0, 'day'))} overdue</span>` : '';
       const total = Number(doc.total) || 0;
       const of = total > r.outstanding ? `<span class="co-of">of ${esc(eur(total))}</span>` : '';
@@ -5244,13 +5365,14 @@
       <div><dt>IVA deductible on purchases</dt><dd data-k="deductible">${esc(eur(iva.deductible))}</dd></div>
       <div class="co-dl-total"><dt>${due >= 0 ? 'IVA due' : 'IVA to recover'}</dt><dd data-k="due">${esc(eur(Math.abs(due)))}</dd></div>
       <div><dt>Return due</dt><dd>${when(filing)}</dd></div>
-      ${paying ? `<div><dt>Payment due</dt><dd>${when(paying)}</dd></div>` : ''}`;
+      ${paying && due > 0 ? `<div><dt>Payment due</dt><dd>${when(paying)}</dd></div>` : ''}`;
     // Earlier periods not yet past their payment date: what is still due, or a credit to
-    // recover, so these lines and this period's add up to the tile.
+    // recover (or carried over from the period before), so these lines and this period's add
+    // up to the tile. A credit has nothing to pay, so no "pay by".
     const prev = (Array.isArray(iva.previous) ? iva.previous : []).filter((p) => p && Number(p.due));
     const prevLine = (p) => (Number(p.due) > 0
       ? `<p class="co-prev">plus <b>${esc(eur(p.due))}</b> still due for ${esc(periodName(p.start, p.end))} (pay by ${esc(fmtDate(p.paymentDeadline || p.deadline || p.filingDeadline))})</p>`
-      : `<p class="co-prev">less <b>${esc(eur(-p.due))}</b> to recover from ${esc(periodName(p.start, p.end))}</p>`);
+      : `<p class="co-prev">less <b>${esc(eur(-p.due))}</b> ${p.carried ? 'credit carried from' : 'to recover from'} ${esc(periodName(p.start, p.end))}</p>`);
     const rates = (Array.isArray(iva.byRate) ? iva.byRate : []).filter((r) => r && (r.charged || r.deductible));
     $('#co-iva-more').innerHTML = prev.map(prevLine).join('')
       + (prev.length ? `<p class="co-prev co-prev-total" data-k="total">${owing >= 0 ? `<b>${esc(eur(owing))}</b> to pay in all` : `<b>${esc(eur(-owing))}</b> to recover in all`}</p>` : '')
@@ -5316,10 +5438,10 @@
     const has = sh && (sh.sales || sh.fees || sh.refunds);
     $('#co-shopify').innerHTML = has
       ? `<dl class="co-dl co-dl-cols">
-          <div><dt>Sales paid out</dt><dd>${esc(eur(sh.sales))}</dd></div>
+          <div><dt>Sales (before fees and refunds)</dt><dd>${esc(eur(sh.sales))}</dd></div>
           <div><dt>Fees</dt><dd>${esc(eur(-Math.abs(sh.fees)))}</dd></div>
           <div><dt>Refunds</dt><dd>${esc(eur(-Math.abs(sh.refunds)))}</dd></div>
-          <div class="co-dl-total"><dt>Net cash</dt><dd>${esc(eur(Number.isFinite(sh.net) ? sh.net : sh.sales - sh.fees - sh.refunds))}</dd></div>
+          <div class="co-dl-total"><dt>Paid out to your bank</dt><dd>${esc(eur(Number.isFinite(sh.net) ? sh.net : sh.sales - sh.fees - sh.refunds))}</dd></div>
         </dl>`
       : '<p class="co-none">No Shopify payouts in the last 6 months.</p>';
   }

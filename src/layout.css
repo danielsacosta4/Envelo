@@ -192,6 +192,20 @@
   #inspector.sheet.open #inspector-detail { left: 0; right: 0; bottom: 0; max-height: 85vh; padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
   #view-budget .insp-overview { grid-template-columns: minmax(0, 1fr); }
 }
+/* A save that fails while the sheet is open: the error shows above the backdrop, clear of the sheet
+   (beside it from 900px; above it on phones, where the sheet makes room). */
+@media (max-width: 1199px) {
+  #app.sheet-open #error:not([hidden]) {
+    position: fixed; z-index: 62; top: calc(12px + env(safe-area-inset-top)); left: 12px; right: 12px; margin: 0;
+    max-height: calc(40vh - 24px); overflow-y: auto; overscroll-behavior: contain;
+  }
+}
+@media (min-width: 900px) and (max-width: 1199px) {
+  #app.sheet-open #error:not([hidden]) { right: calc(min(380px, 100vw) + 12px); }
+}
+@media (max-width: 899px) {
+  #app.sheet-open #error:not([hidden]) ~ #view-budget #inspector.sheet.open #inspector-detail { max-height: 60vh; }
+}
 #view-budget .side-big { font-size: 44px; overflow-wrap: anywhere; }
 
 /* Inspector contents (both styles; Studio dresses them in studio.css). */
@@ -305,6 +319,11 @@
 @media (prefers-color-scheme: dark) {
   :root[data-style="classic"]:not([data-theme="light"]) .chip.ok { background: var(--chip-ok-bg); color: #161616; }
   :root[data-style="classic"]:not([data-theme="light"]) .chip.neg { color: #161616; }
+}
+/* Print is light whatever the theme (styles.css): the light chips again. */
+@media print {
+  :root[data-theme="dark"][data-style="classic"] .chip.ok, :root[data-style="classic"]:not([data-theme="light"]) .chip.ok { background: #176f49; color: #fff; }
+  :root[data-theme="dark"][data-style="classic"] .chip.neg, :root[data-style="classic"]:not([data-theme="light"]) .chip.neg { color: #fff; }
 }
 @media print { :root[data-style="classic"] #kpis .kpi.rta { transform: none; } }
 @media (min-width: 900px) and (max-width: 1199px) { :root[data-style="classic"] #kpis .kpi.rta .amount { font-size: 28px; } }

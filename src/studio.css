@@ -173,6 +173,11 @@
 :root[data-style="studio"] .icon:hover { background: var(--card-2); }
 :root[data-style="studio"] button:focus-visible, :root[data-style="studio"] .btn:focus-visible, :root[data-style="studio"] summary:focus-visible,
 :root[data-style="studio"] a:focus-visible, :root[data-style="studio"] .file-btn:focus-within { outline: var(--focus-ring); outline-offset: 2px; }
+/* On the coral Ready to Assign card a coral ring would vanish: ink instead (5.8:1 on coral, light and
+   dark). Over-assigned the card is plain again, and the overspent line sits on the card colour:
+   both keep the coral ring (3.1:1 on white, 5.5:1 on the dark card). */
+:root[data-style="studio"] #kpis .kpi.rta:not(.neg) :focus-visible { outline-color: #16171a; }
+:root[data-style="studio"] #kpis .kpi.rta .over-line :focus-visible { outline-color: var(--coral); }
 
 /* Fields */
 :root[data-style="studio"] input, :root[data-style="studio"] select, :root[data-style="studio"] textarea {
@@ -307,6 +312,10 @@
 @media print {
   :root[data-style="studio"], :root[data-style="studio"][data-theme="dark"], :root[data-style="studio"]:not([data-theme="light"]) {
     --paper: #fff; --card: #fff; --card-2: #fff; --field: #fff; --ink: #000; --muted: #444; --rule: #bbb; --edge: #000; --shadow: transparent;
+    /* Status colours dark enough for text on white (4.5:1 or more), and the light theme's fills. */
+    --good: #17744a; --bad: #b3261e; --amber: #8a5a00; --chip-ok-bg: #17744a;
+    --yellow: #fff1bd; --tile: #f6f4ee; --flash: #e3f5eb; --mint: #f1f8f4; --goal-card: #e3f5eb; --loan-card: #ece8fb;
+    --fund-full: #1f8a5b; --fund-partial: #e0a100; --fund-none: #d02a1a;
     color-scheme: light;
   }
 }

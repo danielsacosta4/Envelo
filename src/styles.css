@@ -676,7 +676,33 @@ input.amt.pulse { animation: pulse-in .5s cubic-bezier(.3,1.5,.5,1); }
 .print-title { display: none; }
 @media print {
   @page { margin: 14mm; }
-  :root { --paper: #fff; --card: #fff; --ink: #000; --muted: #444; --rule: #bbb; --edge: #000; --shadow: transparent; }
+  /* A light, high-contrast palette whatever the screen theme. The dark theme's selectors are repeated
+     (same specificity, later in the file) so a dark screen still prints light. Studio: studio.css. */
+  :root, :root[data-theme="dark"], :root:not([data-theme="light"]) {
+    --paper: #fff; --card: #fff; --card-2: #fff; --field: #fff; --ink: #000; --muted: #444; --rule: #bbb; --edge: #000; --shadow: transparent;
+    --good: #17744a; --bad: #b3261e; --amber: #8a5a00; --chip-ok-bg: #17744a;
+    --tile: #fffdf8; --flash: #b6f0cc; --mint: #dcf7eb; --goal-card: #6fdcae; --loan-card: #c9b8ff;
+    --fund-full: #1f8a5b; --fund-partial: #e6a000; --fund-none: #ff5a3c;
+    color-scheme: light;
+  }
+  :root[data-theme="dark"] .gc-0, :root:not([data-theme="light"]) .gc-0 { --gh: #ff8f78; --gr: #ffe6df; }
+  :root[data-theme="dark"] .gc-1, :root:not([data-theme="light"]) .gc-1 { --gh: #8fb8ff; --gr: #e3edff; }
+  :root[data-theme="dark"] .gc-2, :root:not([data-theme="light"]) .gc-2 { --gh: #6fdcae; --gr: #dcf7eb; }
+  :root[data-theme="dark"] .gc-3, :root:not([data-theme="light"]) .gc-3 { --gh: #ffd23f; --gr: #fff6d1; }
+  :root[data-theme="dark"] .gc-4, :root:not([data-theme="light"]) .gc-4 { --gh: #ff9ec4; --gr: #ffe6f0; }
+  :root[data-theme="dark"] .gc-5, :root:not([data-theme="light"]) .gc-5 { --gh: #c9b8ff; --gr: #efeaff; }
+  :root[data-theme="dark"] .gc-6, :root:not([data-theme="light"]) .gc-6 { --gh: #ffb066; --gr: #fff0e0; }
+  :root[data-theme="dark"] .gc-7, :root:not([data-theme="light"]) .gc-7 { --gh: #5fd3d3; --gr: #dcf6f6; }
+  :root[data-theme="dark"] .gc-8, :root:not([data-theme="light"]) .gc-8 { --gh: #b8e35a; --gr: #f1fadc; }
+  :root[data-theme="dark"] .gc-9, :root:not([data-theme="light"]) .gc-9 { --gh: #ff6b6b; --gr: #ffe3e3; }
+  :root[data-theme="dark"] .gc-10, :root:not([data-theme="light"]) .gc-10 { --gh: #ffc2a8; --gr: #fff0e9; }
+  :root[data-theme="dark"] .gc-11, :root:not([data-theme="light"]) .gc-11 { --gh: #7a8cff; --gr: #e6e9ff; }
+  :root[data-theme="dark"] .gc-12, :root:not([data-theme="light"]) .gc-12 { --gh: #a9c9a0; --gr: #eef5ec; }
+  :root[data-theme="dark"] .gc-13, :root:not([data-theme="light"]) .gc-13 { --gh: #e3c896; --gr: #f8f1e2; }
+  :root[data-theme="dark"] .gc-14, :root:not([data-theme="light"]) .gc-14 { --gh: #7fd6ff; --gr: #e2f6ff; }
+  :root[data-theme="dark"] .gc-15, :root:not([data-theme="light"]) .gc-15 { --gh: #e98bf0; --gr: #fae6fc; }
+  :root[data-theme="dark"] .gh, :root:not([data-theme="light"]) .gh { color: #161616; }
+  :root[data-theme="dark"] .gh .tot.neg, :root:not([data-theme="light"]) .gh .tot.neg { color: #8a1a10; }
   body { background: #fff; }
   .topbar, #kpis, .side, #error, .fab, .bottom-nav, .toolbar, .g-act, .fund-cell, .hidden-group, #recap-banner, dialog,
   .layout:not(#view-budget) { display: none !important; }
