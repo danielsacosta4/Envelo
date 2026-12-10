@@ -4734,11 +4734,13 @@
   let financeCache = null; // { at, docs: array | null, failed?: true }
   let financeLoading = null;
   let financeGen = 0; // bumped on sign-out and invalidation: a late answer must not fill the cache
+  let txPool = null; // the transaction form's pool and matcher (txInvoicePool below)
   // Forget what was loaded (after the CRM settings change, a sync, or signing out).
   function invalidateFinance() {
     financeGen++;
     financeCache = null;
     financeLoading = null;
+    txPool = null;
   }
   // Documents whose id could not be saved on a transaction are never offered.
   const usableDoc = (d) => d && typeof d.id === 'string' && B.DOC_ID_RE.test(d.id);
@@ -4828,8 +4830,8 @@
   }
   // The transaction form matches on every typing pause, so it keeps one pool and its matcher (with
   // open credit notes, slow to build for a large CRM) until the documents, the budget (links are
-  // on its transactions: every change goes through scheduleSave) or the day change.
-  let txPool = null;
+  // on its transactions: every change goes through scheduleSave) or the day change. invalidateFinance
+  // drops it with the rest of the documents.
   function txInvoicePool() {
     if (!F || !financeCache || !financeCache.docs) return null;
     const today = todayISO();
