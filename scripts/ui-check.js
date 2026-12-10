@@ -7441,4 +7441,145 @@ check('loan-rate-decimal-point', async (page, ctx) => {
   if (!/^4\.2% a year/.test(text)) throw new Error(`loan rate reads "${text}", expected "4.2% a year ..."`);
 });
 
+// 0.4.2: a new invite link for an email says that the earlier one (still live) stopped working,
+// and the first link says nothing of the kind. A waiting share whose email got an account without
+// the link tells the owner so (served by a mocked /api/shares), without overflowing at 390 px.
+check('invite-link-replaced-and-claimed', async (page, ctx) => {
+  if (ctx.view !== 'settings') return;
+  // Each run makes two links for the shared owner account: a few runs are enough.
+  const pick = `${ctx.style}/${ctx.theme}/${ctx.width}`;
+  if (!['studio/light/1440', 'classic/dark/390', 'studio/dark/390', 'classic/light/1000'].includes(pick)) return;
+  const base = new URL(page.url()).origin;
+  const owner = await shareSetup(base);
+  const email = `relink-${ctx.style}-${ctx.theme}-${ctx.width}@example.com`;
+  const o = await acctPage(page, ctx, owner);
+  try {
+    await o.p.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    await acctView(o.p, 'settings');
+    const dialogText = async () => {
+      await o.p.waitForSelector('#link-dialog[open]', { timeout: 4000 });
+      const text = (await o.p.textContent('#link-dialog')).replace(/\s+/g, ' ').trim();
+      await o.p.click('#link-dialog [data-action="close-dialog"]');
+      await o.p.waitForSelector('#link-dialog[open]', { state: 'detached', timeout: 2000 });
+      return text;
+    };
+    await o.p.fill('#invite-form input[name=email]', email);
+    await o.p.click('#invite-form button[type=submit]');
+    const first = await dialogText();
+    if (/no longer works/i.test(first)) throw new Error(`the first link says an earlier one stopped working: ${first}`);
+    await o.p.waitForSelector(`#invite-list [data-action="new-invite-link"][data-email="${email}"]`, { timeout: 3000 });
+    await o.p.click(`#invite-list [data-action="new-invite-link"][data-email="${email}"]`);
+    const second = await dialogText();
+    if (!second.includes(`The earlier link you made for ${email} no longer works`)) throw new Error(`a new link does not say the earlier one stopped working: ${second}`);
+    // The waiting share of an email someone registered without the link.
+    const claimed = 'claimed-partner@example.com';
+    await o.p.route('**/api/shares', (r) => (r.request().method() !== 'GET' ? r.fallback() : r.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ incoming: [], outgoing: [{ id: 'sh-claimed', owner: SHARE_OWNER, member: claimed, role: 'view', envelopeIds: ['e1'], createdAt: new Date().toISOString(), pending: true, invite: { status: 'waiting', expiresAt: new Date(Date.now() + 864e5).toISOString() }, accountMade: true }] }),
+    })));
+    await o.p.reload();
+    await o.p.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    await acctView(o.p, 'settings');
+    await o.p.waitForFunction((m) => document.getElementById('share-list').textContent.includes(m), claimed, { timeout: 4000 });
+    const row = await o.p.evaluate(() => {
+      const li = document.querySelector('#share-list li');
+      const note = li && li.querySelector('.share-claimed');
+      return { text: note ? note.textContent.replace(/\s+/g, ' ').trim() : '', over: li ? li.scrollWidth - li.clientWidth : -1, page: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+    });
+    if (!/made without your link/.test(row.text) || !/ask whoever runs this Envelo/.test(row.text)) throw new Error(`the waiting share does not warn about the account: "${row.text}"`);
+    if (row.over > 1 || row.page > 1) throw new Error(`the warning overflows (row ${row.over}px, page ${row.page}px)`);
+    if (o.errors.length) throw new Error(`page errors: ${o.errors.join(' | ')}`);
+  } finally {
+    await o.context.close();
+  }
+});
+
+async function main() {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
+  const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  fs.mkdirSync(SHOTS, { recursive: true });
+
+  const reg = await fetch(`${base}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'demo@example.com', password: 'demo-password-1' }),
+  });
+  if (reg.status !== 201) throw new Error(`register failed: ${reg.status}`);
+  const cookie = reg.headers.get('set-cookie').split(';')[0];
+  const [cname, cvalue] = [cookie.slice(0, cookie.indexOf('=')), cookie.slice(cookie.indexOf('=') + 1)];
+  const put = await fetch(`${base}/api/budget`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify(demoBudget({ month: new Date().toISOString().slice(0, 7) })), // the app opens on the current month
+  });
+  if (put.status !== 200) throw new Error(`PUT budget failed: ${put.status} ${await put.text()}`);
+
+  const browser = await chromium.launch(chromiumPath ? { executablePath: chromiumPath } : {});
+  let failures = 0;
+  let passes = 0;
+  const report = (ok, label, err) => {
+    if (ok) { passes++; console.log(`ok   ${label}`); } else { failures++; console.log(`FAIL ${label}: ${err && err.message || err}`); }
+  };
+
+  try {
+    for (const style of STYLES) {
+      for (const theme of THEMES) {
+        for (const width of WIDTHS) {
+          const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: DSF });
+          await context.addCookies([{ name: cname, value: cvalue, url: base }]);
+          await context.addInitScript(([s, t]) => {
+            try { localStorage.setItem('envelo.style', s); localStorage.setItem('envelo.theme', t); } catch { /* ignore */ }
+          }, [style, theme]);
+          const page = await context.newPage();
+          const errors = [];
+          page.on('pageerror', (e) => errors.push(e.message));
+          await page.goto(base + '/');
+          await page.waitForSelector('[data-view="budget"]', { state: 'attached' });
+          await page.waitForTimeout(500);
+
+          for (const view of VIEWS) {
+            const ctx = { style, theme, width, view };
+            const tag = `${style}/${theme}/${width}/${view}`;
+            await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+            const clicked = await page.evaluate((v) => {
+              const els = [...document.querySelectorAll(`[data-view="${v}"]`)];
+              const el = els.find((e) => e.offsetParent !== null) || els[0];
+              if (el) el.click();
+              return !!el;
+            }, view);
+            if (!clicked) throw new Error(`no [data-view="${view}"] element to open ${tag}`);
+            const shown = await page.waitForFunction(
+              (v) => { const el = document.getElementById(`view-${v}`); return !!el && !el.hidden; }, view, { timeout: 3000 },
+            ).then(() => true, () => false);
+            if (!shown) throw new Error(`view "${view}" did not become visible (${tag})`);
+            await page.waitForTimeout(250);
+            await page.screenshot({ path: path.join(SHOTS, `${style}-${theme}-${width}-${view}.png`) });
+            for (const c of checks.filter((k) => !process.env.ONLY || process.env.ONLY.split(",").includes(k.name))) {
+              try { await c.fn(page, ctx); report(true, `${c.name} ${tag}`); } catch (err) { report(false, `${c.name} ${tag}`, err); }
+            }
+          }
+          report(errors.length === 0, `no-page-errors ${style}/${theme}/${width}`, new Error(errors.join(' | ')));
+          await context.close();
+        }
+      }
+    }
+  } finally {
+    await browser.close();
+    await new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+  console.log(`\n${passes} ok, ${failures} failed`);
+  process.exit(failures ? 1 : 0);
+}
+
+// 0.4.2 LOANS (VIS-19): the loan's rate is written with a decimal point like every other number ("4.2%", not "4,2%").
+check('loan-rate-decimal-point', async (page, ctx) => {
+  if (ctx.view !== 'loans' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  const text = await page.$eval('#loan-list .loan-head .hint', (el) => el.textContent.trim());
+  if (!/^4\.2% a year/.test(text)) throw new Error(`loan rate reads "${text}", expected "4.2% a year ..."`);
+});
+
 main().catch((err) => { console.error(err); process.exit(1); });

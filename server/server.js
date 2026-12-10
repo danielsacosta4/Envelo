@@ -943,6 +943,10 @@ function createApp({
       const inv = db.invites.find((i) => i.by === sh.owner && i.email === sh.member);
       out.pending = true;
       out.invite = inv && inviteLive(inv) ? { status: 'waiting', expiresAt: new Date(inv.expires).toISOString() } : { status: 'expired' };
+      // Someone made an account for this email without the owner's link: it
+      // may not be theirs, and a share made again would go to it at once.
+      // (Sharing already tells the owner whether an account exists.)
+      if (db.users[sh.member]) out.accountMade = true;
     }
     return out;
   }
@@ -1638,11 +1642,14 @@ function createApp({
     return db.invites.find((i) => i.hash === hash && inviteLive(i)) || null;
   }
   const pendingShareFor = (inv) => db.shares.some((sh) => sh.pending && sh.owner === inv.by && sh.member === inv.email);
-  // Makes a new link and returns { path, url, expiresAt }: the only time the
-  // token is seen. url is only known when PUBLIC_ORIGIN is set.
+  // Makes a new link and returns { path, url, expiresAt, replaced }: the only
+  // time the token is seen. url is only known when PUBLIC_ORIGIN is set;
+  // replaced says that this sender's earlier link for the email, still live
+  // until now, stopped working.
   function addInvite(email, by) {
     const token = crypto.randomBytes(32).toString('base64url');
     const expires = Date.now() + INVITE_MS;
+    const replaced = db.invites.some((i) => i.email === email && i.by === by && inviteLive(i));
     db.invites = db.invites.filter((i) => !(i.email === email && i.by === by));
     // Over the sender's cap: their expired links go first, then their oldest.
     const mine = db.invites.filter((i) => i.by === by);
@@ -1653,7 +1660,7 @@ function createApp({
     }
     db.invites.push({ hash: sha256(token), email, by, at: new Date().toISOString(), expires });
     const linkPath = `/?invite=${token}`;
-    return { path: linkPath, url: ownOrigin ? ownOrigin + linkPath : null, expiresAt: new Date(expires).toISOString() };
+    return { path: linkPath, url: ownOrigin ? ownOrigin + linkPath : null, expiresAt: new Date(expires).toISOString(), replaced };
   }
   // Using a link: the sender's shares that wait for this email are attached,
   // and the link is gone.

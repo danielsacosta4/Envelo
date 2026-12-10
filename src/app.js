@@ -1903,6 +1903,7 @@
     $('#link-body').innerHTML = `<h2>Invite link</h2>
       <p>Send this link to <strong>${esc(email)}</strong>. ${sharing ? 'Opening it lets them create their account (or sign in) with that email and see the envelopes you shared.' : 'Opening it lets them create an account on this Envelo with that email.'}
         Envelo sends no emails: copy the link into a message to them.</p>
+      ${inv.replaced ? `<p class="link-replaced"><strong>The earlier link you made for ${esc(email)} no longer works.</strong> If you already sent it, send this one instead.</p>` : ''}
       <div class="row grow-row"><label>Link <input type="text" id="link-url" readonly value="${esc(url)}"></label>
         <button type="button" class="btn primary" id="link-copy">Copy</button></div>
       <p class="hint">It works once, only for ${esc(email)}${until ? `, until ${esc(until)}` : ''}. It is only shown now: if it gets lost, make a new link.</p>
@@ -4287,7 +4288,9 @@
       const waiting = sh.pending ? `<div class="tx-meta">${sh.invite && sh.invite.status === 'waiting'
         ? `Waiting for them to open the invite link${sh.invite.expiresAt ? ` (works until ${esc(inviteUntil(sh.invite.expiresAt))})` : ''}`
         : 'The invite link expired: send them a new one'}
-        <button type="button" class="icon-text" data-action="new-invite-link" data-email="${esc(sh.member)}">New link</button></div>` : '';
+        <button type="button" class="icon-text" data-action="new-invite-link" data-email="${esc(sh.member)}">New link</button></div>${sh.accountMade
+        ? `<div class="tx-meta share-claimed"><strong>An account for this email was made without your link.</strong> If it is theirs, they see the envelopes once they open your link while signed in.
+          If you are not sure it is theirs, don't stop and share again (a new share goes to that account at once): ask whoever runs this Envelo.</div>` : ''}` : '';
       return `<li>
         <div class="tx-meta">${sh.role === 'edit' ? 'Can add spending and money' : 'Can see'} · ${envs.length} envelope${envs.length === 1 ? '' : 's'}</div>
         <div><button type="button" class="env-link" data-action="edit-share" data-id="${esc(sh.id)}">${esc(sh.member)}</button></div>

@@ -3453,3 +3453,62 @@ test('a sender over the invite cap loses an expired link before a live one', asy
     await s.close();
   }
 });
+
+test('a new link says when it replaced a live one, so the sender knows the earlier link stopped working', async () => {
+  const s = await start({ registration: 'invite' });
+  try {
+    const owner = client(s.base);
+    await owner('POST', '/api/register', { email: 'owner@example.com', password: 'longenough1' });
+    await owner('PUT', '/api/budget', sampleBudget());
+    const first = await owner('POST', '/api/invites', { email: 'partner@example.com' });
+    assert.equal(first.body.replaced, false);
+    // Sharing with the same email makes a new link: the one from Settings ends.
+    const shared = await owner('POST', '/api/shares', { member: 'partner@example.com', envelopeIds: ['e1'] });
+    assert.equal(shared.body.invite.replaced, true);
+    assert.equal((await client(s.base)('POST', '/api/invites/check', { invite: inviteToken(first.body) })).status, 403);
+    const again = await owner('POST', '/api/invites', { email: 'partner@example.com' });
+    assert.equal(again.body.replaced, true);
+    // Another sender's link, or an expired one of the same sender, is not replaced.
+    const token = fs.readFileSync(path.join(s.dataDir, 'admin.token'), 'utf8');
+    const admin = await fetch(`${s.base}/api/admin/invite`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Token': token }, body: JSON.stringify({ email: 'partner@example.com' }) });
+    assert.equal((await admin.json()).replaced, false);
+    const realNow = Date.now;
+    try {
+      const later = realNow() + 15 * 864e5;
+      Date.now = () => later;
+      assert.equal((await owner('POST', '/api/invites', { email: 'partner@example.com' })).body.replaced, false);
+    } finally {
+      Date.now = realNow;
+    }
+  } finally {
+    await s.close();
+  }
+});
+
+test('the owner of a waiting share is told when an account for its email was made without the link', async () => {
+  const s = await start(); // open sign-up: anyone can register any email
+  try {
+    const owner = client(s.base);
+    await owner('POST', '/api/register', { email: 'owner@example.com', password: 'longenough1' });
+    await owner('PUT', '/api/budget', sampleBudget());
+    const made = await owner('POST', '/api/shares', { member: 'partner@example.com', envelopeIds: ['e1'] });
+    assert.equal(made.body.share.pending, true);
+    assert.equal(made.body.share.accountMade, undefined);
+    const squatter = client(s.base);
+    assert.equal((await squatter('POST', '/api/register', { email: 'partner@example.com', password: 'longenough1' })).status, 201);
+    const out = (await owner('GET', '/api/shares')).body.outgoing[0];
+    assert.equal(out.pending, true);
+    assert.equal(out.accountMade, true);
+    // Still nothing for that account, and nothing about it once the share is live.
+    assert.deepEqual((await squatter('GET', '/api/shares')).body.incoming, []);
+    const partner = client(s.base);
+    await partner('POST', '/api/login', { email: 'partner@example.com', password: 'longenough1' });
+    assert.equal((await partner('POST', '/api/invites/accept', { invite: inviteToken(made.body.invite) })).status, 200);
+    const live = (await owner('GET', '/api/shares')).body.outgoing[0];
+    assert.equal(live.pending, undefined);
+    assert.equal(live.accountMade, undefined);
+    assert.equal((await partner('GET', '/api/shares')).body.incoming[0].accountMade, undefined);
+  } finally {
+    await s.close();
+  }
+});
