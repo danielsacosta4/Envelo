@@ -1,11 +1,12 @@
 {
   "name": "envelo",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "description": "Self-hosted envelope budgeting with accounts, targets and reports",
   "scripts": {
     "start": "node server/server.js",
     "ui": "node scripts/ui-check.js",
+    "shots": "node scripts/readme-shots.js",
     "test": "node --test test/budget.test.js test/server.test.js test/actual-import.test.js test/loans.test.js test/bank-csv.test.js test/cli.test.js test/install.test.js test/fake-crm.test.js test/finance.test.js"
   },
   "license": "UNLICENSED"
