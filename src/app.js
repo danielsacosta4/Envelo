@@ -2620,7 +2620,12 @@
   let receiptDraft = null; // { blob, url, kind: 'image'|'pdf', name } waiting to be uploaded
   let receiptKeep = null; // { id, type, name } already on the transaction being edited
   let editingRule = null; // id of the scheduled transaction being edited
-  let editingRefund = false; // the edited transaction is money in with an envelope: it shows as Income with its envelope
+  // The edited transaction is money in (income, or a refund: money in with an
+  // envelope). It shows as Income with an envelope picker whose "None" sends
+  // it to Ready to Assign; picking an envelope makes it a refund.
+  let editingMoneyIn = false;
+  let moneyInNone = false; // "None" is picked
+  const NONE_OPTION = '<option value="" data-none>None: income to Ready to Assign</option>';
   let txInvoiceTimer = null;
   const LAST_ACCOUNT = 'envelo.lastAccount';
 
@@ -2628,7 +2633,7 @@
     editingTx = null;
     editingRule = null;
     editingNoEnvelope = false;
-    editingRefund = false;
+    editingMoneyIn = false;
     editingDocId = null;
     const f = $('#tx-form');
     f.reset();
@@ -2706,19 +2711,26 @@
   document.querySelectorAll('input[name="kind"]').forEach((r) => r.addEventListener('change', () => { if (splitOn) stopSplit(); syncKind(); }));
   $('#tx-account').addEventListener('change', syncKind);
   $('#tx-to').addEventListener('change', syncKind);
-  $('#tx-envelope').addEventListener('change', () => { envTouched = true; });
+  $('#tx-envelope').addEventListener('change', () => { envTouched = true; moneyInNone = $('#tx-envelope').value === ''; });
   function syncKind() {
     const kind = document.querySelector('input[name="kind"]:checked').value;
     const from = $('#tx-account').value;
     const to = $('#tx-to').value;
-    // Envelopes apply to spending in on-budget accounts, to a refund being
-    // edited (money in that goes back into its envelope), and to transfers
+    // Envelopes apply to spending in on-budget accounts, to money in being
+    // edited (an envelope makes it a refund, "None" income), and to transfers
     // that move money out of the budget into an off-budget account.
-    const needsEnvelope = kind === 'spend' || (kind === 'income' && editingRefund)
+    const moneyIn = kind === 'income' && editingMoneyIn;
+    const needsEnvelope = kind === 'spend' || moneyIn
       ? B.isOnBudget(budget, from)
       : kind === 'transfer' && !!to && B.transferNeedsEnvelope(budget, from, to);
+    // The page redrew the envelope list: give "None" back, as it was picked.
+    const sel = $('#tx-envelope');
+    if (editingMoneyIn && !sel.querySelector('option[data-none]')) {
+      sel.insertAdjacentHTML('afterbegin', NONE_OPTION);
+      if (moneyInNone) sel.value = '';
+    }
     $('#tx-envelope-field').hidden = !needsEnvelope || splitOn;
-    $('#tx-envelope').required = needsEnvelope && !splitOn && !editingNoEnvelope;
+    sel.required = needsEnvelope && !splitOn && !editingNoEnvelope && !moneyIn;
     $('#split-toggle').hidden = !(kind === 'spend' && B.isOnBudget(budget, from)) || splitOn;
     $('#split-box').hidden = !splitOn;
     $('#tx-to-field').hidden = kind !== 'transfer';
@@ -2930,10 +2942,16 @@
     // Money out of a budget account without an envelope (a negative starting
     // balance or adjustment) can stay without one.
     editingNoEnvelope = !main.transferId && !main.envelopeId && main.amount < 0;
-    // A refund is money in: it shows as Income, with the envelope it goes back to.
-    editingRefund = kind === 'refund';
+    // Money in shows as Income: a refund with the envelope it goes back to,
+    // income with "None" (Ready to Assign). Either can become the other.
+    editingMoneyIn = kind === 'refund' || kind === 'income';
+    moneyInNone = !main.envelopeId;
     renderEnvelopeOptions({ include: main.envelopeId, noEnvelope: editingNoEnvelope });
-    { const radio = f.querySelector(`input[name="kind"][value="${CSS.escape(editingRefund ? 'income' : String(kind))}"]`); if (radio) radio.checked = true; }
+    if (editingMoneyIn) {
+      $('#tx-envelope').insertAdjacentHTML('afterbegin', NONE_OPTION);
+      if (moneyInNone) f.envelopeId.value = '';
+    }
+    { const radio = f.querySelector(`input[name="kind"][value="${CSS.escape(kind === 'refund' ? 'income' : String(kind))}"]`); if (radio) radio.checked = true; }
     f.date.value = main.date;
     f.payee.value = main.payee || '';
     f.amount.value = B.toInput(Math.abs(legs.reduce((s, l) => s + l.amount, 0)));
@@ -2959,9 +2977,9 @@
     ev.preventDefault();
     const f = ev.target;
     if (txInvoiceTimer) syncTxInvoice();
-    // A refund being edited stays money in with its envelope while Income is picked
-    // in a budget account.
-    const kind = f.kind.value === 'income' && editingRefund && !$('#tx-envelope-field').hidden ? 'refund' : f.kind.value;
+    // Money in being edited (Income picked, in a budget account): an envelope
+    // makes it a refund, "None" income for Ready to Assign.
+    const kind = f.kind.value === 'income' && editingMoneyIn && !$('#tx-envelope-field').hidden && f.envelopeId.value ? 'refund' : f.kind.value;
     const cents = B.parseMoney(f.amount.value);
     const err = $('#tx-error');
     err.hidden = true;

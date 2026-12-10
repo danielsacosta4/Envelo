@@ -3553,6 +3553,46 @@ check('edit-split-from-second-line', async (page, ctx) => {
   }
 });
 
+// C1, review round 1: money in can move between an envelope and Ready to Assign from the
+// drawer (a salary filed in an envelope by mistake), both ways, keeping all its history.
+check('edit-refund-to-income', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  const HISTORY = { importKey: 'bank:inflow-test', reconciled: true, receiptId: 'rcpt-inflow-test', receiptType: 'pdf', receiptName: 'payslip.pdf', docId: 'moloni:FT 26/284', createdBy: 'partner@example.com' };
+  const lost = (t) => Object.keys(HISTORY).filter((k) => t[k] !== HISTORY[k]);
+  let envId = null;
+  try {
+    await withExtraTransactions(page, (b) => {
+      const chk = b.accounts.find((a) => a.name === 'Checking');
+      envId = b.envelopes.find((e) => !e.hidden && !e.inbox).id;
+      b.transactions.push({ id: 'inflow-test', date: isoDay(0), payee: 'Salary', note: '', amount: 200000, accountId: chk.id, envelopeId: envId, ...HISTORY });
+    });
+    await editTxById(page, 'inflow-test');
+    await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+    const none = await page.$$eval('#tx-envelope option', (os) => os.filter((o) => o.value === '').map((o) => o.textContent));
+    if (none.length !== 1 || !/Ready to Assign/.test(none[0])) throw new Error(`no "income to Ready to Assign" choice: ${JSON.stringify(none)}`);
+    await page.selectOption('#tx-envelope', '');
+    await page.click('#tx-submit');
+    const asIncome = await waitSaved(mock, (b) => b.transactions.some((t) => t.id === 'inflow-test' && !t.envelopeId));
+    const t = asIncome.transactions.find((x) => x.id === 'inflow-test');
+    if (t.amount !== 200000) throw new Error(`saved as ${t.amount}`);
+    if (lost(t).length) throw new Error(`refund -> income lost ${lost(t).join(', ')}`);
+    // And back: income opens with "None" picked; picking an envelope makes it a refund.
+    await editTxById(page, 'inflow-test');
+    await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+    const form = await txFormState(page);
+    if (form.kind !== 'income' || !form.envelopeShown || form.envelopeId !== '') throw new Error(`income opens as ${JSON.stringify(form)}`);
+    await page.selectOption('#tx-envelope', envId);
+    await page.click('#tx-submit');
+    const asRefund = await waitSaved(mock, (b) => b.transactions.some((x) => x.id === 'inflow-test' && x.envelopeId === envId));
+    const r = asRefund.transactions.find((x) => x.id === 'inflow-test');
+    if (r.amount !== 200000) throw new Error(`refund saved as ${r.amount}`);
+    if (lost(r).length) throw new Error(`income -> refund lost ${lost(r).join(', ')}`);
+  } finally {
+    await mock.done();
+  }
+});
+
 // I11: a transfer can repeat (a loan repayment every month).
 check('schedule-repeating-transfer', async (page, ctx) => {
   if (!MATCH_ONCE(ctx)) return;

@@ -1446,3 +1446,24 @@ test('a monthly transfer rule makes both halves of each transfer', () => {
   assert.equal(b.recurring[0].toAccountId, van.id);
   assert.equal(b.recurring[0].amount, 30000);
 });
+
+test('a refund can become income for Ready to Assign and back, keeping its history', () => {
+  const { b, chk, shop } = everyKind();
+  const history = { importKey: 'bank:salary', reconciled: true, receiptId: 'r-1', receiptType: 'pdf', receiptName: 'payslip.pdf', docId: 'moloni:FT 26/284', createdBy: 'partner@example.com' };
+  b.transactions.push({ id: 'salary', date: '2026-10-13', payee: 'Salary', note: '', amount: 200000, envelopeId: shop.id, accountId: chk.id, ...history });
+  const rta = B.readyToAssign(b, '2026-10');
+  const shopBefore = B.envelopeStatus(b, shop.id, '2026-10').available;
+  const fields = { date: '2026-10-13', payee: 'Salary', amount: 200000, accountId: chk.id };
+  const income = B.updateTransaction(b, 'salary', { ...fields, kind: 'income', envelopeId: '' });
+  assert.equal(income.amount, 200000);
+  assert.equal(income.envelopeId, null);
+  for (const [k, v] of Object.entries(history)) assert.equal(income[k], v, k);
+  assert.equal(B.readyToAssign(b, '2026-10'), rta + 200000);
+  assert.equal(B.envelopeStatus(b, shop.id, '2026-10').available, shopBefore - 200000);
+  const refund = B.updateTransaction(b, 'salary', { ...fields, kind: 'refund', envelopeId: shop.id });
+  assert.equal(refund.amount, 200000);
+  assert.equal(refund.envelopeId, shop.id);
+  for (const [k, v] of Object.entries(history)) assert.equal(refund[k], v, k);
+  assert.equal(B.readyToAssign(b, '2026-10'), rta);
+  assert.deepEqual(B.validateBudget(b), []);
+});
