@@ -1133,16 +1133,20 @@
   // Money income through the end of `month`, minus everything assigned through `month`.
   // Negative means you have assigned more than you have.
   function readyToAssign(b, month) {
-    const income = b.transactions
-      .filter((t) => monthOf(t.date) <= month && countsAsIncome(b, t))
-      .reduce((sum, t) => sum + t.amount, 0);
+    return readyIn(ledgerIndex(b), month);
+  }
+
+  function readyIn(ix, month) {
+    const b = ix.b;
+    let income = 0;
+    for (const t of b.transactions) if (monthOf(t.date) <= month && countsAsIncome(b, t)) income += t.amount;
     let assigned = 0;
     for (const m of Object.keys(b.assignments)) {
       if (m <= month) for (const v of Object.values(b.assignments[m])) assigned += v;
     }
     // Overspending from earlier months is taken from Ready to Assign.
     let overspent = 0;
-    for (const env of b.envelopes) overspent += envelopeLedger(b, env, month).absorbed;
+    for (const env of b.envelopes) overspent += ix.ledger(env, month).absorbed;
     return income - assigned - overspent;
   }
 
@@ -1170,44 +1174,115 @@
     return !!env && (!!env.inbox || INBOX_NAME.test(env.name));
   }
 
-  function envelopeLedger(b, env, month) {
-    const activity = new Map();
-    for (const t of b.transactions) {
-      if (t.envelopeId !== env.id) continue;
-      const m = monthOf(t.date);
-      if (m <= month) activity.set(m, (activity.get(m) || 0) + t.amount);
-    }
-    const first = firstMonth(b);
-    const inbox = isInbox(env);
-    let end = 0;
-    let absorbed = 0;
-    let start = 0;
-    let assigned = 0;
-    let act = 0;
-    for (let m = first && first < month ? first : month; m <= month; m = shiftMonth(m, 1)) {
-      start = end;
+  // The ledger behind every month figure, built for one call and dropped when
+  // it returns (nothing is cached between calls, so a change to the budget
+  // never meets an old index). One pass over the transactions sums each
+  // envelope's activity per month; each envelope is then walked forward once
+  // from the budget's first month, and every month asked for reads its row.
+  // A month view costs one pass plus envelopes x months, instead of a pass per
+  // envelope per month.
+  //   ix.ledger(env, month) -> { carryover, assigned, activity, available, absorbed }
+  //   ix.find(id)           -> the envelope b.envelopes.find would return
+  //   ix.income(month)      -> monthIncome(b, month), once per month
+  //   ix.forget(id)         -> walk envelope `id` again (its assignment changed)
+  // `only`: the one envelope id the caller will ask about, to skip the rest.
+  const ALL_ENVELOPES = {};
+  function ledgerIndex(b, only = ALL_ENVELOPES) {
+    let activity = null; // envelope id -> Map(month -> sum of its transactions)
+    let first = null;
+    let byId = null;
+    const walked = []; // the months every walk visits: `first`, then shiftMonth by shiftMonth
+    const reached = new Map(); // month -> how many of `walked` its walk visits
+    const walks = new Map(); // envelope -> { end, absorbed, rows, inbox, activity }
+    const incomes = new Map();
+    const load = () => {
+      activity = new Map();
+      for (const t of b.transactions) {
+        if (only !== ALL_ENVELOPES && t.envelopeId !== only) continue;
+        const m = monthOf(t.date);
+        let row = activity.get(t.envelopeId);
+        if (!row) activity.set(t.envelopeId, (row = new Map()));
+        row.set(m, (row.get(m) || 0) + t.amount);
+      }
+      first = firstMonth(b);
+      if (first) walked.push(first);
+    };
+    // The walk up to `month` stops at the first month after it.
+    const reach = (month) => {
+      let n = reached.get(month);
+      if (n === undefined) {
+        for (n = 0; ; n++) {
+          if (n === walked.length) walked.push(shiftMonth(walked[n - 1], 1));
+          if (walked[n] > month) break;
+        }
+        reached.set(month, n);
+      }
+      return n;
+    };
+    const fresh = (env) => ({ end: 0, absorbed: 0, rows: [], inbox: isInbox(env), activity: activity.get(env.id) });
+    // One month of an envelope's walk.
+    const step = (env, w, m) => {
+      let start = w.end;
       if (start < 0 && !env.carryOverspending) {
-        absorbed += -start;
+        w.absorbed += -start;
         start = 0;
       }
-      assigned = assignedIn(b, m, env.id);
-      act = activity.get(m) || 0;
-      end = start + assigned + act;
-      if (inbox && end < 0) {
-        absorbed += -end;
+      const assigned = assignedIn(b, m, env.id);
+      const act = (w.activity && w.activity.get(m)) || 0;
+      let end = start + assigned + act;
+      if (w.inbox && end < 0) {
+        w.absorbed += -end;
         end = 0;
       }
-    }
-    return { carryover: start, assigned, activity: act, available: end, absorbed };
+      w.end = end;
+      return { carryover: start, assigned, activity: act, available: end, absorbed: w.absorbed };
+    };
+    return {
+      b,
+      ledger(env, month) {
+        if (!activity) load();
+        if (!(first && first < month)) {
+          // Up to the budget's first month the walk is just this month.
+          const w = fresh(env);
+          let row = { carryover: 0, assigned: 0, activity: 0, available: 0, absorbed: 0 };
+          for (let m = month; m <= month; m = shiftMonth(m, 1)) row = step(env, w, m);
+          return row;
+        }
+        const n = reach(month);
+        let w = walks.get(env);
+        if (!w) walks.set(env, (w = fresh(env)));
+        while (w.rows.length < n) w.rows.push(step(env, w, walked[w.rows.length]));
+        return w.rows[n - 1];
+      },
+      find(id) {
+        if (!byId) {
+          byId = new Map();
+          for (const e of b.envelopes) if (!byId.has(e.id)) byId.set(e.id, e);
+        }
+        return byId.get(id);
+      },
+      income(month) {
+        if (!incomes.has(month)) incomes.set(month, monthIncome(b, month));
+        return incomes.get(month);
+      },
+      forget(id) {
+        for (const env of walks.keys()) if (env.id === id) walks.delete(env);
+      },
+    };
   }
 
   function envelopeStatus(b, envId, month) {
-    const env = b.envelopes.find((e) => e.id === envId);
+    return statusIn(ledgerIndex(b, envId), envId, month);
+  }
+
+  function statusIn(ix, envId, month) {
+    const b = ix.b;
+    const env = ix.find(envId);
     if (!env) throw new Error('Unknown envelope.');
 
-    const { carryover, assigned, activity: activityThisMonth, available } = envelopeLedger(b, env, month);
+    const { carryover, assigned, activity: activityThisMonth, available } = ix.ledger(env, month);
     const target = envTarget(env);
-    const need = target ? targetNeed(target, month, carryover, assigned, target.type === 'percent' ? monthIncome(b, month) : 0) : null;
+    const need = target ? targetNeed(target, month, carryover, assigned, target.type === 'percent' ? ix.income(month) : 0) : null;
     let progress = null;
     if (target) {
       const goalAmount = ['monthly', 'weekly', 'percent'].includes(target.type) ? need.monthAmount : target.amount;
@@ -1262,14 +1337,16 @@
   // Assign what each underfunded target needs, in order, while Ready to Assign
   // has money. Returns the total assigned.
   function fundAllTargets(b, month) {
-    let left = readyToAssign(b, month);
+    const ix = ledgerIndex(b);
+    let left = readyIn(ix, month);
     let total = 0;
     for (const env of b.envelopes) {
       if (left <= 0) break;
-      const st = envelopeStatus(b, env.id, month);
+      const st = statusIn(ix, env.id, month);
       if (!st.underfunded || st.hidden) continue;
       const give = Math.min(st.needed, left);
       setAssigned(b, month, env.id, st.assigned + give);
+      ix.forget(env.id);
       left -= give;
       total += give;
     }
@@ -1277,15 +1354,20 @@
   }
 
   function monthView(b, month) {
+    return viewIn(ledgerIndex(b), month);
+  }
+
+  function viewIn(ix, month) {
+    const b = ix.b;
     const groups = new Map();
     for (const env of b.envelopes) {
-      const status = envelopeStatus(b, env.id, month);
+      const status = statusIn(ix, env.id, month);
       if (!groups.has(status.group)) groups.set(status.group, []);
       groups.get(status.group).push(status);
     }
     return {
       month,
-      readyToAssign: readyToAssign(b, month),
+      readyToAssign: readyIn(ix, month),
       underfunded: [...groups.values()].flat().reduce((sum, e) => sum + (e.hidden ? 0 : e.needed || 0), 0),
       groups: [...groups].map(([name, envelopes]) => ({ name, envelopes })),
     };
@@ -1636,9 +1718,10 @@
     const pace = days / Math.max(1, day);
     let spent = 0;
     const atRisk = [];
+    const ix = ledgerIndex(b);
     for (const env of b.envelopes) {
       if (isHidden(b, env)) continue;
-      const st = envelopeStatus(b, env.id, month);
+      const st = statusIn(ix, env.id, month);
       const out = Math.max(0, -st.activity);
       spent += out;
       if (out === 0) continue;
@@ -1685,10 +1768,11 @@
   // Uses the average assigned over the last 3 months.
   function targetForecasts(b, month) {
     const out = [];
+    const ix = ledgerIndex(b);
     for (const env of b.envelopes) {
       const t = envTarget(env);
       if (!t || !['balance', 'byDate'].includes(t.type) || isHidden(b, env)) continue;
-      const st = envelopeStatus(b, env.id, month);
+      const st = statusIn(ix, env.id, month);
       const remaining = t.amount - st.available;
       let assigned = 0;
       for (let k = 0; k < 3; k++) assigned += assignedIn(b, shiftMonth(month, -k), env.id);
@@ -1762,9 +1846,14 @@
 
   // What the goal's money adds up to at the end of `month`.
   function goalValue(b, goal, month) {
+    return goalValueIn(ledgerIndex(b), goal, month);
+  }
+
+  function goalValueIn(ix, goal, month) {
+    const b = ix.b;
     const end = monthEnd(month);
     if (goal.source === 'envelopes') {
-      return goal.ids.reduce((sum, id) => (b.envelopes.some((e) => e.id === id) ? sum + envelopeStatus(b, id, month).available : sum), 0);
+      return goal.ids.reduce((sum, id) => (b.envelopes.some((e) => e.id === id) ? sum + ix.ledger(ix.find(id), month).available : sum), 0);
     }
     const ids = goal.source === 'accounts' ? new Set(goal.ids) : null;
     let sum = 0;
@@ -1776,7 +1865,8 @@
   function goalStatus(b, goal, month, historyMonths = 12) {
     const months = [];
     for (let k = historyMonths - 1; k >= 0; k--) months.push(shiftMonth(month, -k));
-    const history = months.map((m) => ({ month: m, value: goalValue(b, goal, m) }));
+    const ix = ledgerIndex(b);
+    const history = months.map((m) => ({ month: m, value: goalValueIn(ix, goal, m) }));
     const value = history[history.length - 1].value;
     const progress = Math.max(0, Math.min(1, value / goal.amount));
     const remaining = Math.max(0, goal.amount - value);
@@ -1868,7 +1958,8 @@
     const r = report(b, month, 2);
     const income = r.income[1];
     const spending = r.spending[1];
-    const view = monthView(b, month);
+    const ix = ledgerIndex(b);
+    const view = viewIn(ix, month);
     const envs = view.groups.flatMap((g) => g.envelopes);
     const assigned = envs.reduce((s, e) => s + e.assigned, 0);
     const overspent = envs.filter((e) => e.available < 0).map((e) => {
@@ -1882,7 +1973,7 @@
       let spent = 0;
       for (let k = 0; k < 4; k++) {
         const m = shiftMonth(month, -k);
-        const st = envelopeStatus(b, env.id, m);
+        const st = statusIn(ix, env.id, m);
         if (st.available < 0) count++;
         if (k < 3) spent -= st.activity;
       }
@@ -1897,8 +1988,8 @@
     const txs = b.transactions.filter((t) => monthOf(t.date) === month && t.envelopeId && t.amount < 0);
     const biggest = txs.sort((x, y) => x.amount - y.amount)[0] || null;
     const goals = [...(b.goals || []), ...envelopeGoals(b)].map((g) => {
-      const now = goalValue(b, g, month);
-      const before = goalValue(b, g, prev);
+      const now = goalValueIn(ix, g, month);
+      const before = goalValueIn(ix, g, prev);
       return { id: g.id, name: g.name, now, change: now - before, amount: g.amount, progress: Math.max(0, Math.min(1, now / g.amount)) };
     });
     const worth = netWorthSeries(b, [prev, month]);
@@ -1910,7 +2001,7 @@
       savedBefore: r.income[0] - r.spending[0],
       spendingBefore: r.spending[0],
       assigned,
-      readyToAssign: readyToAssign(b, month),
+      readyToAssign: view.readyToAssign,
       overspent,
       hints,
       top,

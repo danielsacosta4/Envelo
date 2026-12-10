@@ -1785,3 +1785,10 @@ test('streaks on a disciplined year equal 0.4.0 and run the whole history', () =
     same(`recap ${m}`, (X) => X.recap(b, m));
   }
 });
+
+test('monthView on 15,000 transactions equals 0.4.0 and takes well under 80 ms (I13)', () => {
+  const b = disciplinedBudget({ years: 5, envelopes: 60, transactions: 15000, seed: 11 });
+  same('monthView 15k', (X) => X.monthView(b, '2026-11'));
+  const { ms } = fastest(() => B.monthView(b, '2026-11'));
+  assert.ok(ms < 80, `monthView took ${ms.toFixed(1)} ms`);
+});
