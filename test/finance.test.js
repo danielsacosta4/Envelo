@@ -652,3 +652,49 @@ test('ivaPeriod: an IVA credit from the period just before carries until this pe
   const m2 = F.ivaPeriod(monthly, { period: 'month', today: '2026-12-10' });
   assert.deepEqual(m2.previous.map((p) => [p.start, p.due, !!p.carried]), [['2026-10-01', -2300, false], ['2026-11-01', -4600, true]]);
 });
+
+// The bank-import preview (app.js fillInvoiceSlots) re-matches only the rows a document can affect
+// when it is accepted (taken out of the pool) or unlinked (put back): a row whose answer changes
+// must be one the document is suggested for on its own, or one with its outstanding amount.
+test('matchInvoice: taking a document out changes only rows it matches alone or shares an amount with', () => {
+  let a = 7;
+  const r = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const pick = (list) => list[Math.floor(r() * list.length)];
+  const day = (n) => new Date(Date.UTC(2026, 11, 10) + n * 864e5).toISOString().slice(0, 10);
+  const mayChange = (row, d) => Math.abs(row.amount) === (d.total || 0) - (d.paid_amount || 0) || F.matchInvoice(row, [d]).length > 0;
+  const top = (list) => (list[0] ? list[0].id : '');
+  let changed = 0;
+  for (let world = 0; world < 150; world++) {
+    const parties = Array.from({ length: 2 + Math.floor(r() * 5) }, (_, i) => ({ name: pick(['Cliente Exemplo Lda', 'Fornecedor Teste SA', 'Atlas Motores', 'Beta Servicos Lda']), nif: String(500000000 + i * 7 + world) }));
+    const amounts = [12300, 49200, 10000, 25000, 7777];
+    const docs = Array.from({ length: 3 + Math.floor(r() * 8) }, (_, i) => {
+      const sale = r() < 0.6;
+      const total = pick(amounts);
+      const status = pick(['open', 'open', 'partial', 'paid']);
+      return { id: `d${i}`, kind: sale ? 'sale_invoice' : 'purchase_invoice', number: `${sale ? 'FT' : 'FC'} 26/${100 + Math.floor(r() * 15)}`, date: day(-Math.floor(r() * 30)), due_date: day(Math.floor(r() * 20) - 5),
+        party: pick(parties), total, paid_amount: status === 'partial' ? pick([0, 2300]) : status === 'paid' ? total : 0, status };
+    });
+    const open = docs.filter((d) => d.status !== 'paid');
+    const rows = Array.from({ length: 10 }, () => {
+      const d = pick(docs);
+      const sign = d.kind === 'sale_invoice' ? 1 : -1;
+      const amount = sign * (r() < 0.6 ? d.total - d.paid_amount : pick(amounts));
+      const payee = pick([`TRF ${d.party.name}`, `PAG ${d.number}`, `NIF ${d.party.nif}`, `NIF ${pick(parties).nif} ${d.number}`, 'COMPRA LOJA', `${pick(parties).name} ${d.number}`]);
+      return { date: day(-Math.floor(r() * 25)), amount, payee, memo: '' };
+    });
+    for (let k = 0; k < 4 && open.length; k++) {
+      const taken = open.filter(() => r() < 0.3).map((d) => d.id);
+      const d = pick(open);
+      const withIt = new Set(taken.filter((x) => x !== d.id));
+      const without = new Set([...taken, d.id]);
+      for (const row of rows) {
+        const before = top(F.matchInvoice(row, docs, { linkedDocIds: withIt }));
+        const after = top(F.matchInvoice(row, docs, { linkedDocIds: without }));
+        if (before === after) continue;
+        changed++;
+        assert.ok(mayChange(row, d), `${JSON.stringify(row)}: ${before} -> ${after} when ${d.id} is taken`);
+      }
+    }
+  }
+  assert.ok(changed > 100, `the fixture changed only ${changed} answers`);
+});
