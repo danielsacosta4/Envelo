@@ -4,15 +4,44 @@
 // The zip holds db.sqlite and metadata.json. We read the zip with zlib,
 // query the database with node:sqlite when available (Node 22.5+) or the
 // sqlite3 command line tool otherwise, and map it to an Envelo budget.
+//
+// The file comes from a user, and SQLite runs whatever its schema says, so the
+// server never reads it on its own event loop: importActualZip runs the work
+// in a separate Node process (actual-import-worker.js) with a time limit and
+// a memory limit, and kills that process, and any sqlite3 it started, when
+// either is reached. Before reading, the worker checks that each table it
+// reads is a plain table (not a view, a virtual table or one with computed
+// columns) and not absurdly large.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 
 const newId = () => crypto.randomUUID();
+const MB = 1024 * 1024;
+
+// Limits for one import. A real Actual export of many years is a few MB with
+// tens of thousands of rows, and the budget it makes must fit the 50 MB that
+// the server saves (an import that size needs about 500 MB), so these leave
+// a margin.
+const IMPORT_TIMEOUT_MS = 60 * 1000;
+const IMPORT_MAX_MEMORY_MB = 640; // the worker process as a whole
+const SQLITE_MAX_HEAP = 128 * MB; // what SQLite itself may allocate
+const MAX_ROWS = 1000000; // per table
+const MAX_RESULT_BYTES = 64 * MB; // the budget JSON the worker sends back
+const MAX_RUNNING = 2; // imports at the same time, server-wide
+const WORKER = path.join(__dirname, 'actual-import-worker.js');
+const WORKER_FAILED = 3; // the worker's exit code when it reports an error
+
+const TOO_LARGE = 'This file is too large to import.';
+const TOO_LONG = 'The import took too long and was stopped. Check that the file is the export from Actual (Settings > Export data).';
+const TOO_MUCH_MEMORY = 'The import needed more memory than the server allows and was stopped.';
+const BUSY = 'Another Actual import is running on this server. Try again in a minute.';
+const notPlain = (table) => `This file does not look like an Actual export (${table} is not a plain table), so Envelo did not read it.`;
 
 // Return the bytes of one file in a zip, or null if it is not there.
 // An Actual budget is a few MB; anything that unpacks to more than this is
@@ -60,8 +89,10 @@ function readZipEntry(buf, wanted) {
 }
 
 // Run queries against a SQLite file. Missing tables return no rows, so older
-// and newer Actual versions both work.
-function openDatabase(file, engine) {
+// and newer Actual versions both work. Functions in the file's schema may only
+// be harmless ones (trusted_schema off) and SQLite's own memory is capped; a
+// sqlite3 command is killed when the deadline passes.
+function openDatabase(file, engine, { deadline = Infinity } = {}) {
   let sqlite = null;
   if (engine !== 'cli') {
     try {
@@ -73,6 +104,8 @@ function openDatabase(file, engine) {
   }
   if (sqlite && engine !== 'cli') {
     const db = new sqlite.DatabaseSync(file, { readOnly: true });
+    db.exec('PRAGMA trusted_schema = OFF');
+    db.exec(`PRAGMA hard_heap_limit = ${SQLITE_MAX_HEAP}`);
     return {
       all(sql) {
         try {
@@ -88,22 +121,66 @@ function openDatabase(file, engine) {
   return {
     all(sql) {
       try {
-        const out = execFileSync('sqlite3', ['-readonly', '-json', file, sql], {
+        // The shell already has trusted_schema off; the heap limit is set
+        // with its result sent to /dev/null so only the query's JSON is printed.
+        const args = ['-readonly', '-json', '-cmd', '.output /dev/null', '-cmd', `PRAGMA hard_heap_limit=${SQLITE_MAX_HEAP}`, '-cmd', '.output', file, sql];
+        const out = execFileSync('sqlite3', args, {
           encoding: 'utf8',
-          maxBuffer: 256 * 1024 * 1024,
+          maxBuffer: 256 * MB,
           stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: Number.isFinite(deadline) ? Math.max(1, deadline - Date.now()) : 0,
+          killSignal: 'SIGKILL',
         });
         return out.trim() ? JSON.parse(out) : [];
       } catch (err) {
         if (err.code === 'ENOENT') {
           throw new Error('The server needs SQLite to read Actual files. Run `update` in the container to install it.');
         }
+        if (err.code === 'ETIMEDOUT') throw new Error(TOO_LONG);
+        if (err.code === 'ENOBUFS') throw new Error(TOO_LARGE);
+        if (/out of memory/i.test(String(err.stderr))) throw new Error(TOO_MUCH_MEMORY);
         if (/no such table/i.test(String(err.stderr || err.message))) return [];
         throw new Error('Could not read the Actual database.');
       }
     },
     close() {},
   };
+}
+
+// The tables the import reads, by their key in the rows actualToEnvelo takes.
+const TABLES = {
+  accounts: 'accounts',
+  groups: 'category_groups',
+  categories: 'categories',
+  categoryMapping: 'category_mapping',
+  payees: 'payees',
+  payeeMapping: 'payee_mapping',
+  transactions: 'transactions',
+  budgets: 'zero_budgets',
+};
+
+// Refuse a crafted file before reading it: a view, virtual table or computed
+// column under one of those names would run the file's own SQL when read (an
+// endless recursive view hangs SQLite), anything else under them (a trigger)
+// has no place in an export, and absurd row counts would only fill the
+// memory. Names are compared without case, as SQLite does.
+function checkTables(db, maxRows) {
+  const wanted = new Set(Object.values(TABLES));
+  const present = [];
+  for (const o of db.all('SELECT type, name, sql FROM sqlite_master')) {
+    const name = String(o.name).toLowerCase();
+    if (!wanted.has(name)) continue;
+    if (o.type !== 'table' || /^\s*create\s+virtual\b/i.test(String(o.sql))) throw new Error(notPlain(name));
+    present.push(name);
+  }
+  if (!present.length) return;
+  // One query for all, so the sqlite3 command starts only once.
+  const sql = present.map((t) => `SELECT '${t}' AS t, (SELECT count(*) FROM "${t}") AS n, `
+    + `(SELECT count(*) FROM pragma_table_xinfo('${t}') WHERE hidden <> 0) AS computed`).join(' UNION ALL ');
+  for (const { t, n, computed } of db.all(sql)) {
+    if (Number(computed)) throw new Error(notPlain(t));
+    if (Number(n) > maxRows) throw new Error(`This file is too large to import (${t} has more than ${maxRows.toLocaleString('en')} rows).`);
+  }
 }
 
 const live = (r) => !Number(r.tombstone);
@@ -239,13 +316,14 @@ function actualToEnvelo(rows, { currency = 'EUR' } = {}) {
 
   // Budgeted amounts per month (envelope budgeting is stored in zero_budgets).
   const months = new Set();
+  const envelopeById = new Map(budget.envelopes.map((e) => [e.id, e]));
   for (const z of rows.budgets) {
     const month = intMonth(z.month);
     const envId = envelopeIds.get(resolveCategory(z.category));
     const amount = Number(z.amount);
     // Actual's "rollover overspending" keeps a category's negative balance.
     if (envId && flag(z.carryover)) {
-      const env = budget.envelopes.find((e) => e.id === envId);
+      const env = envelopeById.get(envId);
       if (env) env.carryOverspending = true;
     }
     if (!month || !envId || !Number.isInteger(amount) || amount === 0) continue;
@@ -259,46 +337,177 @@ function actualToEnvelo(rows, { currency = 'EUR' } = {}) {
   return { budget, summary };
 }
 
-function importActualZip(zipBuffer, { currency, engine, tmpDir } = {}) {
-  const dbBytes = readZipEntry(zipBuffer, 'db.sqlite');
+// Unpack db.sqlite from the zip file to `file` and return the budget's name.
+// The zip and the unpacked bytes are dropped here, before the queries run.
+function unpack(zipFile, file) {
+  const zip = fs.readFileSync(zipFile);
+  const dbBytes = readZipEntry(zip, 'db.sqlite');
   if (!dbBytes) {
     throw new Error('This zip has no db.sqlite. In Actual, use Settings > Export data and import that file.');
   }
+  fs.writeFileSync(file, dbBytes, { mode: 0o600 });
   let name = '';
-  const meta = readZipEntry(zipBuffer, 'metadata.json');
+  const meta = readZipEntry(zip, 'metadata.json');
   if (meta) {
     try { name = JSON.parse(meta.toString('utf8')).budgetName || ''; } catch { /* name is optional */ }
   }
+  return name;
+}
 
-  // tmpDir lets the server use a folder it can write to; under systemd's
-  // ProtectSystem=strict the system /tmp may be read-only.
-  const base = tmpDir || os.tmpdir();
-  fs.mkdirSync(base, { recursive: true, mode: 0o700 });
-  const dir = fs.mkdtempSync(path.join(base, 'envelo-actual-'));
-  const file = path.join(dir, 'db.sqlite');
+// Read an export in this process; db.sqlite is unpacked next to the zip. Only
+// the worker calls this: files from users go through importActualZip.
+function readActualExport(zipFile, { currency, engine, deadline, maxRows = MAX_ROWS } = {}) {
+  const file = path.join(path.dirname(zipFile), 'db.sqlite');
+  const name = unpack(zipFile, file);
+  const db = openDatabase(file, engine, { deadline });
   try {
-    fs.writeFileSync(file, dbBytes, { mode: 0o600 });
-    const db = openDatabase(file, engine);
-    try {
-      const rows = {
-        accounts: db.all('SELECT * FROM accounts'),
-        groups: db.all('SELECT * FROM category_groups'),
-        categories: db.all('SELECT * FROM categories'),
-        categoryMapping: db.all('SELECT * FROM category_mapping'),
-        payees: db.all('SELECT * FROM payees'),
-        payeeMapping: db.all('SELECT * FROM payee_mapping'),
-        transactions: db.all('SELECT * FROM transactions'),
-        budgets: db.all('SELECT * FROM zero_budgets'),
-      };
-      const result = actualToEnvelo(rows, { currency });
-      result.summary.name = name;
-      return result;
-    } finally {
-      db.close();
-    }
+    checkTables(db, maxRows);
+    const rows = {
+      accounts: db.all('SELECT * FROM accounts'),
+      groups: db.all('SELECT * FROM category_groups'),
+      categories: db.all('SELECT * FROM categories'),
+      categoryMapping: db.all('SELECT * FROM category_mapping'),
+      payees: db.all('SELECT * FROM payees'),
+      payeeMapping: db.all('SELECT * FROM payee_mapping'),
+      transactions: db.all('SELECT * FROM transactions'),
+      budgets: db.all('SELECT * FROM zero_budgets'),
+    };
+    const result = actualToEnvelo(rows, { currency });
+    result.summary.name = name;
+    return result;
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    db.close();
   }
 }
 
-module.exports = { readZipEntry, actualToEnvelo, importActualZip };
+// The worker's side of one import: what it prints and its exit code. Errors
+// written for people are passed on as such; others are for the server's log.
+function runJob(job) {
+  try {
+    const result = readActualExport(job.zipFile, {
+      currency: job.currency,
+      engine: job.engine,
+      maxRows: job.maxRows,
+      // A backstop for sqlite3: the server normally stops the worker first.
+      deadline: Date.now() + job.timeoutMs + 2000,
+    });
+    return { code: 0, data: JSON.stringify(result) };
+  } catch (err) {
+    let e = err;
+    if (/out of memory/i.test(String(err && err.message))) e = new Error(TOO_MUCH_MEMORY);
+    else if (err instanceof RangeError && /string length/i.test(err.message)) e = new Error(TOO_LARGE);
+    const friendly = e && e.constructor === Error && !e.code && e.message.length < 200;
+    return { code: WORKER_FAILED, data: JSON.stringify({ friendly, error: friendly ? e.message : String((e && e.stack) || e) }) };
+  }
+}
+
+// Start the worker and collect its answer, killing it when it runs out of time
+// or memory or sends too much.
+function runWorker(job, { dir, timeoutMs, maxMemoryMb }) {
+  return new Promise((resolve, reject) => {
+    const started = Date.now();
+    // Its own process group (not on Windows), so one kill also stops any
+    // sqlite3 it started.
+    const group = process.platform !== 'win32';
+    // Only what it needs from the environment: none of the server's secrets.
+    const env = { PATH: process.env.PATH || '/usr/bin:/bin', SQLITE_TMPDIR: dir, TMPDIR: dir };
+    if (process.env.NODE_OPTIONS) env.NODE_OPTIONS = process.env.NODE_OPTIONS;
+    const child = spawn(process.execPath, [`--max-old-space-size=${maxMemoryMb}`, WORKER, JSON.stringify({ ...job, group })], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: group,
+      env,
+    });
+    const out = [];
+    let outBytes = 0;
+    let errText = '';
+    let stopped = '';
+    let settled = false;
+    const stop = (why) => {
+      if (stopped) return;
+      stopped = why;
+      try { process.kill(group ? -child.pid : child.pid, 'SIGKILL'); } catch { /* already gone */ }
+    };
+    const timer = setTimeout(() => stop('time'), timeoutMs);
+    // On Linux, also watch the resident memory, which counts SQLite and
+    // buffers, not only the JavaScript heap that --max-old-space-size caps.
+    const memory = setInterval(() => {
+      fsp.readFile(`/proc/${child.pid}/status`, 'utf8').then((status) => {
+        const kb = /VmRSS:\s+(\d+)/.exec(status);
+        if (kb && Number(kb[1]) * 1024 > maxMemoryMb * MB) stop('memory');
+      }, () => {});
+    }, 100);
+    const finish = (settle) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearInterval(memory);
+      settle();
+    };
+    const failed = (message) => Object.assign(new Error(message), { code: 'ACTUAL_IMPORT_FAILED' });
+
+    child.stdout.on('data', (chunk) => {
+      outBytes += chunk.length;
+      if (outBytes > MAX_RESULT_BYTES) stop('size');
+      else out.push(chunk);
+    });
+    child.stderr.on('data', (chunk) => { if (errText.length < 65536) errText += chunk; });
+    child.on('error', (err) => finish(() => reject(failed(`Could not start the Actual import: ${err.message}`))));
+    child.on('close', (code, signal) => finish(() => {
+      if (stopped === 'time') return reject(new Error(TOO_LONG));
+      if (stopped === 'memory') return reject(new Error(TOO_MUCH_MEMORY));
+      if (stopped === 'size') return reject(new Error(TOO_LARGE));
+      const body = Buffer.concat(out);
+      if (code === 0) return resolve(body);
+      if (code === WORKER_FAILED) {
+        let report = null;
+        try { report = JSON.parse(body.toString('utf8')); } catch { /* logged below */ }
+        if (report && report.friendly) return reject(new Error(report.error));
+        return reject(failed(`Actual import failed: ${report ? report.error : errText}`));
+      }
+      // Stopped from outside: its own watchdog after the time limit, the
+      // system's out-of-memory killer, or V8's heap limit.
+      if (signal === 'SIGKILL' && Date.now() - started >= timeoutMs) return reject(new Error(TOO_LONG));
+      if (signal === 'SIGKILL' || signal === 'SIGABRT' || /out of memory/i.test(errText)) return reject(new Error(TOO_MUCH_MEMORY));
+      return reject(failed(`Actual import worker stopped (${signal || code}): ${errText.slice(-2000)}`));
+    }));
+  });
+}
+
+let running = 0;
+
+// Import an Actual export in a worker process and return its result, the JSON
+// text of { budget, summary }, as a Buffer ready to send. Errors with a
+// message for people are plain Errors (with `status` 503 when the server is
+// busy); others carry a code and belong in the log.
+async function importActualZipJson(zipBuffer, {
+  currency = 'EUR', engine, tmpDir, timeoutMs = IMPORT_TIMEOUT_MS, maxMemoryMb = IMPORT_MAX_MEMORY_MB, maxRows = MAX_ROWS,
+} = {}) {
+  if (running >= MAX_RUNNING) throw Object.assign(new Error(BUSY), { status: 503 });
+  running++;
+  let dir = null;
+  try {
+    // tmpDir lets the server use a folder it can write to; under systemd's
+    // ProtectSystem=strict the system /tmp may be read-only.
+    const base = tmpDir || os.tmpdir();
+    await fsp.mkdir(base, { recursive: true, mode: 0o700 });
+    dir = await fsp.mkdtemp(path.join(base, 'envelo-actual-'));
+    const zipFile = path.join(dir, 'export.zip');
+    await fsp.writeFile(zipFile, zipBuffer, { mode: 0o600 });
+    return await runWorker({ zipFile, currency, engine, maxRows, timeoutMs }, { dir, timeoutMs, maxMemoryMb });
+  } finally {
+    running--;
+    if (dir) {
+      await fsp.rm(dir, { recursive: true, force: true })
+        .catch((err) => console.error('Could not remove the Actual import folder:', err.message));
+    }
+  }
+}
+
+// The same, parsed: { budget, summary }.
+async function importActualZip(zipBuffer, options) {
+  return JSON.parse((await importActualZipJson(zipBuffer, options)).toString('utf8'));
+}
+
+module.exports = {
+  readZipEntry, actualToEnvelo, readActualExport, runJob, importActualZip, importActualZipJson,
+};

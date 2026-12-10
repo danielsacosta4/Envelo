@@ -11,7 +11,7 @@ const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
 const path = require('node:path');
-const { importActualZip } = require('./actual-import.js');
+const { importActualZipJson } = require('./actual-import.js');
 const Budget = require('../src/budget.js');
 const store = require('./secure-store.js');
 const totp = require('./totp.js');
@@ -2008,7 +2008,9 @@ function createApp({
       const current = db.budgets[user.email];
       let result;
       try {
-        result = importActualZip(zip, {
+        // Runs in a separate process with time and memory limits, so the
+        // server keeps answering everyone else meanwhile.
+        result = await importActualZipJson(zip, {
           currency: current && current.budget ? current.budget.currency : 'EUR',
           tmpDir: path.join(dataDir, 'tmp'),
         });
@@ -2017,10 +2019,17 @@ function createApp({
         // or parser error) is logged and replaced, so internals do not leak.
         const friendly = err && err.constructor === Error && !err.code && err.message.length < 200;
         if (!friendly) console.error('Actual import failed:', err);
-        throw new HttpError(400, friendly ? err.message : 'This file could not be read as an Actual export.');
+        throw new HttpError((err && err.status) || 400, friendly ? err.message : 'This file could not be read as an Actual export.');
       }
       // Not saved here: the app shows a summary and saves after the user confirms.
-      return sendJson(res, 200, result);
+      // The result is already JSON; it is sent as is, not parsed and rewritten.
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': result.length,
+        'Cache-Control': 'no-store',
+        ...SECURITY_HEADERS,
+      });
+      return res.end(result);
     }
 
     throw new HttpError(404, 'Not found.');
