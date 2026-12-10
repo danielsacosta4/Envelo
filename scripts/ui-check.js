@@ -4993,8 +4993,9 @@ check('company-sync-keeps-focus', async (page, ctx) => {
         .catch(() => { throw new Error(`${where}: no "Syncing…" state`); });
       const busy = await state(sel);
       if (busy.disabled || busy.aria !== 'true') throw new Error(`${where}: while syncing the button is ${JSON.stringify(busy)}`);
-      // No hover or press look while busy (Classic's press offset included).
-      if (busy.pointer !== 'none') throw new Error(`${where}: the busy button still takes the pointer (${busy.pointer})`);
+      // Busy, it still takes the pointer (a click focuses it); it has no hover or press look
+      // (company-busy-button-keeps-pointer checks that, Classic's press offset included).
+      if (busy.pointer === 'none') throw new Error(`${where}: the busy button does not take the pointer, so a click drops the focus`);
       if (!busy.focused) throw new Error(`${where}: the focus moved to ${busy.active || 'nothing'} while syncing`);
       await page.keyboard.press('Enter'); // ignored while the sync runs
       await page.waitForTimeout(250);
@@ -8866,6 +8867,61 @@ check('company-offline-keeps-nav', async (page, ctx) => {
     } finally {
       await page.unroute(isCrm, cut).catch(() => {});
     }
+  });
+});
+
+// A busy Sync now (aria-disabled while the sync runs) still takes the pointer: a click focuses it and
+// does nothing else, the not-allowed cursor shows, and neither hover, a mouse press nor Space changes
+// its look (Classic used to press it down).
+check('company-busy-button-keeps-pointer', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  await withCompany(page, ctx, {}, async (st) => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    st.slowSync = true;
+    st.syncMs = 8000;
+    await page.click('#co-sync-btn');
+    await page.waitForFunction(() => document.getElementById('co-sync-btn').getAttribute('aria-disabled') === 'true', null, { timeout: 3000 });
+    const syncs = () => st.requests.filter((r) => r.path === '/api/crm/sync').length;
+    const before = syncs();
+    const look = () => page.evaluate(() => {
+      const b = document.getElementById('co-sync-btn');
+      const cs = getComputedStyle(b);
+      return { busy: b.getAttribute('aria-disabled'), pe: cs.pointerEvents, cursor: cs.cursor, bg: cs.backgroundColor, border: cs.borderColor, transform: cs.transform, shadow: cs.boxShadow, filter: cs.filter, focused: document.activeElement === b };
+    });
+    await page.mouse.move(2, 2);
+    await page.evaluate(() => { if (document.activeElement) document.activeElement.blur(); });
+    await page.waitForTimeout(300);
+    const idle = await look();
+    const same = (a, what, base = idle) => {
+      for (const k of ['bg', 'border', 'transform', 'shadow', 'filter']) if (a[k] !== base[k]) throw new Error(`${ctx.style}: ${what} changes the busy button's ${k}: ${base[k]} -> ${a[k]}`);
+    };
+    const box = await page.locator('#co-sync-btn').boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.waitForTimeout(300);
+    const hover = await look();
+    if (hover.busy !== 'true') throw new Error('the sync finished before the check');
+    if (hover.pe === 'none') throw new Error(`${ctx.style}: the busy button has pointer-events: none`);
+    if (hover.cursor !== 'not-allowed') throw new Error(`${ctx.style}: the busy button's cursor is ${hover.cursor}`);
+    same(hover, 'hovering');
+    await page.mouse.down();
+    await page.waitForTimeout(250);
+    same(await look(), 'a mouse press');
+    await page.mouse.up();
+    const clicked = await look();
+    if (!clicked.focused) throw new Error(`${ctx.style}: a click on the busy button leaves the focus on ${await page.evaluate(() => document.activeElement.tagName)}`);
+    // From the keyboard the focus ring shows: holding Space changes nothing more.
+    await page.keyboard.press('Shift');
+    await page.waitForTimeout(250);
+    const ring = await look();
+    await page.keyboard.down(' ');
+    await page.waitForTimeout(250);
+    same(await look(), 'holding Space', ring);
+    await page.keyboard.up(' ');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(200);
+    if (syncs() !== before) throw new Error(`${ctx.style}: pressing the busy button started ${syncs() - before} more syncs`);
+    await page.mouse.move(2, 2);
   });
 });
 

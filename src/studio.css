@@ -156,14 +156,14 @@
   border: 1px solid var(--edge); border-radius: var(--radius); background: var(--card); color: var(--ink); box-shadow: none;
   font: 600 14px/1.1 var(--font-ui); letter-spacing: 0; text-transform: none; padding: 9px 14px; transition: background .12s, border-color .12s, color .12s;
 }
-:root[data-style="studio"] .btn:hover { background: var(--card-2); border-color: var(--edge); }
-:root[data-style="studio"] .btn:active { transform: none; box-shadow: none; background: var(--rule); }
+:root[data-style="studio"] .btn:hover:where(:not([aria-disabled="true"])) { background: var(--card-2); border-color: var(--edge); }
+:root[data-style="studio"] .btn:active:where(:not([aria-disabled="true"])) { transform: none; box-shadow: none; background: var(--rule); }
 :root[data-style="studio"] .btn.primary { background: var(--ink); color: var(--card); border-color: var(--ink); box-shadow: none; }
-:root[data-style="studio"] .btn.primary:hover { background: var(--ink); filter: opacity(.86); }
+:root[data-style="studio"] .btn.primary:hover:where(:not([aria-disabled="true"])) { background: var(--ink); filter: opacity(.86); }
 :root[data-style="studio"] .btn.primary.big { box-shadow: none; }
 :root[data-style="studio"] .btn.yellow { background: var(--card); color: var(--ink); }
 :root[data-style="studio"] .btn.danger, :root[data-style="studio"] .btn.danger-outline { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--edge)); }
-:root[data-style="studio"] .btn.danger:hover, :root[data-style="studio"] .btn.danger-outline:hover { background: color-mix(in srgb, var(--bad) 8%, var(--card)); }
+:root[data-style="studio"] .btn.danger:hover:where(:not([aria-disabled="true"])), :root[data-style="studio"] .btn.danger-outline:hover:where(:not([aria-disabled="true"])) { background: color-mix(in srgb, var(--bad) 8%, var(--card)); }
 :root[data-style="studio"] .btn.sm { padding: 6px 10px; font-size: 13px; border-width: 1px; box-shadow: none; }
 :root[data-style="studio"] .btn.big { padding: 12px 18px; font-size: 15px; }
 :root[data-style="studio"] .btn[disabled], :root[data-style="studio"] .btn[aria-disabled="true"] { opacity: .5; }
