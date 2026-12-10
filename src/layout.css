@@ -348,3 +348,7 @@
 :root[data-style="studio"] #envelope-rows .env-head { margin-bottom: -8px; padding-left: 16px; padding-right: 16px; font: 600 11px/1.4 var(--font-ui); letter-spacing: 0; text-transform: none; }
 @media (max-width: 899px) { :root[data-style="studio"] #envelope-rows .env-head { display: none; } }
 @media (max-width: 700px) { #envelope-rows .env-head { display: none; } }
+/* A11Y-15: a chart takes keyboard focus (Classic rings every [tabindex] already). */
+:root[data-style="studio"] .chart-svg:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+/* VIS-10: the Reports table fits on desktop: the envelope names wrap instead of widening the table. */
+#report .report-table :is(td, th):first-child { white-space: normal; min-width: 12ch; overflow-wrap: anywhere; }

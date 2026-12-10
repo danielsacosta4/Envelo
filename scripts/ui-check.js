@@ -7761,6 +7761,45 @@ check('a11y-auth-switch', async (page, ctx) => {
   }
 });
 
+// VIS-10 + A11Y-5: the Reports table fits on desktop; the tables that can scroll sideways are
+// named regions the keyboard can reach.
+check('a11y-report-table', async (page, ctx) => {
+  if (ctx.view !== 'reports' || ctx.theme !== 'light') return;
+  const r = await page.evaluate(() => {
+    const one = (id) => { const e = document.getElementById(id); return { sw: e.scrollWidth, cw: e.clientWidth, tab: e.getAttribute('tabindex'), role: e.getAttribute('role'), label: e.getAttribute('aria-label') || '' }; };
+    return { report: one('report'), calc: one('calc-table') };
+  });
+  const bad = [];
+  // From 1200 up it fits; narrower (nine columns of money beside the sidebar) it scrolls, from the keyboard too.
+  if (ctx.width >= 1200 && r.report.sw > r.report.cw + 1) bad.push(`#report is ${r.report.sw}px wide in ${r.report.cw}px`);
+  for (const [k, v] of Object.entries(r)) if (v.tab !== '0' || v.role !== 'region' || !v.label) bad.push(`${k}: tabindex ${v.tab} role ${v.role} label "${v.label}"`);
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
+// VS-13 + A11Y-15: a chart can be read without a mouse: it takes focus, the arrow keys step through
+// its values (without changing the month), and a table of its values is there for screen readers.
+check('a11y-charts', async (page, ctx) => {
+  if (ctx.view !== 'reports' || !A11Y_TWO(ctx)) return;
+  const r = await page.evaluate(() => [...document.querySelectorAll('#view-reports .chart')].map((c) => ({
+    id: c.id, tab: (c.querySelector('svg') || { getAttribute: () => null }).getAttribute('tabindex'),
+    rows: c.querySelectorAll('table tbody tr').length, hidden: !!c.querySelector('table') && (c.querySelector('table').closest('.sr-only') || c.querySelector('table')).getBoundingClientRect().width > 2,
+    // The chart's description is that table (read by screen readers, hidden from view).
+    desc: (() => { const s = c.querySelector('svg'); const d = s && document.getElementById(s.getAttribute('aria-describedby') || ''); return !!d && c.contains(d) && d.querySelectorAll('tbody tr').length > 0; })(),
+  })));
+  const bad = r.filter((c) => c.tab !== '0' || !c.rows || c.hidden || !c.desc).map((c) => `#${c.id}: tabindex ${c.tab}, ${c.rows} table rows${c.hidden ? ', table shown' : ''}${c.desc ? '' : ', not the chart\'s description'}`);
+  const m0 = await page.evaluate(() => document.getElementById('month-label').textContent);
+  await page.keyboard.press('Shift');
+  await page.focus('#chart-income svg');
+  await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(100);
+  const tip = await page.evaluate(() => { const t = document.getElementById('chart-tip'); return t && !t.hidden ? t.textContent.trim() : ''; });
+  if (!tip) bad.push('no values shown when stepping through a chart with the keyboard');
+  if (await page.evaluate(() => document.getElementById('month-label').textContent) !== m0) bad.push('the arrow key in a chart changed the month');
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  if (await page.evaluate(() => { const t = document.getElementById('chart-tip'); return t && !t.hidden; })) bad.push('the values stay shown after the chart loses focus');
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
   const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });

@@ -3,8 +3,9 @@
 // the data side, 2px gaps between touching marks, 2px lines, 8px end dots with
 // a surface ring, hairline gridlines. Colours come from CSS variables
 // (--series-1 ... --series-7) so light and dark themes each use their own
-// validated steps. Every chart has a hover tooltip; the report table below the
-// charts is the table view.
+// validated steps. Every chart has a hover tooltip, takes keyboard focus (the
+// arrow keys step through its values) and carries its values as a table for
+// screen readers.
 
 (function (root) {
   const NS = 'http://www.w3.org/2000/svg';
@@ -80,9 +81,46 @@
   function frame(container, { label, height = H }) {
     container.innerHTML = '';
     const width = Math.max(280, container.clientWidth || 600);
-    const svg = el('svg', { viewBox: `0 0 ${width} ${height}`, width: '100%', height, role: 'img', 'aria-label': label, class: 'chart-svg' });
+    const svg = el('svg', { viewBox: `0 0 ${width} ${height}`, width: '100%', height, role: 'img', 'aria-label': label, class: 'chart-svg', tabindex: 0 });
     container.appendChild(svg);
     return { svg, width, height, plotW: width - M.left - M.right, plotH: height - M.top - M.bottom };
+  }
+
+  // Without a mouse (A11Y-15): the chart takes focus and the arrow keys (Home, End) step through
+  // its points, showing each one's values in the tooltip (a live region); show(i) returns the
+  // point's on-screen box. Leaving the chart hides them.
+  function keySteps(svg, count, show, hide = hideTip) {
+    let at = count - 1;
+    const go = (i) => {
+      at = Math.max(0, Math.min(count - 1, i));
+      const r = show(at);
+      showTip(r.html, r.x, r.y);
+    };
+    svg.addEventListener('focus', () => { if (count) go(at); });
+    svg.addEventListener('blur', hide);
+    svg.addEventListener('keydown', (e) => {
+      if (!count) return;
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+      if (step) go(at + step);
+      else if (e.key === 'Home') go(0);
+      else if (e.key === 'End') go(count - 1);
+      else if (e.key === 'Escape') hide();
+      else return;
+      e.preventDefault(); // the page's own arrow keys (the month) stay put
+    });
+  }
+
+  // The values as text for screen readers (the picture has only its title): a hidden table
+  // that the chart points at as its description.
+  let tables = 0;
+  function dataTable(container, svg, head, rows) {
+    const t = document.createElement('table');
+    t.id = `chart-data-${++tables}`;
+    t.hidden = true;
+    t.innerHTML = `<thead><tr>${head.map((h) => (h ? `<th scope="col">${esc(h)}</th>` : '<td></td>')).join('')}</tr></thead>
+      <tbody>${rows.map(([name, ...cells]) => `<tr><th scope="row">${esc(name)}</th>${cells.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody>`;
+    container.appendChild(t);
+    svg.setAttribute('aria-describedby', t.id);
   }
 
   function legend(container, series) {
@@ -128,6 +166,12 @@
     // Room for the longest label (about 7px a character at axis size).
     const longest = labels.reduce((n, l) => Math.max(n, String(l).length), 0);
     const shownLabels = labelIndices(labels.length, f.plotW, Math.max(52, longest * 7 + 16));
+    const tipHtml = (i) => {
+      const rows = series.map((s) => `<div><i style="background:${s.color}"></i>${esc(s.name)} <b>${esc(fmt(s.values[i]))}</b></div>`).join('');
+      const totalRow = stacked ? `<div class="tip-total">Total <b>${esc(fmt(totals[i]))}</b></div>` : '';
+      return `<div class="tip-title">${esc(labels[i])}</div>${rows}${totalRow}`;
+    };
+    const hits = [];
     labels.forEach((lab, i) => {
       const cx = M.left + band * i + band / 2;
       if (shownLabels.has(i)) {
@@ -159,12 +203,17 @@
       }
       // Hit target: the whole band.
       const hit = el('rect', { x: M.left + band * i, y: M.top, width: band, height: f.plotH, class: 'chart-hit' }, g);
-      const rows = series.map((s) => `<div><i style="background:${s.color}"></i>${esc(s.name)} <b>${esc(fmt(s.values[i]))}</b></div>`).join('');
-      const totalRow = stacked ? `<div class="tip-total">Total <b>${esc(fmt(totals[i]))}</b></div>` : '';
-      hit.addEventListener('mousemove', (e) => showTip(`<div class="tip-title">${esc(lab)}</div>${rows}${totalRow}`, e.clientX, e.clientY));
+      hits.push(hit);
+      hit.addEventListener('mousemove', (e) => showTip(tipHtml(i), e.clientX, e.clientY));
       hit.addEventListener('mouseleave', hideTip);
     });
+    keySteps(f.svg, labels.length, (i) => {
+      const b = hits[i].getBoundingClientRect();
+      return { html: tipHtml(i), x: b.left + b.width / 2, y: b.top + b.height / 3 };
+    });
     legend(container, series);
+    dataTable(container, f.svg, ['', ...series.map((s) => s.name), ...(stacked ? ['Total'] : [])],
+      labels.map((lab, i) => [lab, ...series.map((s) => fmt(s.values[i])), ...(stacked ? [fmt(totals[i])] : [])]));
   }
 
   // Lines over time with a crosshair. series: [{ name, color, values }]
@@ -193,18 +242,27 @@
     }
     const cross = el('line', { y1: M.top, y2: M.top + f.plotH, class: 'chart-cross', visibility: 'hidden' }, g);
     const hit = el('rect', { x: M.left, y: M.top, width: f.plotW, height: f.plotH, class: 'chart-hit' }, g);
-    hit.addEventListener('mousemove', (e) => {
-      const box = f.svg.getBoundingClientRect();
-      const x = ((e.clientX - box.left) / box.width) * f.width;
-      const i = Math.max(0, Math.min(labels.length - 1, Math.round((x - M.left) / (step || 1))));
+    const point = (i) => {
       cross.setAttribute('x1', xOf(i));
       cross.setAttribute('x2', xOf(i));
       cross.setAttribute('visibility', 'visible');
       const rows = series.map((s) => `<div><i style="background:${s.color}"></i>${esc(s.name)} <b>${esc(fmt(s.values[i]))}</b></div>`).join('');
-      showTip(`<div class="tip-title">${esc(labels[i])}</div>${rows}`, e.clientX, e.clientY);
+      return `<div class="tip-title">${esc(labels[i])}</div>${rows}`;
+    };
+    const unpoint = () => { cross.setAttribute('visibility', 'hidden'); hideTip(); };
+    hit.addEventListener('mousemove', (e) => {
+      const box = f.svg.getBoundingClientRect();
+      const x = ((e.clientX - box.left) / box.width) * f.width;
+      const i = Math.max(0, Math.min(labels.length - 1, Math.round((x - M.left) / (step || 1))));
+      showTip(point(i), e.clientX, e.clientY);
     });
-    hit.addEventListener('mouseleave', () => { cross.setAttribute('visibility', 'hidden'); hideTip(); });
+    hit.addEventListener('mouseleave', unpoint);
+    keySteps(f.svg, labels.length, (i) => {
+      const box = f.svg.getBoundingClientRect();
+      return { html: point(i), x: box.left + (xOf(i) / f.width) * box.width, y: box.top + ((M.top + f.plotH / 3) / f.height) * box.height };
+    }, unpoint);
     legend(container, series);
+    dataTable(container, f.svg, ['', ...series.map((s) => s.name)], labels.map((lab, i) => [lab, ...series.map((s) => fmt(s.values[i]))]));
   }
 
   // Horizontal bars for a single series, value at the tip. items: [{ label, value }]
@@ -218,6 +276,8 @@
     const plotW = f.width - labelW - valueW;
     const max = Math.max(1, ...items.map((it) => it.value));
     const g = el('g', {}, f.svg);
+    const tipHtml = (it) => `<div class="tip-title">${esc(it.label)}</div><div><b>${esc(fmt(it.value))}</b>${it.note ? ` · ${esc(it.note)}` : ''}</div>`;
+    const hits = [];
     items.forEach((it, i) => {
       const y = 4 + i * rowH;
       const t = el('text', { x: labelW - 10, y: y + rowH / 2 + 4, class: 'chart-label', 'text-anchor': 'end' }, g);
@@ -237,9 +297,16 @@
       const v = el('text', { x: labelW + w + 8, y: y + rowH / 2 + 4, class: 'chart-value' }, g);
       v.textContent = fmt(it.value);
       const hit = el('rect', { x: 0, y, width: f.width, height: rowH, class: 'chart-hit' }, g);
-      hit.addEventListener('mousemove', (e) => showTip(`<div class="tip-title">${esc(it.label)}</div><div><b>${esc(fmt(it.value))}</b>${it.note ? ` · ${esc(it.note)}` : ''}</div>`, e.clientX, e.clientY));
+      hits.push(hit);
+      hit.addEventListener('mousemove', (e) => showTip(tipHtml(it), e.clientX, e.clientY));
       hit.addEventListener('mouseleave', hideTip);
     });
+    keySteps(f.svg, items.length, (i) => {
+      const b = hits[i].getBoundingClientRect();
+      return { html: tipHtml(items[i]), x: b.left + labelW * (b.width / f.width), y: b.top };
+    });
+    const notes = items.some((it) => it.note);
+    dataTable(container, f.svg, ['', 'Amount', ...(notes ? ['Note'] : [])], items.map((it) => [it.label, fmt(it.value), ...(notes ? [it.note || ''] : [])]));
   }
 
   const api = { columns, lines, hbars };
