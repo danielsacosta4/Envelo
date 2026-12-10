@@ -8009,6 +8009,36 @@ check('a11y-chart-focus-kept', async (page, ctx) => {
   if (bad.length) throw new Error(bad.join('; '));
 });
 
+// M2: signing out puts the plain app title back (not the last page's), and signing in names the page again.
+check('a11y-title-signed-out', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const me = await page.evaluate(async () => (await (await fetch('/api/me')).json()).user);
+  const auth = [
+    [(u) => u.pathname === '/api/logout', (route) => coJson(route, { ok: true })],
+    [(u) => u.pathname === '/api/login', (route) => coJson(route, { user: me })],
+  ];
+  for (const [m, h] of auth) await page.route(m, h);
+  const bad = [];
+  try {
+    await a11yClickView(page, 'settings');
+    await page.evaluate(() => document.querySelector('[data-action="logout"]').click());
+    await page.waitForSelector('#auth:not([hidden])', { timeout: 4000 });
+    const out = await page.title();
+    if (out !== 'Envelo') bad.push(`signed out, the title is "${out}"`);
+    await page.fill('#auth-form input[name="email"]', me.email);
+    await page.fill('#auth-password', 'fictional-password-1');
+    await page.click('#auth-submit');
+    await page.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    await page.waitForTimeout(150);
+    const back = await page.title();
+    if (back !== 'Budget · Envelo') bad.push(`signed in again, the title is "${back}"`);
+  } finally {
+    for (const [m, h] of auth) await page.unroute(m, h);
+    if (await page.evaluate(() => document.getElementById('view-budget').hidden)) await a11yClickView(page, 'budget');
+  }
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
   const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });

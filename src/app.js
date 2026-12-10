@@ -1064,7 +1064,9 @@
       parts.unshift(`<div class="env env-head" role="row"><span role="columnheader">Envelope</span><span role="columnheader">Assigned</span>
         <span role="columnheader">Spent</span><span role="columnheader">Available</span><span role="columnheader"><span class="sr-only">Target</span></span></div>`);
     }
-    if (parts.length) $('#envelope-rows').setAttribute('role', 'table'); else $('#envelope-rows').removeAttribute('role');
+    // A table named "Envelopes" only while there are rows (a name on a plain div is not allowed).
+    const rowsEl = $('#envelope-rows');
+    if (parts.length) { rowsEl.setAttribute('role', 'table'); rowsEl.setAttribute('aria-label', 'Envelopes'); } else { rowsEl.removeAttribute('role'); rowsEl.removeAttribute('aria-label'); }
     $('#envelope-rows').innerHTML = parts.join('');
     if (focusEnv) {
       const again = $('#envelope-rows').querySelector(`input[data-env="${CSS.escape(focusEnv)}"]`);
@@ -2324,6 +2326,7 @@
     if (leaving) { rememberNav('shared', false, leaving); rememberNav('company', false, leaving); }
     forgetCrm();
     currentView = 'budget';
+    document.title = 'Envelo'; // the page title named the page just left (A11Y-8)
     budget = B.create();
     // Signing in again starts with the details closed and nothing inert. A version choice
     // still waiting is asked again after signing in (the copy stays on this device).
