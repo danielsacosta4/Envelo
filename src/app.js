@@ -1571,10 +1571,10 @@
   function showInviteLink(email, inv, sharing) {
     const url = inv.url || new URL(inv.path, location.origin).href;
     const until = inviteUntil(inv.expiresAt);
-    $('#link-body').innerHTML = `<h2>Send this link to ${esc(email)}</h2>
-      <p>${sharing ? `Opening it lets them create their account (or sign in) with ${esc(email)} and see the envelopes you shared.` : `Opening it lets them create an account on this Envelo with ${esc(email)}.`}
+    $('#link-body').innerHTML = `<h2>Invite link</h2>
+      <p>Send this link to <strong>${esc(email)}</strong>. ${sharing ? 'Opening it lets them create their account (or sign in) with that email and see the envelopes you shared.' : 'Opening it lets them create an account on this Envelo with that email.'}
         Envelo sends no emails: copy the link into a message to them.</p>
-      <div class="row grow-row"><label>Invite link <input type="text" id="link-url" readonly value="${esc(url)}"></label>
+      <div class="row grow-row"><label>Link <input type="text" id="link-url" readonly value="${esc(url)}"></label>
         <button type="button" class="btn primary" id="link-copy">Copy</button></div>
       <p class="hint">It works once, only for ${esc(email)}${until ? `, until ${esc(until)}` : ''}. It is only shown now: if it gets lost, make a new link.</p>
       <div class="row"><button type="button" class="btn" data-action="close-dialog">Done</button></div>`;
