@@ -3776,7 +3776,8 @@
   // The best open document for a bank row or a hand-made transaction, or null.
   function invoiceSuggestion(tx, taken = new Set(), pool = invoicePool(taken)) {
     if (!pool) return null;
-    const found = F.matchInvoice(tx, pool.docs, { linkedDocIds: pool.skip });
+    // A pool that keeps its matcher (a bank import's) matches without indexing the documents again.
+    const found = pool.matcher ? pool.matcher(tx, { linkedDocIds: pool.skip }) : F.matchInvoice(tx, pool.docs, { linkedDocIds: pool.skip });
     const best = Array.isArray(found) ? found[0] : found;
     return best && usableDoc(best) ? best : null;
   }
@@ -3794,7 +3795,9 @@
     const c = csv.pool;
     if (c && c.from === financeCache.docs && c.budget === budget && c.txCount === budget.transactions.length) return c;
     const { docs, skip } = invoicePool();
-    csv.pool = { from: financeCache.docs, budget, txCount: budget.transactions.length, docs, skip, byId: new Map(docs.map((d) => [d.id, d])) };
+    // The documents are indexed once per pool (F.invoiceMatcher); each row then passes the
+    // documents linked or taken at that moment.
+    csv.pool = { from: financeCache.docs, budget, txCount: budget.transactions.length, docs, skip, byId: new Map(docs.map((d) => [d.id, d])), matcher: F.invoiceMatcher(docs) };
     return csv.pool;
   }
   const csvMatchTx = (row) => ({ date: row.date, amount: row.amount, payee: row.bankPayee || row.payee, memo: row.note });
@@ -3999,7 +4002,7 @@
     if (changed && csv.matchedWith !== pool) changed = null; // new documents: match every row
     if (!changed) csv.matchedWith = pool;
     const taken = new Set([...csv.docPicks.values()].map((p) => p.id));
-    const passPool = pool && { docs: pool.docs, skip: new Set([...pool.skip, ...taken]) };
+    const passPool = pool && { docs: pool.docs, matcher: pool.matcher, skip: new Set([...pool.skip, ...taken]) };
     const mayChange = (row, d) => Math.abs(Number(row.amount) || 0) === (d.total || 0) - (d.paid_amount || 0)
       || F.matchInvoice(csvMatchTx(row), [d]).length > 0;
     const setPayee = (slot, text) => { const td = slot.closest('td'); if (!td) return; if (td.firstChild && td.firstChild.nodeType === 3) td.firstChild.nodeValue = text; else td.insertBefore(document.createTextNode(text), td.firstChild); };

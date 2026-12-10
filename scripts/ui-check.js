@@ -1762,6 +1762,76 @@ check('csv-invoice-perf', async (page, ctx) => {
   }
 });
 
+// I12 (integration): a bank import indexes the documents once per pool (Finance.invoiceMatcher)
+// and matches each row with it, not with Finance.matchInvoice (which indexes them again per row).
+// 20,000 fictional documents from 600 made-up parties (one in ten open or part-paid), 200 rows: the
+// first pass stays quick (about 0.35 s here, 0.6 s before), and an Accept or a date-format change
+// reuses the same index.
+check('csv-invoice-matcher-once', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const parties = Array.from({ length: 600 }, (_, i) => ({ name: `Firma Inventada ${i} Lda`, nif: String(500200000 + i), country: 'PT' }));
+  const docs = Array.from({ length: 20000 }, (_, i) => {
+    const sale = i % 2 === 0;
+    const status = i % 20 < 18 ? 'paid' : i % 20 === 18 ? 'open' : 'partial';
+    const total = 5000 + ((i * 7919) % 400000);
+    const number = `${sale ? 'FT' : 'FC'} 24/${10000 + i}`;
+    return { id: `moloni:${number}`, source: 'moloni', kind: sale ? 'sale_invoice' : 'purchase_invoice', number, date: isoDay(-(i % 400)), due_date: isoDay(30 - (i % 400)),
+      party: parties[i % parties.length], currency: 'EUR', net: total, vat: [], total, status, paid_amount: status === 'paid' ? total : status === 'partial' ? 1000 : 0,
+      paid_at: null, updated_at: `${isoDay(0)}T09:00:00Z`, url: null };
+  });
+  const mock = await mockCompany(page, { extraDocs: docs });
+  const rows = Array.from({ length: 199 }, (_, i) => `${isoDay(-(i % 60))},COMPRA LOJA ${i} LISBOA,${i % 3 ? '-' : ''}${(10 + ((i * 104729) % 3000)).toFixed(2)}`);
+  const csvText = `Date,Description,Amount\n${isoDay(0)},TRF CLIENTE EXEMPLO LDA,1230.00\n${rows.join('\n')}\n`;
+  try {
+    await page.reload();
+    await page.waitForSelector('[data-view="budget"]', { state: 'attached' });
+    await page.waitForTimeout(400);
+    // Count and time every index build and every match the page makes.
+    await page.evaluate(() => {
+      const F = window.Finance;
+      const n = { builds: 0, matches: 0, single: 0, ms: 0 };
+      window.__matching = n;
+      const build = F.invoiceMatcher;
+      const single = F.matchInvoice;
+      const timed = (fn) => { const t0 = performance.now(); try { return fn(); } finally { n.ms += performance.now() - t0; } };
+      F.invoiceMatcher = (...args) => {
+        n.builds++;
+        const m = timed(() => build(...args));
+        return (...a) => { n.matches++; return timed(() => m(...a)); };
+      };
+      F.matchInvoice = (...args) => { n.single++; return timed(() => single(...args)); };
+    });
+    await page.evaluate(() => document.querySelector('[data-action="bank-import"]').click());
+    await page.waitForSelector('#csv-dialog[open] #csv-file', { state: 'attached', timeout: 3000 });
+    // Opening the import loads the 20,000 documents.
+    const t0 = Date.now();
+    while (!mock.counts.finance && Date.now() - t0 < 10000) await page.waitForTimeout(50);
+    await page.waitForTimeout(800);
+    await page.evaluate(() => Object.assign(window.__matching, { builds: 0, matches: 0, single: 0, ms: 0 }));
+    await page.setInputFiles('#csv-file', { name: 'extrato.csv', mimeType: 'text/csv', buffer: Buffer.from(csvText) });
+    await page.waitForSelector('#csv-dialog .inv-slot[data-inv="0"] .inv-suggest', { timeout: 60000 });
+    const first = await page.evaluate(() => ({ ...window.__matching, slots: document.querySelectorAll('#csv-dialog .inv-slot').length }));
+    if (first.slots !== 200) throw new Error(`fixture: ${first.slots} rows with a suggestion slot, expected 200`);
+    if (first.builds !== 1) throw new Error(`the first pass indexed the documents ${first.builds} times, expected once`);
+    if (first.single) throw new Error(`the first pass called Finance.matchInvoice ${first.single} times (it indexes the documents on every call)`);
+    if (first.matches < 200) throw new Error(`the first pass matched ${first.matches} rows with the index, expected 200`);
+    if (first.ms >= 1000) throw new Error(`matching the first pass took ${Math.round(first.ms)} ms`);
+    // Accept, then a new date format (every row matched again): the same index.
+    await page.evaluate(() => Object.assign(window.__matching, { builds: 0, matches: 0, single: 0, ms: 0 }));
+    await page.click('#csv-dialog .inv-slot[data-inv="0"] button');
+    await page.waitForSelector('#csv-dialog .inv-slot[data-inv="0"] .inv-suggest.linked', { timeout: 3000 });
+    const fmt = await page.$eval('#csv-datefmt', (s) => s.value);
+    await page.selectOption('#csv-datefmt', fmt === 'YYYY-MM-DD' ? 'DD-MM-YYYY' : 'YYYY-MM-DD');
+    await page.selectOption('#csv-datefmt', fmt);
+    await page.waitForSelector('#csv-dialog .inv-slot[data-inv="0"] .inv-suggest.linked', { timeout: 3000 });
+    const again = await page.evaluate(() => ({ ...window.__matching }));
+    if (again.builds) throw new Error(`Accept and a date-format change indexed the documents again (${again.builds} times)`);
+    if (again.matches < 199) throw new Error(`after a date-format change, ${again.matches} rows were matched with the index, expected 199 or more`);
+  } finally {
+    await mock.done();
+  }
+});
+
 // ---- Company page ----
 // The CRM is mocked with page.route and small fictional fixtures (made-up companies, NIFs 5000000xx).
 // Each Company check also swaps in a small fictional business budget (GET and PUT /api/budget are
