@@ -1681,11 +1681,12 @@ check('tx-new-future-drops-link', async (page, ctx) => {
 });
 
 // Final review: a realistic company (fictional) imports a bank file without freezing. 1,500
-// documents, 3,000 transactions and a 200-row file: one pass of the invoice suggestions over the
-// preview (what every envelope pick or Accept runs) takes under 500 ms.
+// documents, 3,000 transactions and a 200-row file. 0.4.1 (I12): with 1,000 parties (a shop with
+// many one-off clients), picking an envelope, accepting and unlinking a suggestion each take under
+// 300 ms: only the rows they affect are matched again.
 check('csv-invoice-perf', async (page, ctx) => {
   if (!MATCH_ONCE(ctx)) return;
-  const parties = Array.from({ length: 120 }, (_, i) => ({ name: `Empresa Ficticia ${i} Lda`, nif: String(500100000 + i), country: 'PT' }));
+  const parties = Array.from({ length: 1000 }, (_, i) => ({ name: `Empresa Ficticia ${i} Lda`, nif: String(500100000 + i), country: 'PT' }));
   const docs = Array.from({ length: 1500 }, (_, i) => {
     const sale = i % 2 === 0;
     const status = i % 10 < 8 ? 'paid' : i % 10 === 8 ? 'open' : 'partial';
@@ -1718,22 +1719,44 @@ check('csv-invoice-perf', async (page, ctx) => {
     await page.waitForSelector('#csv-dialog[open] #csv-file', { state: 'attached', timeout: 3000 });
     await page.selectOption('#csv-account', { label: 'Checking' }).catch(() => {});
     await page.setInputFiles('#csv-file', { name: 'extrato.csv', mimeType: 'text/csv', buffer: Buffer.from(csvText) });
-    await page.waitForSelector('#csv-dialog .inv-suggest', { timeout: 60000 });
+    await page.waitForSelector('#csv-dialog .inv-slot[data-inv="0"] .inv-suggest', { timeout: 120000 });
     const r = await page.evaluate(() => {
       const slots = document.querySelectorAll('#csv-dialog .inv-slot').length;
-      const sel = document.querySelector('#csv-dialog select[data-csv-env]');
+      const sel = document.querySelector('#csv-dialog select[data-csv-env="0"]');
+      const values = [...sel.options].map((o) => o.value).filter((v) => v && !v.startsWith('__'));
+      const hint = () => document.querySelector('#csv-dialog .inv-slot[data-inv="0"] .inv-suggest');
       const times = [];
       for (let i = 0; i < 3; i++) {
+        sel.value = values[i % values.length];
         const t0 = performance.now();
         sel.dispatchEvent(new Event('change'));
         times.push(performance.now() - t0);
       }
-      return { slots, times, hints: document.querySelectorAll('#csv-dialog .inv-suggest').length };
+      const kept = !!hint() && !hint().classList.contains('linked');
+      const accept = [];
+      const unlink = [];
+      let linked = true;
+      let back = true;
+      for (let i = 0; i < 3; i++) {
+        let t0 = performance.now();
+        hint().querySelector('button').click(); // Accept
+        accept.push(performance.now() - t0);
+        linked = linked && !!hint() && hint().classList.contains('linked');
+        t0 = performance.now();
+        hint().querySelector('button').click(); // Unlink
+        unlink.push(performance.now() - t0);
+        back = back && !!hint() && !hint().classList.contains('linked');
+      }
+      return { slots, times, accept, unlink, kept, linked, back };
     });
     if (r.slots !== 200) throw new Error(`fixture: ${r.slots} rows with a suggestion slot, expected 200`);
-    if (!r.hints) throw new Error('the suggestion went away after a pass');
-    const median = [...r.times].sort((a, b) => a - b)[1];
-    if (median >= 500) throw new Error(`a pass over 200 rows took ${Math.round(median)} ms (${r.times.map(Math.round).join(', ')})`);
+    if (!r.kept) throw new Error('the suggestion went away after an envelope pick');
+    if (!r.linked || !r.back) throw new Error(`accept/unlink did not update the row (linked ${r.linked}, back ${r.back})`);
+    const median = (list) => [...list].sort((a, b) => a - b)[1];
+    const show = (list) => list.map(Math.round).join(', ');
+    if (median(r.times) >= 300) throw new Error(`an envelope pick took ${Math.round(median(r.times))} ms (${show(r.times)})`);
+    if (median(r.accept) >= 300) throw new Error(`accepting took ${Math.round(median(r.accept))} ms (${show(r.accept)})`);
+    if (median(r.unlink) >= 300) throw new Error(`unlinking took ${Math.round(median(r.unlink))} ms (${show(r.unlink)})`);
   } finally {
     await mock.done();
   }
@@ -3840,6 +3863,38 @@ check('ledger-focus-kept', async (page, ctx) => {
       const merge = await page.evaluate(() => ({ hidden: document.getElementById('payee-merge').hidden, text: document.getElementById('payee-merge-text').textContent }));
       if (i === 1 && (merge.hidden || !/2 selected/.test(merge.text))) throw new Error(`Payees: merge bar ${JSON.stringify(merge)} after ticking two`);
     }
+  } finally {
+    await mock.done();
+  }
+});
+
+// I12: accepting a suggestion takes its document away from other rows that suggested it too, and
+// unlinking gives it back, even though only the affected rows are matched again.
+check('csv-accept-updates-other-rows', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  const filler = Array.from({ length: 12 }, (_, i) => `${isoDay(-3)},Loja Teste ${i},-${(i + 2).toString().padStart(2, '0')}.10`).join('\n');
+  const csvText = `Date,Description,Amount\n${isoDay(0)},TRF CLIENTE EXEMPLO LDA,1230.00\n${filler}\n${isoDay(-1)},TRANSF CLIENTE EXEMPLO LDA,1230.00\n`;
+  const hints = () => page.$$eval('#csv-dialog .inv-slot', (els) => els.map((s) => {
+    const h = s.querySelector('.inv-suggest');
+    return h ? (h.classList.contains('linked') ? 'linked' : 'suggest') : '';
+  }).join(','));
+  const blank = ','.repeat(11); // with the commas around it: the 12 filler rows, no suggestion
+  try {
+    await page.evaluate(() => document.querySelector('[data-action="bank-import"]').click());
+    await page.waitForSelector('#csv-dialog[open] #csv-file', { state: 'attached', timeout: 3000 });
+    await page.setInputFiles('#csv-file', { name: 'extrato.csv', mimeType: 'text/csv', buffer: Buffer.from(csvText) });
+    await page.waitForSelector('#csv-dialog .inv-slot[data-inv="13"] .inv-suggest', { timeout: 3000 });
+    if (await hints() !== `suggest,${blank},suggest`) throw new Error(`before: ${await hints()}`);
+    await page.click('#csv-dialog .inv-slot[data-inv="0"] button');
+    if (await hints() !== `linked,${blank},`) throw new Error(`after accepting row 1, the other row still suggests the same invoice: ${await hints()}`);
+    await page.selectOption('#csv-dialog select[data-csv-env="13"]', '__skip');
+    await page.selectOption('#csv-dialog select[data-csv-env="13"]', '');
+    if (await hints() !== `linked,${blank},`) throw new Error(`after an envelope pick: ${await hints()}`);
+    await page.click('#csv-dialog .inv-slot[data-inv="0"] button'); // Unlink
+    if (await hints() !== `suggest,${blank},suggest`) throw new Error(`after unlinking, the invoice was not offered again: ${await hints()}`);
+    await page.click('#csv-dialog .inv-slot[data-inv="13"] button');
+    if (await hints() !== `,${blank},linked`) throw new Error(`after accepting the last row: ${await hints()}`);
   } finally {
     await mock.done();
   }

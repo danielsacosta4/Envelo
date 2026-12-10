@@ -3636,6 +3636,19 @@
       ? `<div class="inv-suggest linked"><span class="inv-text">Linked to ${what}</span><button type="button" class="inv-undo">Unlink</button></div>`
       : `<div class="inv-suggest"><span class="inv-text">Looks like ${what} \u2014 use as payee</span><button type="button" class="inv-use">Accept</button></div>`;
   }
+  // A bank import matches its rows against one pool, built once per import (again only if the
+  // documents or the budget change). Documents picked in this import stay in it, so every row is
+  // checked against the same NIFs, and are left out when matching instead (see fillInvoiceSlots).
+  function csvInvoicePool() {
+    if (!F || !csv || !financeCache || !financeCache.docs) return null;
+    const c = csv.pool;
+    if (c && c.from === financeCache.docs && c.budget === budget && c.txCount === budget.transactions.length) return c;
+    const { docs, skip } = invoicePool();
+    csv.pool = { from: financeCache.docs, budget, txCount: budget.transactions.length, docs, skip, byId: new Map(docs.map((d) => [d.id, d])) };
+    return csv.pool;
+  }
+  const csvMatchTx = (row) => ({ date: row.date, amount: row.amount, payee: row.bankPayee || row.payee, memo: row.note });
+  const csvPoolDocs = (id) => { const p = csvInvoicePool(); const d = p && p.byId.get(id); return d ? [d] : []; };
 
   // Bank file import
 
@@ -3702,6 +3715,25 @@
       }
     }
     const acctName = (id) => (budget.accounts.find((a) => a.id === id) || {}).name || 'another account';
+    // Payee memory, once per name: the transactions are grouped by name once (case and spaces
+    // ignored, so each group holds every one B.payeeMemory could pick), and it reads only that group.
+    const looseName = (p) => String(p || '').toLowerCase().replace(/\s+/g, '');
+    const memory = new Map();
+    let byName = null;
+    const payeeMemo = (payee) => {
+      if (memory.has(payee)) return memory.get(payee);
+      if (!byName) {
+        byName = new Map();
+        for (const x of budget.transactions) {
+          const k = looseName(x.payee);
+          const list = byName.get(k);
+          if (list) list.push(x); else byName.set(k, [x]);
+        }
+      }
+      const mem = B.payeeMemory({ ...budget, transactions: byName.get(looseName(payee)) || [] }, payee);
+      memory.set(payee, mem);
+      return mem;
+    };
     // Payee rules: tidy names and pick envelopes. The bank's own text stays
     // on the row for recognising it next time.
     for (const t of fresh) {
@@ -3714,7 +3746,7 @@
       if (onBudget && r.envelopeId && t.amount < 0 && t.envelopeId === undefined) t.envelopeId = r.envelopeId;
       // Payee memory for every row, not only the ones shown.
       if (onBudget && t.envelopeId === undefined) {
-        const mem = B.payeeMemory(budget, t.payee);
+        const mem = payeeMemo(t.payee);
         if (mem && mem.envelopeId && (t.amount < 0) === (mem.kind === 'spend')) t.envelopeId = mem.envelopeId;
       }
     }
@@ -3722,15 +3754,22 @@
     const how = L.preset ? `Recognised a <b>${esc(L.presetName)}</b> export.`
       : acct && acct.csvLayout && acct.csvLayout.signature === L.signature ? 'Using the layout from last time.'
       : 'Worked out the layout. Check the columns below.';
+    // The envelope list is the same on every row: built once, with the row's pick marked in its copy.
+    const envList = budget.envelopes.filter((e) => !B.isHidden(budget, e)).map((e) => `<option value="${esc(e.id)}">${esc(e.name)}</option>`).join('');
     const envOpts = (t) => {
       const pick = t.envelopeId !== undefined ? t.envelopeId : '';
       t.envelopeId = pick;
       const first = t.amount > 0 ? 'Income → Ready to Assign' : 'To categorise';
       const other = t.matchId && budget.transactions.find((x) => x.id === t.matchId);
       const transfer = other ? `<option value="__transfer" ${pick === '__transfer' ? 'selected' : ''}>↔ Transfer ${t.amount > 0 ? 'from' : 'to'} ${esc(acctName(other.accountId))}</option>` : '';
+      const mark = `<option value="${esc(pick)}">`;
+      const list = !pick || pick.startsWith('__') ? envList
+        : envList.includes(mark) ? envList.replace(mark, () => `<option value="${esc(pick)}" selected>`)
+        // A hidden envelope is listed only on the row that already uses it.
+        : budget.envelopes.filter((e) => !B.isHidden(budget, e) || e.id === pick).map((e) => `<option value="${esc(e.id)}" ${e.id === pick ? 'selected' : ''}>${esc(e.name)}</option>`).join('');
       return `${transfer}<option value="" ${pick === '' ? 'selected' : ''}>${first}</option>
         <option value="__skip" ${pick === '__skip' ? 'selected' : ''}>Don't import</option>
-        ${budget.envelopes.filter((e) => !B.isHidden(budget, e) || e.id === pick).map((e) => `<option value="${esc(e.id)}" ${e.id === pick ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}`;
+        ${list}`;
     };
     const shown = marked.slice(0, 1000);
     $('#csv-body').innerHTML = `<h2>Import into ${esc(acct ? acct.name : '')}</h2>${csvSteps(1)}
@@ -3764,10 +3803,13 @@
     $('#csv-decimal').addEventListener('change', (ev) => { L.decimal = ev.target.value; renderCsv(); });
     document.querySelectorAll('[data-csv-env]').forEach((sel) => sel.addEventListener('change', () => {
       const row = csv.rows[Number(sel.dataset.csvEnv)];
+      const wasTransfer = row.envelopeId === '__transfer';
       row.envelopeId = sel.value;
       csv.picks.set(`${C.dupKey(row)}|${row.occurrence || 0}`, sel.value);
       // A transfer between own accounts is not an invoice payment: drop any link.
+      let freed = [];
       if (sel.value === '__transfer' && csv.docPicks.has(row.pickId)) {
+        freed = csvPoolDocs(csv.docPicks.get(row.pickId).id);
         csv.docPicks.delete(row.pickId);
         delete row.docId;
         row.payee = row.rulePayee !== undefined ? row.rulePayee : row.bankPayee || row.payee;
@@ -3775,7 +3817,9 @@
         if (td && td.parentNode.firstChild.nodeType === 3) td.parentNode.firstChild.nodeValue = row.payee;
       }
       renderCsvSummary();
-      fillInvoiceSlots();
+      // The envelope does not change what a row looks like; becoming (or no longer being) a
+      // transfer does, for this row and for the rows its dropped link can go to.
+      if (wasTransfer !== (sel.value === '__transfer')) fillInvoiceSlots(null, { keys: new Set([row.pickId]), docs: freed });
     }));
     // Ticked by default; unticking it sticks until another file is chosen.
     if (csv.fixStart === undefined) csv.fixStart = true;
@@ -3789,22 +3833,34 @@
   // Suggestions under the payee of rows that look like an open invoice or bill.
   // Accepting or unlinking changes the row and its slot in place: the table
   // keeps its scroll position and the focus stays on the button.
-  function fillInvoiceSlots(focusKey = null) {
+  // Without `changed`, every row is matched. With `changed` ({ keys, docs }: the rows acted on,
+  // and the documents taken from or given back to the pool), only those rows and the rows those
+  // documents can change are matched again: taking a document out (or putting it back) can only
+  // change a row it would be suggested for on its own, or one with its amount (the "only document
+  // with this amount" rule). Every other row would get the same answer.
+  function fillInvoiceSlots(focusKey = null, changed = null) {
     const slots = document.querySelectorAll('#csv-body .inv-slot');
     if (!slots.length || !csv) return;
     if (!financeCache || !financeCache.docs) {
       refreshFinanceIfStale().catch(() => null).then((docs) => { if (docs && csv && csv.layout && $('#csv-dialog').open) fillInvoiceSlots(); });
       return;
     }
+    const pool = csvInvoicePool();
+    if (changed && csv.matchedWith !== pool) changed = null; // new documents: match every row
+    if (!changed) csv.matchedWith = pool;
     const taken = new Set([...csv.docPicks.values()].map((p) => p.id));
-    let pool = null; // built on the first row that needs it, then shared by the others
+    const passPool = pool && { docs: pool.docs, skip: new Set([...pool.skip, ...taken]) };
+    const mayChange = (row, d) => Math.abs(Number(row.amount) || 0) === (d.total || 0) - (d.paid_amount || 0)
+      || F.matchInvoice(csvMatchTx(row), [d]).length > 0;
     const setPayee = (slot, text) => { const td = slot.closest('td'); if (!td) return; if (td.firstChild && td.firstChild.nodeType === 3) td.firstChild.nodeValue = text; else td.insertBefore(document.createTextNode(text), td.firstChild); };
     slots.forEach((slot) => {
       const row = csv.rows[Number(slot.dataset.inv)];
+      const key = row && row.pickId;
+      const picked = row && csv.docPicks.get(key);
+      if (changed && row && !changed.keys.has(key)
+        && (picked || row.duplicate || row.envelopeId === '__transfer' || !changed.docs.some((d) => mayChange(row, d)))) return;
       slot.innerHTML = '';
       if (!row || row.duplicate) return;
-      const key = row.pickId;
-      const picked = csv.docPicks.get(key);
       if (picked) {
         slot.innerHTML = invoiceHint(picked, true);
         slot.querySelector('button').addEventListener('click', () => {
@@ -3812,19 +3868,18 @@
           delete row.docId;
           row.payee = row.rulePayee !== undefined ? row.rulePayee : row.bankPayee || row.payee;
           setPayee(slot, row.payee);
-          fillInvoiceSlots(key);
+          fillInvoiceSlots(key, { keys: new Set([key]), docs: csvPoolDocs(picked.id) });
         });
       } else {
         if (row.envelopeId === '__transfer') return; // a transfer between own accounts
-        if (!pool) pool = invoicePool(taken);
-        const m = invoiceSuggestion({ date: row.date, amount: row.amount, payee: row.bankPayee || row.payee, memo: row.note }, taken, pool);
+        const m = invoiceSuggestion(csvMatchTx(row), taken, passPool);
         if (!m) return;
         slot.innerHTML = invoiceHint(m, false);
         slot.querySelector('button').addEventListener('click', () => {
           csv.docPicks.set(key, { id: m.id, number: m.number, party: m.party, payee: partyName(m) });
           row.docId = m.id;
           if (partyName(m)) { row.payee = partyName(m); setPayee(slot, row.payee); }
-          fillInvoiceSlots(key);
+          fillInvoiceSlots(key, { keys: new Set([key]), docs: csvPoolDocs(m.id) });
         });
       }
       if (focusKey === key) { const b = slot.querySelector('button'); if (b) b.focus(); }
