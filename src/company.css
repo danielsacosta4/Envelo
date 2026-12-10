@@ -216,6 +216,9 @@
 :root[data-style="studio"] #view-company .btn:not(.primary) { border-color: var(--rule); }
 :root[data-style="studio"] #view-company .btn:active { transform: none; }
 @media (max-width: 699px) { :root[data-style="studio"] #view-company .co-card { padding: 16px; } }
+/* Studio's tabular figures (VIS-8) are wider than Inter's own: on narrow phones (320 and 360 px) a seven-figure
+   amount would no longer fit its third of the Profit card, so there its amounts keep Inter's own figures (CO-10). */
+@media (max-width: 419px) { :root[data-style="studio"] #view-company .co-profit-table td { font-variant-numeric: normal !important; } }
 
 /* ---- Settings: Connect the CRM ---- */
 #crm-card .crm-status { margin: 14px 0 0; overflow-wrap: anywhere; }
