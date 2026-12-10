@@ -124,7 +124,7 @@ Environment variables:
 | `DATA_DIR`       | `./data`       | Where accounts and budgets are stored                |
 | `SECURE_COOKIES` | unset          | Set to `1` to always add `Secure` to the session cookie |
 | `TRUST_PROXY`    | unset (`1` in the installers) | Behind a reverse proxy: take client addresses and HTTPS from `X-Forwarded-For` / `X-Forwarded-Proto` (secure cookies and HSTS then follow automatically). `1` trusts these headers from any connection; a comma-separated list of the proxy's addresses (`TRUST_PROXY=10.0.0.5`: the address the proxy's connections come from, which for Nginx Proxy Manager in Docker is the Docker host's; see Security notes) trusts them only from those, which is safer, and also frees those addresses from the per-address connection limit (with `1`, only a proxy on the same machine is freed; see Security notes). Anything else (`yes`, a range like `10.0.0.0/8`) stops the server with an error. Leave unset when browsers reach Envelo directly. The Proxmox installer accepts it as an environment variable (`TRUST_PROXY=10.0.0.5 bash -c ...`); `update` keeps it, and you can change it later in `/etc/envelo/envelo.env` (then run `systemctl restart envelo`) |
-| `PUBLIC_ORIGIN`  | unset          | The address people open Envelo at, like `https://budget.example.com` (no path), for when a proxy rewrites `Host` and older browsers (Safari) get "This request did not come from Envelo". The Proxmox installer accepts it as an environment variable (`PUBLIC_ORIGIN=https://budget.example.com bash -c ...`; a trailing `/` is dropped). In a container install you can also set it in `/etc/envelo/envelo.env` (then run `systemctl restart envelo`); `update` keeps it |
+| `PUBLIC_ORIGIN`  | unset          | The address people open Envelo at, like `https://budget.example.com` (no path), for when a proxy rewrites `Host` and older browsers (Safari) get "This request did not come from Envelo". When it is set, Envelo also refuses requests for any other host name (a site on the internet could point its own name at your server: DNS rebinding). Still answered: `localhost`, IP addresses, one-word names (`envelo`, a Docker service) and names ending in `.local`, `.lan`, `.home.arpa`, `.internal` or `.localdomain`; `/api/health` answers whatever the name. Unset, every name is answered, and `envelo health` notes that. The Proxmox installer accepts it as an environment variable (`PUBLIC_ORIGIN=https://budget.example.com bash -c ...`; a trailing `/` is dropped). In a container install you can also set it in `/etc/envelo/envelo.env`; `update` keeps it |
 | `REGISTRATION`   | `invite`       | Who may create an account after the first one: `open`, `invite` or `closed` |
 | `RECEIPT_QUOTA_MB` | `200`        | Space for photos and PDFs per person                 |
 | `KEY_FILE`       | `DATA_DIR/secret.key` | Encryption key for the data (the installers use `/etc/envelo/secret.key`) |
@@ -248,7 +248,14 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
   free disk space (`freeDiskBytes`). That is decided by the connection's own
   address: `X-Forwarded-For` never counts, even with `TRUST_PROXY`, and a
   request a proxy on the same machine forwards for someone else gets no
-  details either.
+  details either. The details also hold `notes`, advice about the setup that
+  `envelo health` prints without failing: `PUBLIC_ORIGIN` is not set (any
+  host name is answered), or `TRUST_PROXY=1` while Envelo listens on every
+  address (any device that reaches the port can pretend to be someone else
+  and get past the sign-in limits; set `TRUST_PROXY` to the proxy's address).
+  Envelo also logs that last one as a warning when it starts. The daily copy
+  of the data is taken at startup when today's is missing (after
+  `envelo restore`, for one).
 - Saves carry a revision number. If another device saved first, the save is
   refused and the app shows the latest version, so devices never silently
   overwrite each other. Open tabs keep an event stream (`/api/events`) and
@@ -409,7 +416,8 @@ data, and it never appears in answers or logs.
   Settings has "Sign out everywhere else".
 - **Requests from other sites** are refused: writes must be `application/json`
   and come from Envelo's own pages (`Origin` check; set `PUBLIC_ORIGIN` if a
-  proxy rewrites `Host`).
+  proxy rewrites `Host`). With `PUBLIC_ORIGIN` set, requests for another host
+  name are refused as well (see the table above for the names always answered).
 - **Every budget** the server receives, and every backup or shared budget the
   app opens, is checked for unsafe data before it is used.
 - **Data at rest** is encrypted with AES-256-GCM; each file is bound to what it

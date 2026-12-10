@@ -687,3 +687,12 @@ test('backup with a damaged database says what to do next and leaves no archive 
   assert.match(r.stderr, /envelo restore/);
   assert.deepEqual(fs.readdirSync(s.out), []);
 });
+
+test('health prints the setup notes Envelo gives (PUBLIC_ORIGIN, TRUST_PROXY); they do not fail the check', async () => {
+  const s = makeInstall();
+  const notes = ['PUBLIC_ORIGIN is not set, so Envelo answers requests for any host name.', 'TRUST_PROXY=1 believes X-Forwarded-For from every connection.'];
+  const r = await withHealth({ ...goodHealth(), notes: [...notes, 42, { not: 'text' }] }, (port) => run(['health'], { ...s.env, PORT: port }));
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  for (const n of notes) assert.ok(r.stdout.includes(`Note: ${n}`), r.stdout);
+  assert.doesNotMatch(r.stdout, /Note: (42|\[object)/);
+});

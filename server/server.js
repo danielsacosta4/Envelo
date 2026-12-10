@@ -526,6 +526,20 @@ function originOf(value) {
   }
 }
 
+// The host name in a Host header ("Budget.Example.com.:3000" ->
+// "budget.example.com", "[::1]:3000" -> "::1"), or null if it holds none.
+function hostName(value) {
+  const m = /^(\[[0-9a-f:.]*\]|[^:[\]]*)(?::\d*)?$/.exec(String(value).trim().toLowerCase());
+  return m ? m[1].replace(/^\[(.*)\]$/, '$1').replace(/\.$/, '') : null;
+}
+// Names no site on the internet can point at this machine (DNS rebinding):
+// localhost, IP addresses, one-word names (a Docker service, the machine's
+// own name) and names under domains that only exist on a home network.
+const LOCAL_DOMAINS = ['.localhost', '.local', '.lan', '.home.arpa', '.internal', '.localdomain'];
+function localHostName(name) {
+  return name === 'localhost' || net.isIP(name) !== 0 || !name.includes('.') || LOCAL_DOMAINS.some((d) => name.endsWith(d));
+}
+
 // TRUST_PROXY from the environment: "1" trusts any socket (the old setting),
 // a comma-separated list trusts only those proxy addresses.
 function parseTrustProxy(value) {
@@ -549,7 +563,8 @@ function parseCookies(header) {
 //     trusts any socket; a list of addresses trusts only those proxies.
 //   publicOrigin: the address browsers use (https://envelo.example.com); a
 //     request whose Origin matches it passes the cross-site check even when a
-//     proxy rewrites Host.
+//     proxy rewrites Host. When set, a request for any other host name is
+//     refused, except local ones (localHostName).
 //   registration: 'open' | 'invite' | 'closed' (the first account can always register)
 //   crm*, financeMax*: CRM sync timings and per-user document limits (the
 //     defaults above; tests use smaller ones)
@@ -563,6 +578,7 @@ function createApp({
   const trustedProxies = Array.isArray(trustProxy) ? new Set(trustedList(trustProxy)) : null;
   const ownOrigin = originOf(publicOrigin);
   if (publicOrigin && !ownOrigin) throw new Error(`PUBLIC_ORIGIN must look like https://envelo.example.com (got "${publicOrigin}").`);
+  const ownHost = ownOrigin ? hostName(new URL(ownOrigin).host) : null;
   // Startup problems with the files get a message that says what to fix.
   const denied = (err) => err && (err.code === 'EACCES' || err.code === 'EPERM');
   const deniedMessage = (file) => `Envelo cannot read ${file}: permission denied (a permission problem, not damaged data). The user Envelo runs as must own it (as root: chown envelo:envelo ${file}, or for the whole data folder: chown -R envelo:envelo ${dataDir}).`;
@@ -1841,6 +1857,7 @@ function createApp({
         lastBackupAt: newest ? new Date(newest.mtimeMs).toISOString() : null,
         backupAgeHours: newest ? Math.round((Date.now() - newest.mtimeMs) / 36e3) / 100 : null,
         freeDiskBytes,
+        notes: setupNotes(),
       });
     }
 
@@ -2497,6 +2514,40 @@ function createApp({
     stream.pipe(res);
   }
 
+  // PUBLIC_ORIGIN set: a request for another host name is refused. A page on
+  // another site whose name now points at this machine (DNS rebinding) sends
+  // its own name, and to the browser its requests are "same-origin". Local
+  // names (localHostName) and a missing Host always pass, so the machine's
+  // own address, a proxy that rewrites Host and `envelo` itself still work.
+  const refusedHosts = new Set(); // logged once each (at most 20)
+  function refuseOtherHost(req) {
+    if (!ownHost || req.headers.host === undefined) return;
+    const name = hostName(req.headers.host);
+    if (name !== null && (name === ownHost || localHostName(name))) return;
+    const shown = JSON.stringify(String(name === null ? req.headers.host : name).slice(0, 100));
+    if (refusedHosts.size < 20 && !refusedHosts.has(shown)) {
+      refusedHosts.add(shown);
+      console.warn(`Refused a request for the host name ${shown}: PUBLIC_ORIGIN is ${ownOrigin}, so only that name, IP addresses and local names are answered.`);
+    }
+    throw new HttpError(403, `This Envelo answers at ${ownOrigin} (its PUBLIC_ORIGIN), not at ${shown}. Open it at ${ownOrigin}, or at the server's IP address.`);
+  }
+  // TRUST_PROXY=1 believes X-Forwarded-For from every connection. That is
+  // only safe while nothing but a proxy on this machine can connect.
+  function openTrustNote() {
+    const addr = trustProxy === true && server.listening ? server.address() : null;
+    if (!addr || typeof addr !== 'object' || LOOPBACK.has(canonicalIp(addr.address))) return null;
+    const where = ['0.0.0.0', '::'].includes(addr.address) ? 'every address' : addr.address;
+    return `TRUST_PROXY=1 believes X-Forwarded-For from every connection, and Envelo listens on ${where} (port ${addr.port}): any device that reaches that port directly can claim to be anyone and get past the sign-in limits. Set TRUST_PROXY=<the proxy's IP address> (in /etc/envelo/envelo.env, then systemctl restart envelo; see "The address for TRUST_PROXY" in the README).`;
+  }
+  // Advice about how this Envelo is set up, in the health details.
+  function setupNotes() {
+    const notes = [];
+    if (!ownOrigin) notes.push('PUBLIC_ORIGIN is not set, so Envelo answers requests for any host name. Set it to the address people open Envelo at (PUBLIC_ORIGIN=https://budget.example.com) to refuse other names, which a site on the internet could point at this machine (DNS rebinding).');
+    const trust = openTrustNote();
+    if (trust) notes.push(trust);
+    return notes;
+  }
+
   // A request target the app cannot route ("//", "///", a bad port, a bad
   // percent-escape) gets a 400. A target starting with "//" is refused too:
   // the URL parser would read its first part as a host name. It takes "\"
@@ -2516,6 +2567,8 @@ function createApp({
   async function handle(req, res) {
     try {
       const pathname = routePath(req);
+      // Monitoring may ask for health by any name: it answers { ok, version }.
+      if (!(req.method === 'GET' && pathname === '/api/health')) refuseOtherHost(req);
       if (pathname.startsWith('/api/')) {
         // Requests that change something must come from this site's own pages.
         // Browsers always send Origin on such requests; tools like the admin
@@ -2613,6 +2666,10 @@ function createApp({
     });
   });
 
+  server.on('listening', () => {
+    const trust = openTrustNote();
+    if (trust) console.warn(`Warning: ${trust}`);
+  });
   server.on('close', () => {
     clearInterval(heartbeat);
     clearTimeout(crmFirst);

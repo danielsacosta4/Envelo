@@ -1081,7 +1081,7 @@ test('/api/health reports the last write, the backup age and free disk space', a
     const res = await fetch(`${s.base}/api/health`);
     assert.equal(res.status, 200);
     const h = await res.json();
-    assert.deepEqual(Object.keys(h).sort(), ['backupAgeHours', 'freeDiskBytes', 'lastBackupAt', 'lastWriteAt', 'ok', 'version']);
+    assert.deepEqual(Object.keys(h).sort(), ['backupAgeHours', 'freeDiskBytes', 'lastBackupAt', 'lastWriteAt', 'notes', 'ok', 'version']);
     assert.equal(h.ok, true);
     assert.equal(typeof h.version, 'string');
     assert.ok(Date.now() - Date.parse(h.lastWriteAt) < 60000);
@@ -1111,7 +1111,7 @@ test('/api/health shows the details only to the machine itself, by its socket ad
     assert.equal(res.status, 200);
     return res.json();
   };
-  const full = ['backupAgeHours', 'freeDiskBytes', 'lastBackupAt', 'lastWriteAt', 'ok', 'version'];
+  const full = ['backupAgeHours', 'freeDiskBytes', 'lastBackupAt', 'lastWriteAt', 'notes', 'ok', 'version'];
   // Another machine gets only { ok, version }, with or without a proxy, and
   // X-Forwarded-For never makes it local (even from a trusted proxy).
   for (const [remote, options, headers] of [
@@ -3544,5 +3544,105 @@ test('with open sign-up, a tab opened from an invite link can still register ano
     assert.match(reg.body.error, /different email/);
   } finally {
     await t.close();
+  }
+});
+
+// A raw request for `host` (null: no Host header at all, as HTTP/1.0 allows).
+function requestFor(base, host, target = '/', { method = 'GET', headers = '', body = '' } = {}) {
+  const hostLine = host === null ? '' : `Host: ${host}\r\n`;
+  const version = host === null ? 'HTTP/1.0' : 'HTTP/1.1';
+  const length = body ? `Content-Length: ${Buffer.byteLength(body)}\r\n` : '';
+  return rawRequest(base, `${method} ${target} ${version}\r\n${hostLine}${headers}${length}Connection: close\r\n\r\n${body}`);
+}
+
+test('with PUBLIC_ORIGIN set, requests for other host names are refused (DNS rebinding); IPs, localhost and local names still work', async () => {
+  const s = await start({ publicOrigin: 'https://budget.example.com' });
+  const realWarn = console.warn;
+  const warned = [];
+  console.warn = (...a) => warned.push(a.join(' '));
+  try {
+    const port = new URL(s.base).port;
+    for (const host of ['budget.example.com', 'BUDGET.example.com.', 'budget.example.com:443', `127.0.0.1:${port}`, `localhost:${port}`, 'app.localhost',
+      `[::1]:${port}`, '192.168.1.20:3000', '[fd00::20]', 'envelo:3000', 'nas.local', 'envelo.lan', 'envelo.home.arpa', null]) {
+      assert.equal(statusOf(await requestFor(s.base, host, '/')), 200, `GET / for ${host}`);
+      assert.equal(statusOf(await requestFor(s.base, host, '/api/registration')), 200, `GET /api/registration for ${host}`);
+    }
+    // A page on another site whose name now points at this machine: its own
+    // requests are "same-origin" to the browser, so only the Host tells.
+    const body = JSON.stringify({ email: 'first@example.com', password: 'longenough1' });
+    for (const host of ['rebind.attacker.example:3000', 'budget.example.com.evil.example', 'example.com', 'evil.local.example']) {
+      const page = await requestFor(s.base, host, '/');
+      assert.equal(statusOf(page), 403, `GET / for ${host}`);
+      assert.match(page, /https:\/\/budget\.example\.com/);
+      const reg = await requestFor(s.base, host, '/api/register', {
+        method: 'POST', body, headers: `Content-Type: application/json\r\nOrigin: http://${host}\r\nSec-Fetch-Site: same-origin\r\n`,
+      });
+      assert.equal(statusOf(reg), 403, `POST /api/register for ${host}`);
+      assert.match(reg, /"error":"[^"]*PUBLIC_ORIGIN/);
+    }
+    // Nobody got the first account that way, and monitoring may still ask for health by any name.
+    assert.equal((await client(s.base)('GET', '/api/registration')).body.mode, 'open');
+    assert.equal(statusOf(await requestFor(s.base, 'rebind.attacker.example', '/api/health')), 200);
+    // The refusals are logged once per host name, for `journalctl -u envelo`.
+    assert.equal(warned.filter((w) => w.includes('rebind.attacker.example')).length, 1);
+    // No note about the Host check in the health details.
+    const h = await (await fetch(`${s.base}/api/health`)).json();
+    assert.ok(!(h.notes || []).some((n) => /PUBLIC_ORIGIN/.test(n)), JSON.stringify(h.notes));
+  } finally {
+    console.warn = realWarn;
+    await s.close();
+  }
+  // Without PUBLIC_ORIGIN every name is answered as before, and the health details say so.
+  const t = await start();
+  try {
+    assert.equal(statusOf(await requestFor(t.base, 'rebind.attacker.example:3000', '/')), 200);
+    const h = await (await fetch(`${t.base}/api/health`)).json();
+    assert.ok(h.notes.some((n) => /PUBLIC_ORIGIN is not set/.test(n) && /any host name/.test(n)), JSON.stringify(h.notes));
+    // Only the machine itself sees the notes.
+    assert.deepEqual(Object.keys(await healthFrom(t.base, '203.0.113.7')).sort(), ['ok', 'version']);
+  } finally {
+    await t.close();
+  }
+});
+
+// /api/health as another machine sees it.
+async function healthFrom(base, remote) {
+  const s = await startFrom(remote);
+  try {
+    return await (await fetch(`${s.base}/api/health`)).json();
+  } finally {
+    await s.close();
+  }
+}
+
+test('TRUST_PROXY=1 while listening on every address: a warning at startup and in the health details', async () => {
+  const realWarn = console.warn;
+  const warned = [];
+  console.warn = (...a) => warned.push(a.join(' '));
+  const listen = async (options, host) => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-test-'));
+    const server = createApp({ dataDir, publicDir: ROOT, registration: 'open', ...options });
+    await new Promise((resolve) => server.listen(0, host, resolve));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const h = await (await fetch(`${base}/api/health`)).json();
+    await new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); });
+    return h;
+  };
+  try {
+    const open = await listen({ trustProxy: true }, '0.0.0.0');
+    const note = open.notes.find((n) => /TRUST_PROXY=1/.test(n));
+    assert.ok(note, JSON.stringify(open.notes));
+    assert.match(note, /sign-in limits/);
+    assert.match(note, /TRUST_PROXY=<the proxy's IP address>/);
+    assert.equal(warned.filter((w) => /TRUST_PROXY=1/.test(w)).length, 1);
+    assert.match(warned.find((w) => /TRUST_PROXY=1/.test(w)), /^Warning: /);
+    // A list of proxies, no trust at all, or only this machine listening: nothing to warn about.
+    for (const [options, host] of [[{ trustProxy: ['10.0.0.5'] }, '0.0.0.0'], [{}, '0.0.0.0'], [{ trustProxy: true }, '127.0.0.1']]) {
+      const h = await listen(options, host);
+      assert.ok(!h.notes.some((n) => /TRUST_PROXY/.test(n)), `${JSON.stringify(options)} on ${host}: ${JSON.stringify(h.notes)}`);
+    }
+    assert.equal(warned.filter((w) => /TRUST_PROXY/.test(w)).length, 1);
+  } finally {
+    console.warn = realWarn;
   }
 });
