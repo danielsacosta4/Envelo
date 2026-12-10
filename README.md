@@ -177,7 +177,7 @@ backup` only exists from 0.4.0 on, so it cannot make this copy.
 | `envelo delete-user <email>` | delete an account and its data |
 | `envelo backup [folder]` | save the database, receipts and encryption key to `envelo-backup-YYYYMMDD-HHMMSS.tar.gz` (default folder `/root`) |
 | `envelo restore <file>` | put such a backup back, or a daily copy of the database from `/var/lib/envelo/backups/` (`db-YYYY-MM-DD.json`) |
-| `envelo health` | show the version, last save, newest backup and free disk space; warns, and exits non-zero, if there is data but no backup, the last save is more than 24 hours newer than the newest backup (daily backups have stopped), or less than 1 GB is free (or Envelo does not answer). An idle Envelo makes no new backups, and that is not a warning. It also prints setup notes (see `GET /api/health` below) without failing |
+| `envelo health` | show the version, last save, newest backup and free disk space; warns, and exits non-zero, if there is data but no backup, the last save is more than 24 hours newer than the newest backup (daily backups have stopped), or less than 1 GB is free (or Envelo does not answer). An idle Envelo makes no new backups, restarts included, and that is not a warning. It also prints setup notes (see `GET /api/health` below) without failing |
 
 `envelo backup` holds the encryption key, so it can be read by anyone who has
 it: copy it off the container to somewhere safe. A receipt that is still
@@ -258,8 +258,9 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
   which Envelo also logs as a warning when it starts; or, with open sign-up
   and `CRM_LOCAL_NETWORK` unset, who may use a CRM on the server's network.
   The daily copy
-  of the data is taken at startup when today's is missing (after
-  `envelo restore`, for one).
+  of the data is taken at startup when today's is missing and the data
+  changed after the newest copy (after `envelo restore`, for one); restarting
+  an Envelo that saved nothing since takes no copy.
 - Saves carry a revision number. If another device saved first, the save is
   refused and the app shows the latest version, so devices never silently
   overwrite each other. Open tabs keep an event stream (`/api/events`) and

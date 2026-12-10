@@ -89,9 +89,10 @@ async function call(command, body = {}) {
 
 // ---- health ------------------------------------------------------------
 
-// The daily backup is taken at the first save of each day, so a save more
-// than this long after the newest backup means backups have stopped. (An
-// idle instance makes no new backups, and that is fine.)
+// The daily backup is taken at the first save of each day (and at startup
+// when the data changed after the newest one), so a save more than this long
+// after the newest backup means backups have stopped. (An idle instance makes
+// no new backups, restarts included, and that is fine.)
 const BACKUP_BEHIND_HOURS = 24;
 const DISK_WARN_BYTES = 1024 ** 3;
 

@@ -1203,11 +1203,23 @@ function createApp({
       console.error('Backup failed:', err.message);
     }
   }
-  // Data without today's copy gets it at startup: nothing has changed yet,
-  // so it is the copy the day's first write would take. After `envelo
-  // restore`, which sets the old copies aside, `envelo health` then shows a
-  // backup instead of warning about data with none.
-  if (fs.existsSync(dbFile)) backupDaily();
+  // Data without today's copy gets it at startup when it changed after the
+  // newest copy (or there is none): nothing has changed yet today, so it is
+  // the copy the day's first write would take. After `envelo restore`, which
+  // sets the old copies aside or puts back a db.json newer than all of them,
+  // `envelo health` then shows a backup instead of warning about data with
+  // none. Restarts with nothing changed take no copy, so they never push
+  // older, different copies out of the BACKUPS_KEPT days.
+  function changedSinceNewestCopy() {
+    try {
+      const copies = fs.readdirSync(backupsDir).filter((f) => /^db-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort();
+      if (!copies.length) return true;
+      return fs.statSync(dbFile).mtimeMs > fs.statSync(path.join(backupsDir, copies[copies.length - 1])).mtimeMs;
+    } catch {
+      return true; // no copies yet (or they cannot be read): take one, as before
+    }
+  }
+  if (fs.existsSync(dbFile) && changedSinceNewestCopy()) backupDaily();
 
   function sendJson(res, status, body, extraHeaders = {}) {
     const data = JSON.stringify(body);

@@ -4147,3 +4147,37 @@ test('CRM on the local network: the owner is recorded once, and when that accoun
     await t.close();
   }
 });
+
+test('restarts of an idle Envelo take no startup copy, so they never push older, different daily copies out; a changed db.json still gets one (FINAL SERVER m2)', async () => {
+  const s = await start();
+  await client(s.base)('POST', '/api/register', { email: 'idle@example.com', password: 'longenough1' });
+  await s.close();
+  const backups = path.join(s.dataDir, 'backups');
+  const dbFile = path.join(s.dataDir, 'db.json');
+  const today = new Date().toISOString().slice(0, 10);
+  // Fourteen daily copies from before today, all taken after the last save (nothing changed since).
+  fs.rmSync(backups, { recursive: true });
+  fs.mkdirSync(backups);
+  const saved = Date.now() / 1000 - 30 * 86400;
+  fs.utimesSync(dbFile, saved, saved);
+  const days = Array.from({ length: 14 }, (_, i) => new Date(Date.now() - (20 - i) * 86400000).toISOString().slice(0, 10));
+  for (const [i, day] of days.entries()) {
+    const copy = path.join(backups, `db-${day}.json`);
+    fs.writeFileSync(copy, `copy ${i}`); // each one different: the oldest holds what was there before a mistake
+    fs.utimesSync(copy, saved + 60 + i, saved + 60 + i);
+  }
+  const listed = () => fs.readdirSync(backups).sort();
+  const before = listed();
+  for (let restart = 0; restart < 2; restart++) {
+    const again = await startOn(s.dataDir);
+    await again.close();
+  }
+  assert.deepEqual(listed(), before, 'an idle restart took a copy and pushed the oldest one out');
+  // db.json changed after the newest copy (a restored one, or a save after it): today's copy is taken.
+  const later = saved + 3600;
+  fs.utimesSync(dbFile, later, later);
+  const s3 = await startOn(s.dataDir);
+  await s3.close();
+  assert.ok(fs.readFileSync(path.join(backups, `db-${today}.json`)).equals(fs.readFileSync(dbFile)));
+  assert.equal(listed().length, 14);
+});
