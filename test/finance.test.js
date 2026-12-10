@@ -110,7 +110,7 @@ test('ivaPeriod: earlier periods still to pay are listed and counted in totalDue
   const r = F.ivaPeriod(docs, { period: 'quarter', today: '2026-11-15' });
   assert.equal(r.due, 2300);
   assert.equal(r.previous.length, 1);
-  assert.deepEqual(r.previous[0], { start: '2026-07-01', end: '2026-09-30', due: 4600, filingDeadline: '2026-11-20', paymentDeadline: '2026-11-25' });
+  assert.deepEqual(r.previous[0], { start: '2026-07-01', end: '2026-09-30', due: 4600, carryIn: 0, payment: 4600, carryOut: 0, paid: false, filingDeadline: '2026-11-20', paymentDeadline: '2026-11-25' });
   assert.equal(r.totalDue, 6900);
   assert.deepEqual(F.ivaSetAside(r, 1000), { setAsideMore: 5900 });
   // Once the payment deadline passes the period drops off.
@@ -629,28 +629,32 @@ test('ivaPeriod: an IVA credit from the period just before carries until this pe
     doc('purchase_invoice', '2026-08-10', [{ rate: 23, base: 100000 }]), // Q3: a 23000 credit
     doc('sale_invoice', '2026-11-02', [{ rate: 23, base: 200000 }]), // Q4: 46000
   ];
-  const q3 = { start: '2026-07-01', end: '2026-09-30', due: -23000, filingDeadline: '2026-11-20', paymentDeadline: '2026-11-25', carried: true };
+  const q3 = { start: '2026-07-01', end: '2026-09-30', due: -23000, carryIn: 0, payment: 0, carryOut: -23000, paid: false, filingDeadline: '2026-11-20', paymentDeadline: '2026-11-25' };
   const before = F.ivaPeriod(docs, { period: 'quarter', today: '2026-11-15' });
   assert.deepEqual(before.previous, [q3]);
+  assert.deepEqual([before.carryIn, before.payment], [-23000, 23000]);
   assert.equal(before.totalDue, 23000);
   // Q3's own payment date has passed, but the credit carries into the Q4 return.
   for (const today of ['2026-11-26', '2026-12-31']) {
     const after = F.ivaPeriod(docs, { period: 'quarter', today });
-    assert.deepEqual(after.previous, [q3], today);
+    assert.deepEqual(after.previous, [], today);
+    assert.deepEqual([after.carryIn, after.payment], [-23000, 23000], today);
     assert.equal(after.totalDue, 23000, today);
     assert.deepEqual(F.ivaSetAside(after, 0), { setAsideMore: 23000 });
   }
-  // Monthly: only the month just before carries; an earlier credit past its date drops off.
+  // Monthly: a credit keeps moving forward, past its own date, until a return uses it.
   const monthly = [
     doc('purchase_invoice', '2026-10-05', [{ rate: 23, base: 10000 }]), // Oct: -2300, payment 28 Dec
     doc('purchase_invoice', '2026-11-05', [{ rate: 23, base: 20000 }]), // Nov: -4600, payment 25 Jan
     doc('sale_invoice', '2026-12-05', [{ rate: 23, base: 30000 }]), // Dec: 6900
   ];
   const m = F.ivaPeriod(monthly, { period: 'month', today: '2026-12-30' });
-  assert.deepEqual(m.previous.map((p) => [p.start, p.due, !!p.carried]), [['2026-11-01', -4600, true]]);
-  assert.equal(m.totalDue, 6900 - 4600);
+  assert.deepEqual(m.previous.map((p) => [p.start, p.due, p.carryIn, p.carryOut]), [['2026-11-01', -4600, -2300, -6900]]);
+  assert.deepEqual([m.carryIn, m.payment, m.carryOut], [-6900, 0, 0]);
+  assert.equal(m.totalDue, 0); // 0.4.0 dropped October's credit here and asked for 2300
   const m2 = F.ivaPeriod(monthly, { period: 'month', today: '2026-12-10' });
-  assert.deepEqual(m2.previous.map((p) => [p.start, p.due, !!p.carried]), [['2026-10-01', -2300, false], ['2026-11-01', -4600, true]]);
+  assert.deepEqual(m2.previous.map((p) => [p.start, p.due, p.carryIn, p.carryOut]), [['2026-10-01', -2300, 0, -2300], ['2026-11-01', -4600, -2300, -6900]]);
+  assert.equal(m2.totalDue, 0);
 });
 
 // The bank-import preview (app.js fillInvoiceSlots) re-matches only the rows a document can affect
@@ -891,4 +895,135 @@ test('matchInvoice: 200 bank rows against 1,000 known NIFs take under 200 ms', (
   assert.ok(runs[0].hits > 0, 'the fixture never matches');
   // And the answers are still the 0.4.0 ones.
   for (const tx of rows.slice(0, 40)) assert.deepEqual(F.matchInvoice(tx, docs), ref040(tx, docs));
+});
+
+// IVA credit only moves forward: it goes into the next return and never reduces what an
+// earlier return asks for. Each open period: due, credit carried in, payment, credit carried out.
+const ivaRow = (p) => ({ start: p.start, due: p.due, carryIn: p.carryIn, payment: p.payment, carryOut: p.carryOut, paymentDeadline: p.paymentDeadline });
+
+test('ivaPeriod: a later credit never nets against an earlier payment (case A, quarterly)', () => {
+  const docs = [
+    doc('sale_invoice', '2026-11-10', [{ rate: 23, base: 100000 }]), // Q4 charged 23000
+    doc('purchase_invoice', '2026-11-12', [{ rate: 23, base: 19130 }]), // Q4 deductible 4400 -> 18600 due
+    doc('purchase_invoice', '2027-01-15', [{ rate: 23, base: 130435 }]), // Q1 deductible 30000 -> a credit
+  ];
+  const r = F.ivaPeriod(docs, { period: 'quarter', today: '2027-02-10' });
+  assert.deepEqual(r.previous.map(ivaRow), [{ start: '2026-10-01', due: 18600, carryIn: 0, payment: 18600, carryOut: 0, paymentDeadline: '2027-02-25' }]);
+  assert.deepEqual([r.due, r.carryIn, r.payment, r.carryOut], [-30000, 0, 0, -30000]);
+  assert.equal(r.totalDue, 18600);
+  assert.deepEqual(r.toPay, [{ start: '2026-10-01', end: '2026-12-31', amount: 18600, paymentDeadline: '2027-02-25' }]);
+  assert.deepEqual(F.ivaSetAside(r, 0), { setAsideMore: 18600 });
+});
+
+test('ivaPeriod: a later credit never nets against an earlier payment (case B, monthly)', () => {
+  const docs = [
+    doc('sale_invoice', '2027-01-10', [{ rate: 23, base: 100000 }]), // January owes 23000
+    doc('purchase_invoice', '2027-02-10', [{ rate: 23, base: 200000 }]), // February: a 46000 credit
+  ];
+  const r = F.ivaPeriod(docs, { period: 'month', today: '2027-03-10' });
+  assert.deepEqual(r.previous.map(ivaRow), [
+    { start: '2027-01-01', due: 23000, carryIn: 0, payment: 23000, carryOut: 0, paymentDeadline: '2027-03-25' },
+    { start: '2027-02-01', due: -46000, carryIn: 0, payment: 0, carryOut: -46000, paymentDeadline: '2027-04-26' }, // 25 Apr 2027: Sunday and a holiday
+  ]);
+  assert.deepEqual([r.due, r.carryIn, r.payment, r.carryOut], [0, -46000, 0, -46000]);
+  assert.equal(r.totalDue, 23000);
+  assert.deepEqual(r.toPay.map((p) => [p.start, p.amount, p.paymentDeadline]), [['2027-01-01', 23000, '2027-03-25']]);
+});
+
+test('ivaPeriod: an earlier credit goes into the next return, before and after its own deadline (case C)', () => {
+  const docs = [
+    doc('purchase_invoice', '2027-01-10', [{ rate: 23, base: 200000 }]), // January: a 46000 credit
+    doc('sale_invoice', '2027-02-10', [{ rate: 23, base: 100000 }]), // February owes 23000 before the credit
+  ];
+  const feb = { start: '2027-02-01', due: 23000, carryIn: -46000, payment: 0, carryOut: -23000, paymentDeadline: '2027-04-26' };
+  const before = F.ivaPeriod(docs, { period: 'month', today: '2027-03-20' });
+  assert.deepEqual(before.previous.map(ivaRow), [{ start: '2027-01-01', due: -46000, carryIn: 0, payment: 0, carryOut: -46000, paymentDeadline: '2027-03-25' }, feb]);
+  assert.equal(before.totalDue, 0);
+  assert.deepEqual(before.toPay, []);
+  // After January's own deadline its credit still reaches February's return.
+  const after = F.ivaPeriod(docs, { period: 'month', today: '2027-03-28' });
+  assert.deepEqual(after.previous.map(ivaRow), [feb]);
+  assert.deepEqual([after.carryIn, after.payment, after.carryOut], [-23000, 0, -23000]);
+  assert.equal(after.totalDue, 0);
+  assert.deepEqual(F.ivaSetAside(after, 0), { setAsideMore: 0 });
+  // And on into March's return, after February's deadline too.
+  const later = F.ivaPeriod(docs, { period: 'month', today: '2027-04-27' });
+  assert.deepEqual([later.carryIn, later.payment, later.totalDue], [-23000, 0, 0]);
+});
+
+test('ivaPeriod: each period keeps its own payment deadline', () => {
+  const q = [
+    doc('sale_invoice', '2026-11-10', [{ rate: 23, base: 80870 }]), // Q4 2026: 18600, pay by 25 Feb
+    doc('sale_invoice', '2027-01-20', [{ rate: 23, base: 217391 }]), // Q1 2027 so far: 50000, pay by 25 May
+  ];
+  const r = F.ivaPeriod(q, { period: 'quarter', today: '2027-02-10' });
+  assert.equal(r.totalDue, 68600);
+  assert.deepEqual(r.toPay, [
+    { start: '2026-10-01', end: '2026-12-31', amount: 18600, paymentDeadline: '2027-02-25' },
+    { start: '2027-01-01', end: '2027-03-31', amount: 50000, paymentDeadline: '2027-05-25' },
+  ]);
+  // Monthly: October (25 Dec is a holiday), November and December each by their own date.
+  const m = [
+    doc('sale_invoice', '2026-10-05', [{ rate: 23, base: 10000 }]),
+    doc('sale_invoice', '2026-11-05', [{ rate: 23, base: 20000 }]),
+    doc('sale_invoice', '2026-12-05', [{ rate: 23, base: 30000 }]),
+  ];
+  assert.deepEqual(F.ivaPeriod(m, { period: 'month', today: '2026-12-10' }).toPay.map((p) => [p.start, p.amount, p.paymentDeadline]),
+    [['2026-10-01', 2300, '2026-12-28'], ['2026-11-01', 4600, '2027-01-25'], ['2026-12-01', 6900, '2027-02-25']]);
+  // June and July are both paid in September (the August deadline moves), August in October.
+  const summer = [
+    doc('sale_invoice', '2027-06-05', [{ rate: 23, base: 10000 }]),
+    doc('sale_invoice', '2027-07-05', [{ rate: 23, base: 20000 }]),
+    doc('purchase_invoice', '2027-08-05', [{ rate: 23, base: 5000 }]), // August: a 1150 credit, into September's return
+    doc('sale_invoice', '2027-09-05', [{ rate: 23, base: 10000 }]),
+  ];
+  const s = F.ivaPeriod(summer, { period: 'month', today: '2027-09-10' });
+  assert.deepEqual(s.previous.map((p) => [p.start, p.payment, p.carryOut, p.filingDeadline, p.paymentDeadline]), [
+    ['2027-06-01', 2300, 0, '2027-09-20', '2027-09-27'],
+    ['2027-07-01', 4600, 0, '2027-09-20', '2027-09-27'],
+    ['2027-08-01', 0, -1150, '2027-10-20', '2027-10-25'],
+  ]);
+  assert.deepEqual([s.carryIn, s.payment, s.paymentDeadline], [-1150, 1150, '2027-11-25']);
+  assert.equal(s.totalDue, 2300 + 4600 + 1150);
+});
+
+test('ivaPeriod: an earlier period counts as paid when the IVA envelope has spent its payment since the period ended', () => {
+  const docs = [
+    doc('sale_invoice', '2026-11-10', [{ rate: 23, base: 100000 }]), // Q4 2026: 23000
+    doc('sale_invoice', '2027-01-20', [{ rate: 23, base: 20000 }]), // Q1 2027 so far: 4600
+  ];
+  const today = '2027-02-15';
+  const at = (payments) => F.ivaPeriod(docs, { period: 'quarter', today, payments });
+  // Nothing known: Q4 may not be paid yet.
+  const unknown = at(undefined);
+  assert.deepEqual(unknown.previous.map((p) => [p.payment, p.paid]), [[23000, false]]);
+  assert.equal(unknown.totalDue, 27600);
+  // Paid from the envelope on 12 Feb: only Q1 so far is owed, and the envelope's 46.00 covers it.
+  const paid = at([{ date: '2027-02-12', amount: 23000 }]);
+  assert.deepEqual(paid.previous.map((p) => [p.payment, p.paid, p.paidOn]), [[23000, true, '2027-02-12']]);
+  assert.equal(paid.totalDue, 4600);
+  assert.deepEqual(paid.toPay.map((p) => [p.start, p.amount]), [['2027-01-01', 4600]]);
+  assert.deepEqual(F.ivaSetAside(paid, 4600), { setAsideMore: 0 });
+  // Two payments that add up to it count too.
+  assert.equal(at([{ date: '2027-01-30', amount: 13000 }, { date: '2027-02-12', amount: 10000 }]).totalDue, 4600);
+  // Too little, spent before the period ended, or dated after today: not paid.
+  for (const payments of [[{ date: '2027-02-12', amount: 22999 }], [{ date: '2026-12-20', amount: 23000 }], [{ date: '2027-02-20', amount: 23000 }]]) {
+    const r = at(payments);
+    assert.equal(r.previous[0].paid, false, JSON.stringify(payments));
+    assert.equal(r.totalDue, 27600, JSON.stringify(payments));
+  }
+});
+
+test('ivaPeriod: a payment for a closed period is not taken as paying a later one', () => {
+  const docs = [
+    doc('sale_invoice', '2026-09-10', [{ rate: 23, base: 10000 }]), // September: 2300, paid by 25 Nov
+    doc('sale_invoice', '2026-10-10', [{ rate: 23, base: 20000 }]), // October: 4600, pay by 28 Dec
+  ];
+  const sept = { date: '2026-11-24', amount: 2300 }; // after October ended, but it paid September
+  const r = F.ivaPeriod(docs, { period: 'month', today: '2026-12-10', payments: [sept] });
+  assert.deepEqual(r.previous.map((p) => [p.start, p.payment, p.paid]), [['2026-10-01', 4600, false], ['2026-11-01', 0, false]]);
+  assert.equal(r.totalDue, 4600);
+  const both = F.ivaPeriod(docs, { period: 'month', today: '2026-12-10', payments: [sept, { date: '2026-12-05', amount: 4600 }] });
+  assert.deepEqual(both.previous.map((p) => [p.start, p.paid]), [['2026-10-01', true], ['2026-11-01', false]]);
+  assert.equal(both.totalDue, 0);
 });

@@ -2484,25 +2484,31 @@ check('company-iva-earlier-period', async (page, ctx) => {
       await page.click('#co-iva [data-action="co-iva-period"][data-period="month"]');
       await page.waitForFunction(() => /this month/.test(document.getElementById('co-iva-h').textContent), null, { timeout: 3000 });
       const r = await page.evaluate(([list, today]) => {
-        const iva = Finance.ivaPeriod(list, { period: 'month', today });
+        // The IVA envelope has spent nothing, so no earlier period counts as paid.
+        const iva = Finance.ivaPeriod(list, { period: 'month', today, payments: [] });
         const eur = (c) => Budget.formatMoney(c, 'EUR');
         const fmtDate = (d) => { const [y, mo, day] = d.split('-').map(Number); const o = { day: 'numeric', month: 'short' }; if (y !== new Date().getFullYear()) o.year = 'numeric'; return new Date(y, mo - 1, day).toLocaleDateString(undefined, o); };
         const name = (start) => { const [y, m] = start.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleString(undefined, { month: 'long', year: 'numeric' }); };
-        const due = iva.previous.filter((p) => p.due > 0);
-        const credits = iva.previous.filter((p) => p.due < 0);
+        const shown = iva.previous.filter((p) => p.due || p.carryIn);
+        const due = shown.filter((p) => p.payment > 0);
+        const net = (p) => (p.carryIn ? `${eur(p.due)} less ${eur(-p.carryIn)} credit carried in` : '');
+        // Each return keeps its own payment date.
+        const byDate = new Map();
+        for (const p of iva.toPay) byDate.set(p.paymentDeadline, (byDate.get(p.paymentDeadline) || 0) + p.amount);
+        const dates = [...byDate.keys()].sort();
         const tile = [...document.querySelectorAll('#co-kpis .co-kpi')].find((k) => /IVA/.test(k.querySelector('.co-kpi-label').textContent));
         const t = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : '');
         return {
           dueCount: due.length,
-          carried: credits.filter((p) => p.carried).length,
-          creditLines: [...document.querySelectorAll('#co-iva-more .co-prev')].map(t).filter((x) => /^less /.test(x)),
+          carryIn: iva.carryIn,
+          creditLines: [...document.querySelectorAll('#co-iva-more .co-prev')].map(t).filter((x) => /credit carried into the next return/.test(x)),
           want: {
             label: 'IVA to pay',
-            value: eur(Math.max(0, iva.totalDue)),
-            sub: `pay by ${fmtDate(due.map((p) => p.paymentDeadline).sort()[0] || iva.paymentDeadline)}`,
+            value: eur(iva.totalDue),
+            sub: dates.length <= 1 ? `pay by ${fmtDate(dates[0] || iva.paymentDeadline)}` : dates.map((d) => `${eur(byDate.get(d))} by ${fmtDate(d)}`).join(' · '),
             lines: [
-              ...due.map((p) => `plus ${eur(p.due)} still due for ${name(p.start)} (pay by ${fmtDate(p.paymentDeadline)})`),
-              ...credits.map((p) => (p.carried ? `less ${eur(-p.due)} credit carried from ${name(p.start)}` : `less ${eur(-p.due)} to recover from ${name(p.start)}`)),
+              ...due.map((p) => `plus ${eur(p.payment)} still due for ${name(p.start)} (${net(p) ? `${net(p)}; ` : ''}pay by ${fmtDate(p.paymentDeadline)}), if not paid yet`),
+              ...shown.filter((p) => !p.payment).map((p) => `${name(p.start)}: nothing to pay${net(p) ? ` (${net(p)})` : ''}${p.carryOut ? `, ${eur(-p.carryOut)} credit carried into the next return` : ''}`),
               `${eur(iva.totalDue)} to pay in all`,
             ],
             aside: `Set aside ${eur(iva.totalDue - 30000)} more`,
@@ -2514,7 +2520,8 @@ check('company-iva-earlier-period', async (page, ctx) => {
         };
       }, [docs, coDay(0)]);
       if (label === 'earlier' && !r.dueCount) throw new Error('fixture: no earlier period with IVA due');
-      if (label === 'carried credit' && r.carried !== 1) throw new Error(`fixture: ${r.carried} carried credits, expected 1`);
+      if (label === 'carried credit' && r.carryIn !== -4600) throw new Error(`fixture: ${r.carryIn} carried into this month, expected -4600`);
+      if (label === 'carried credit' && !/Credit from earlier returns/.test(r.got.figures)) throw new Error(`${label}: the carried credit is not shown: "${r.got.figures}"`);
       if (r.got.label !== r.want.label) throw new Error(`${label}: tile label "${r.got.label}"`);
       if (r.got.value !== r.want.value) throw new Error(`${label}: tile shows ${r.got.value}, expected ${r.want.value}`);
       if (r.got.sub !== r.want.sub) throw new Error(`${label}: tile says "${r.got.sub}", expected "${r.want.sub}"`);

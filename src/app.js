@@ -5779,24 +5779,27 @@
     const owed = F.owedToYou(docs, today, { linkedDocIds });
     const bills = F.billsToPay(docs, today, { linkedDocIds });
     const period = readKey(IVA_PERIOD_KEY, 'quarter') === 'month' ? 'month' : 'quarter';
-    const iva = F.ivaPeriod(docs, { period, today });
+    const ivaEnv = ivaEnvelope();
+    const iva = F.ivaPeriod(docs, { period, today, payments: ivaPayments(ivaEnv, today) });
     const run = F.runway(budget, today);
     const fc = F.forecast(budget, docs, { days: 90, today, linkedDocIds });
-    const ivaOwing = Number.isFinite(iva.totalDue) ? iva.totalDue : Number(iva.due) || 0;
+    // What is still to pay: never less than zero, as a credit only moves on to later returns.
+    const ivaOwing = Math.max(0, Number.isFinite(iva.totalDue) ? iva.totalDue : Number(iva.due) || 0);
+    const ivaCredit = -Math.min(0, Number(iva.carryOut) || 0);
 
     const late = (r) => (r.overdueTotal > 0 ? `<span class="co-bad">${esc(eur(r.overdueTotal))} overdue</span>` : 'Nothing overdue');
     const kpi = (label, value, sub) => `<div class="co-kpi"><div class="co-kpi-label">${esc(label)}</div><div class="co-kpi-value">${value}</div><div class="co-kpi-sub">${sub}</div></div>`;
     $('#co-kpis').innerHTML = [
       kpi('Owed to you', esc(eur(owed.total)), late(owed)),
       kpi('Bills to pay', esc(eur(bills.total)), late(bills)),
-      kpi('IVA to pay', esc(eur(Math.max(0, ivaOwing))), ivaOwing > 0 ? `pay by ${esc(fmtDate(ivaPayBy(iva)))}`
-        : ivaOwing < 0 ? `${esc(eur(-ivaOwing))} to recover` : 'Nothing to pay'),
+      kpi('IVA to pay', esc(eur(ivaOwing)), ivaOwing > 0 ? ivaPayBy(iva)
+        : ivaCredit > 0 ? `${esc(eur(ivaCredit))} credit to carry forward` : 'Nothing to pay'),
       kpi('Runway', run.months === null ? '—' : `${esc(fmtNum(run.months))} <small>${run.months === 1 ? 'month' : 'months'}</small>`, `cash ${esc(money(run.cash))}`),
     ].join('');
 
     drawDocs('owed', owed, 'sale', byId);
     drawDocs('bills', bills, 'purchase', byId);
-    drawIva(iva, period, ivaOwing);
+    drawIva(iva, period, ivaOwing, ivaEnv);
     drawProfit(docs, today);
     drawCash(run, fc);
   }
@@ -5859,41 +5862,73 @@
     renderCompany();
   });
 
-  // When the IVA tile's amount must be paid: the earliest earlier period with IVA
-  // still due, or else this period.
-  function ivaPayBy(iva) {
-    const earlier = (Array.isArray(iva.previous) ? iva.previous : [])
-      .filter((p) => p && Number(p.due) > 0 && p.paymentDeadline).map((p) => p.paymentDeadline).sort();
-    return earlier[0] || iva.paymentDeadline || iva.deadline;
+  // What was spent from the IVA envelope (paying the tax office), so an earlier period
+  // already paid from it stops asking to be set aside. Null without an envelope.
+  function ivaPayments(env, today) {
+    if (!env) return null;
+    return budget.transactions.filter((t) => t.envelopeId === env.id && t.amount < 0 && !t.transferId && t.date <= today)
+      .map((t) => ({ date: t.date, amount: -t.amount }));
   }
-  function drawIva(iva, period, owing) {
+
+  // When the IVA tile's amount is to be paid. Each return keeps its own deadline, so
+  // "pay by 25 Feb" for one, or "€186.00 by 25 Feb · €500.00 by 25 May" for several.
+  function ivaPayBy(iva) {
+    const byDate = new Map();
+    for (const p of Array.isArray(iva.toPay) ? iva.toPay : []) {
+      if (!p || !(Number(p.amount) > 0) || !p.paymentDeadline) continue;
+      byDate.set(p.paymentDeadline, (byDate.get(p.paymentDeadline) || 0) + Number(p.amount));
+    }
+    const dates = [...byDate.keys()].sort();
+    if (dates.length <= 1) return `pay by ${esc(fmtDate(dates[0] || iva.paymentDeadline || iva.deadline))}`;
+    // Each "€186.00 by 25 Feb" stays on one line.
+    return dates.map((d) => esc(`${eur(byDate.get(d))} by ${fmtDate(d)}`.replace(/ /g, ' '))).join(' · ');
+  }
+  function drawIva(iva, period, owing, env) {
     $('#co-iva-h').textContent = period === 'month' ? 'IVA this month' : 'IVA this quarter';
     document.querySelectorAll('#co-iva [data-period]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.period === period)));
     const name = periodName(iva.start, iva.end);
     $('#co-iva-period').textContent = period === 'month' ? name : `${name} · ${fmtDate(iva.start)} – ${fmtDate(iva.end)}`;
     const due = Number(iva.due) || 0;
+    const carryIn = Math.min(0, Number(iva.carryIn) || 0);
+    const payment = Number.isFinite(iva.payment) ? iva.payment : Math.max(0, due);
+    const credit = -Math.min(0, Number(iva.carryOut) || 0);
     const filing = iva.filingDeadline || iva.deadline;
     const paying = iva.paymentDeadline || null;
     const when = (d) => `${esc(fmtDate(d))} <span class="co-muted">· ${esc(inDays(d))}</span>`;
+    // A credit from earlier returns goes into this one: what is left to pay, or to carry on.
     $('#co-iva-figures').innerHTML = `
       <div><dt>IVA charged on sales</dt><dd data-k="charged">${esc(eur(iva.charged))}</dd></div>
       <div><dt>IVA deductible on purchases</dt><dd data-k="deductible">${esc(eur(iva.deductible))}</dd></div>
-      <div class="co-dl-total"><dt>${due >= 0 ? 'IVA due' : 'IVA to recover'}</dt><dd data-k="due">${esc(eur(Math.abs(due)))}</dd></div>
+      <div class="co-dl-total"><dt>${due >= 0 ? 'IVA due' : 'IVA credit'}</dt><dd data-k="due">${esc(eur(Math.abs(due)))}</dd></div>
+      ${carryIn < 0 ? `<div><dt>Credit from earlier returns</dt><dd data-k="carry">${esc(eur(carryIn))}</dd></div>
+      <div class="co-dl-total"><dt>${payment > 0 ? 'To pay for this period' : 'Credit to carry forward'}</dt><dd data-k="payment">${esc(eur(payment > 0 ? payment : credit))}</dd></div>` : ''}
       <div><dt>Return due</dt><dd>${when(filing)}</dd></div>
-      ${paying && due > 0 ? `<div><dt>Payment due</dt><dd>${when(paying)}</dd></div>` : ''}`;
-    // Earlier periods not yet past their payment date: what is still due, or a credit to
-    // recover (or carried over from the period before), so these lines and this period's add
-    // up to the tile. A credit has nothing to pay, so no "pay by".
-    const prev = (Array.isArray(iva.previous) ? iva.previous : []).filter((p) => p && Number(p.due));
-    const prevLine = (p) => (Number(p.due) > 0
-      ? `<p class="co-prev">plus <b>${esc(eur(p.due))}</b> still due for ${esc(periodName(p.start, p.end))} (pay by ${esc(fmtDate(p.paymentDeadline || p.deadline || p.filingDeadline))})</p>`
-      : `<p class="co-prev">less <b>${esc(eur(-p.due))}</b> ${p.carried ? 'credit carried from' : 'to recover from'} ${esc(periodName(p.start, p.end))}</p>`);
+      ${paying && payment > 0 ? `<div><dt>Payment due</dt><dd>${when(paying)}</dd></div>` : ''}`;
+    // Earlier returns not yet past their payment date, each with its own deadline. A credit
+    // never reduces an earlier payment: it goes into the next return. A payment counts as
+    // made once the IVA envelope has spent it since the period ended; until then it reads
+    // "if not paid yet". The unpaid lines and this period's payment add up to the tile.
+    const prev = (Array.isArray(iva.previous) ? iva.previous : []).filter((p) => p && (Number(p.due) || Number(p.carryIn)));
+    const unpaid = prev.filter((p) => Number(p.payment) > 0 && !p.paid);
+    const prevLine = (p) => {
+      const pname = esc(periodName(p.start, p.end));
+      const pay = Number(p.payment) || 0;
+      const out = -Math.min(0, Number(p.carryOut) || 0);
+      const cin = -Math.min(0, Number(p.carryIn) || 0);
+      const net = cin ? `${esc(eur(p.due))} less ${esc(eur(cin))} credit carried in` : '';
+      if (pay > 0 && p.paid) {
+        return `<p class="co-prev">${pname}: <b>${esc(eur(pay))}</b> paid from ${esc(env ? env.name : 'the IVA envelope')}${p.paidOn ? ` on ${esc(fmtDate(p.paidOn))}` : ''} ✓</p>`;
+      }
+      if (pay > 0) {
+        return `<p class="co-prev">plus <b>${esc(eur(pay))}</b> still due for ${pname} (${net ? `${net}; ` : ''}pay by ${esc(fmtDate(p.paymentDeadline || p.filingDeadline))}), if not paid yet</p>`;
+      }
+      return `<p class="co-prev">${pname}: nothing to pay${net ? ` (${net})` : ''}${out ? `, <b>${esc(eur(out))}</b> credit carried into the next return` : ''}</p>`;
+    };
     const rates = (Array.isArray(iva.byRate) ? iva.byRate : []).filter((r) => r && (r.charged || r.deductible));
     $('#co-iva-more').innerHTML = prev.map(prevLine).join('')
-      + (prev.length ? `<p class="co-prev co-prev-total" data-k="total">${owing >= 0 ? `<b>${esc(eur(owing))}</b> to pay in all` : `<b>${esc(eur(-owing))}</b> to recover in all`}</p>` : '')
+      + (prev.length ? `<p class="co-prev co-prev-total" data-k="total">${owing > 0 ? `<b>${esc(eur(owing))}</b> to pay in all` : 'Nothing to pay in all'}${credit ? ` · <b>${esc(eur(credit))}</b> credit to carry forward` : ''}</p>` : '')
       + (rates.length > 1 ? `<p class="co-period">By rate: ${rates.map((r) => esc(`${r.rate}%: ${eur(r.charged)} charged, ${eur(r.deductible)} deductible`)).join(' · ')}</p>` : '');
 
-    const env = ivaEnvelope();
     const sel = $('#co-iva-env');
     const groups = new Map();
     for (const e of budget.envelopes) {
@@ -5906,19 +5941,22 @@
     sel.value = env ? env.id : 'none';
 
     const aside = $('#co-iva-aside');
+    // Earlier payments not seen leaving the envelope are counted, and said so.
+    const unpaidSum = unpaid.reduce((s, p) => s + (Number(p.payment) || 0), 0);
+    const maybe = unpaidSum ? ` ${esc(eur(unpaidSum))} of it is for ${unpaid.map((p) => esc(periodName(p.start, p.end))).join(' and ')}, if not paid yet.` : '';
     if (owing <= 0) {
       aside.className = 'co-aside ok';
-      aside.innerHTML = `<b>Nothing to set aside</b> <span>${due <= 0 ? 'The deductible IVA is at least the IVA charged.' : 'The credit from earlier periods covers it.'}</span>`;
+      aside.innerHTML = `<b>Nothing to set aside</b> <span>${prev.some((p) => p.paid) ? 'Earlier returns are paid. ' : ''}${due <= 0 ? 'The deductible IVA is at least the IVA charged.' : 'The credit from earlier returns covers it.'}</span>`;
     } else if (!env) {
       aside.className = 'co-aside';
-      aside.innerHTML = `<b>${esc(eur(owing))} to pay</b> <span>Pick the envelope you keep IVA in to see how much more to set aside.</span>`;
+      aside.innerHTML = `<b>${esc(eur(owing))} to pay</b> <span>Pick the envelope you keep IVA in to see how much more to set aside.${maybe}</span>`;
     } else {
       const available = B.envelopeStatus(budget, env.id, thisMonth()).available;
       const more = Number(F.ivaSetAside(iva, available).setAsideMore) || 0;
       aside.className = `co-aside ${more > 0 ? 'need' : 'ok'}`;
       aside.innerHTML = more > 0
-        ? `<b>Set aside ${esc(eur(more))} more</b> <span>${esc(env.name)} has ${esc(eur(available))} of the ${esc(eur(owing))} to pay.</span>`
-        : `<b>Covered ✓</b> <span>${esc(env.name)} has ${esc(eur(available))} for the ${esc(eur(owing))} to pay.</span>`;
+        ? `<b>Set aside ${esc(eur(more))} more</b> <span>${esc(env.name)} has ${esc(eur(available))} of the ${esc(eur(owing))} to pay.${maybe}</span>`
+        : `<b>Covered ✓</b> <span>${esc(env.name)} has ${esc(eur(available))} for the ${esc(eur(owing))} to pay.${maybe}</span>`;
     }
   }
 

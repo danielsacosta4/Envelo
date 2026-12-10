@@ -168,15 +168,56 @@
     };
   }
 
-  // The period that contains `today`, plus every earlier period whose payment
-  // deadline has not passed yet (a monthly filer can owe two earlier months).
-  // An IVA credit (due < 0) in the period just before this one is not lost at
-  // its own deadline: it carries into this period's return, so it stays in
-  // `previous` and `totalDue`, marked carried: true, until this period's
-  // payment deadline (always ahead, since `today` falls in this period).
-  // Known gap: an earlier period already paid still counts until its deadline,
-  // because the documents cannot tell us it was paid.
-  function ivaPeriod(docs, { period = 'quarter', today } = {}) {
+  // IVA due (charged less deductible) for each of `periods` (in date order, back
+  // to back), in one pass over the documents.
+  function ivaDues(docs, periods) {
+    const dues = periods.map(() => 0);
+    const from = periods[0].start;
+    const to = periods[periods.length - 1].end;
+    for (const d of live(docs)) {
+      if (!['sale_invoice', 'purchase_invoice', 'sale_credit_note', 'purchase_credit_note'].includes(d.kind)) continue;
+      if (!d.date || d.date < from || d.date > to) continue;
+      const i = periods.findIndex((p) => d.date <= p.end);
+      const sale = isSaleSide(d);
+      for (const v of d.vat || []) {
+        const amount = signed(d, Number(v.amount) || 0);
+        dues[i] += sale ? amount : -amount;
+      }
+    }
+    return dues;
+  }
+
+  // How far back a credit is carried: a year of returns. A credit older than
+  // that is taken as used or refunded (CIVA art. 22 lets it be refunded after
+  // 12 months), so Envelo never lets it hide a payment.
+  const IVA_CARRY_MONTHS = 12;
+
+  // The period that contains `today` and the earlier periods whose payment
+  // deadline has not passed yet (`previous`, oldest first: a monthly filer can
+  // owe two or three earlier months).
+  //
+  // Portuguese IVA credit only moves forward: a return with more deductible
+  // than charged IVA carries the excess into the next return ("crédito a
+  // reportar"); it never reduces what an earlier return asks for. So every
+  // period, in date order over the last year, has
+  //   due       charged less deductible in the period
+  //   carryIn   the credit carried into its return (0 or negative)
+  //   payment   max(0, due + carryIn): what its return asks to pay
+  //   carryOut  min(0, due + carryIn): the credit it passes on
+  // and keeps its own filing and payment deadline. The current period's figures
+  // are those so far.
+  //
+  // payments: optional [{ date, amount }], money spent (positive cents) from the
+  // envelope IVA is kept in. An earlier period counts as paid (paid: true,
+  // paidOn) when that spending, dated after the period ended and by today,
+  // covers its payment. Spending goes to periods oldest first, so a payment for
+  // a closed period never counts as paying a later one. Without it (or when it
+  // does not cover a period), paid is false: the payment may not be made yet.
+  //
+  // totalDue is what is still to pay: the unpaid payments of earlier periods
+  // plus this period's payment so far (never negative). toPay lists those
+  // payments with their own deadlines, soonest first.
+  function ivaPeriod(docs, { period = 'quarter', today, payments } = {}) {
     const month = monthOf(today);
     const [y, m] = month.split('-').map(Number);
     const step = period === 'month' ? 1 : 3;
@@ -184,19 +225,66 @@
     const bounds = (first) => periodBounds(first, shiftMonth(first, step - 1));
     const cur = bounds(firstMonth);
     const totals = ivaTotals(docs, cur.start, cur.end);
-    const previous = [];
-    for (let k = 1; k <= 3; k++) {
-      const pb = bounds(shiftMonth(firstMonth, -step * k));
-      const due = ivaTotals(docs, pb.start, pb.end).due;
-      const carried = k === 1 && due < 0;
-      if (pb.paymentDeadline < today && !carried) continue;
-      previous.unshift({ start: pb.start, end: pb.end, due, filingDeadline: pb.filingDeadline, paymentDeadline: pb.paymentDeadline, ...(carried ? { carried: true } : {}) });
+    const periods = [];
+    for (let k = IVA_CARRY_MONTHS / step; k >= 1; k--) periods.push(bounds(shiftMonth(firstMonth, -step * k)));
+    const dues = ivaDues(docs, periods);
+    periods.forEach((p, i) => { p.due = dues[i]; });
+    const current = { ...cur, due: totals.due };
+    periods.push(current);
+    let carry = 0;
+    for (const p of periods) {
+      const net = p.due + carry;
+      p.carryIn = carry;
+      p.payment = net > 0 ? net : 0;
+      p.carryOut = net < 0 ? net : 0;
+      carry = p.carryOut;
     }
-    const totalDue = totals.due + previous.reduce((s, p) => s + p.due, 0);
+
+    // What left the IVA envelope since each period ended, oldest period first.
+    const spent = (Array.isArray(payments) ? payments : [])
+      .filter((x) => x && typeof x.date === 'string' && x.date <= today && Number(x.amount) > 0)
+      .map((x) => ({ date: x.date, left: Math.round(Number(x.amount)) }))
+      .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    const take = (p, upTo) => {
+      let need = upTo;
+      let last = null;
+      for (const s of spent) {
+        if (need <= 0) break;
+        if (s.date <= p.end || s.left <= 0) continue;
+        const used = Math.min(s.left, need);
+        s.left -= used;
+        need -= used;
+        last = s.date;
+      }
+      return last;
+    };
+    const previous = [];
+    for (const p of periods) {
+      if (p === current) continue;
+      const open = p.paymentDeadline >= today;
+      if (!open) {
+        // Filed and due already: taken as paid on time, from this spending if it was.
+        if (p.payment > 0) take(p, p.payment);
+        continue;
+      }
+      const available = spent.reduce((s, x) => s + (x.date > p.end ? x.left : 0), 0);
+      const paid = p.payment > 0 && available >= p.payment;
+      const row = {
+        start: p.start, end: p.end, due: p.due, carryIn: p.carryIn, payment: p.payment, carryOut: p.carryOut, paid,
+        filingDeadline: p.filingDeadline, paymentDeadline: p.paymentDeadline,
+      };
+      if (paid) row.paidOn = take(p, p.payment);
+      previous.push(row);
+    }
+    const toPay = [...previous.filter((p) => !p.paid), current]
+      .filter((p) => p.payment > 0)
+      .map((p) => ({ start: p.start, end: p.end, amount: p.payment, paymentDeadline: p.paymentDeadline }));
+    const totalDue = toPay.reduce((s, p) => s + p.amount, 0);
     return {
       start: cur.start, end: cur.end, charged: totals.charged, deductible: totals.deductible, due: totals.due,
       filingDeadline: cur.filingDeadline, paymentDeadline: cur.paymentDeadline, deadline: cur.filingDeadline,
-      byRate: totals.byRate, previous, totalDue,
+      byRate: totals.byRate, carryIn: current.carryIn, payment: current.payment, carryOut: current.carryOut,
+      previous, toPay, totalDue,
     };
   }
 
