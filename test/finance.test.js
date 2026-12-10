@@ -1905,3 +1905,25 @@ function ref042(tx, docs, { windowDays = 10, linkedDocIds, today = '9999-12-31' 
   if (out.length > 1 && out[0].score === out[1].score) return [];
   return out.map(({ _dist, ...m }) => m);
 }
+
+test('ivaPeriod: the credit marks are kept with the budget, and a budget without them loads as before', () => {
+  const b = B.create();
+  const plain = JSON.stringify(B.fromJSON(JSON.parse(JSON.stringify(b))));
+  assert.deepEqual(JSON.parse(plain), JSON.parse(JSON.stringify(b)), 'a budget without marks comes back the same');
+  assert.equal('company' in JSON.parse(plain), false);
+  b.company = { ivaCredits: { [Q1_2026]: 'carrying' } };
+  const back = B.fromJSON(JSON.parse(JSON.stringify(b)));
+  assert.deepEqual(back.company, { ivaCredits: { [Q1_2026]: 'carrying' } });
+  // The undo snapshot and the server's copy for shared budgets go through the trusted path.
+  assert.deepEqual(B.fromJSON(JSON.parse(JSON.stringify(b)), { trusted: true }).company, b.company);
+  // Anything else in its place is left out rather than refused.
+  for (const bad of [null, 'x', 5, ['carrying']]) {
+    const copy = B.fromJSON({ ...JSON.parse(plain), company: bad });
+    assert.equal('company' in copy, false, JSON.stringify(bad));
+  }
+  // Marks Finance does not know are ignored: the cautious default holds.
+  const docs = oldCreditDocs();
+  const today = '2027-06-10';
+  const none = F.ivaPeriod(docs, { today });
+  assert.deepEqual(F.ivaPeriod(docs, { today, creditMarks: { [Q1_2026]: 'maybe', __proto__: { [Q1_2026]: 'carrying' } } }), none);
+});

@@ -1671,6 +1671,8 @@
       goals: Array.isArray(obj.goals) ? obj.goals : [],
       groupColors: obj.groupColors && typeof obj.groupColors === 'object' && !Array.isArray(obj.groupColors) ? obj.groupColors : {},
       payeeRules: Array.isArray(obj.payeeRules) ? obj.payeeRules : [],
+      // The Company page's settings kept with the budget (the IVA credit marks), only when set.
+      ...(obj.company && typeof obj.company === 'object' && !Array.isArray(obj.company) ? { company: obj.company } : {}),
     });
   }
 

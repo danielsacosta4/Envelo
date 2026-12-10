@@ -3599,6 +3599,7 @@
       case 'crm-disconnect': openCrmDisconnect(); break;
       case 'crm-disconnect-confirm': crmDisconnect($('#crm-purge').checked); break;
       case 'co-iva-period': writeKey(IVA_PERIOD_KEY, btn.dataset.period); renderCompany(); break;
+      case 'co-credit-mark': markIvaCredit(btn.dataset.key || '', btn.dataset.mark || ''); break;
       case 'co-profit-by': writeKey(PROFIT_BY_KEY, btn.dataset.by); renderCompany(); break;
       case 'export': exportBackup(); break;
       case 'import': $('#import-file').click(); break;
@@ -6902,7 +6903,7 @@
     const bills = F.billsToPay(docs, today, { linkedDocIds });
     const period = readKey(IVA_PERIOD_KEY, 'quarter') === 'month' ? 'month' : 'quarter';
     const ivaEnv = ivaEnvelope();
-    const iva = F.ivaPeriod(docs, { period, today, payments: ivaPayments(ivaEnv, today) });
+    const iva = F.ivaPeriod(docs, { period, today, payments: ivaPayments(ivaEnv, today), creditMarks: ivaCreditMarks() });
     const run = F.runway(budget, today);
     const fc = F.forecast(budget, docs, { days: 90, today, linkedDocIds });
     // What is still to pay: never less than zero, as a credit only moves on to later returns.
@@ -6999,6 +7000,30 @@
     renderCompany();
   });
 
+  // The owner's marks on earlier IVA credits, kept with the budget (budget.company.ivaCredits,
+  // { "<start>/<end>": "refunded" | "carrying" }, see Finance.ivaPeriod). Without any, the
+  // budget has no "company" key at all, as before.
+  const IVA_CREDIT_KEY = /^\d{4}-\d{2}-\d{2}\/\d{4}-\d{2}-\d{2}$/;
+  const plainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const ivaCreditMarks = () => (plainObject(budget.company) && plainObject(budget.company.ivaCredits) ? budget.company.ivaCredits : null);
+  function markIvaCredit(key, mark) {
+    if (!IVA_CREDIT_KEY.test(key) || !['refunded', 'carrying', ''].includes(mark)) return;
+    const [start, end] = key.split('/');
+    const name = periodName(start, end);
+    const label = mark === 'refunded' ? `Credit from ${name} marked as refunded`
+      : mark === 'carrying' ? `Credit from ${name} marked as still carrying` : `Mark cleared on the credit from ${name}`;
+    attempt(() => {
+      const company = plainObject(budget.company) ? { ...budget.company } : {};
+      const marks = { ...(ivaCreditMarks() || {}) };
+      if (mark) marks[key] = mark; else delete marks[key];
+      if (Object.keys(marks).length) company.ivaCredits = marks; else delete company.ivaCredits;
+      if (Object.keys(company).length) budget.company = company; else delete budget.company;
+    }, label);
+    // The line is drawn again: the focus goes to its button (Undo is in the toast).
+    const again = [...document.querySelectorAll('#co-iva-more [data-action="co-credit-mark"]')].find((b) => b.dataset.key === key);
+    if (again) again.focus({ preventScroll: true });
+  }
+
   // What was spent from the IVA envelope. Finance counts a return as paid only when one of
   // these, in its window, is exactly its payment, so other spending from the same envelope
   // never makes IVA look paid. Null without an envelope.
@@ -7083,8 +7108,27 @@
       return `<p class="co-prev">${pname}: nothing to pay${net ? ` (${net})` : ''}${out ? `, <b>${esc(eur(out))}</b> credit carried into the next return` : ''}</p>`;
     };
     const rates = (Array.isArray(iva.byRate) ? iva.byRate : []).filter((r) => r && (r.charged || r.deductible));
+    // Earlier credits: each one going into this return, and each one that stopped counting in the
+    // last year, by age (12 months, from the return it went into) or by the owner's mark. A mark
+    // says what Envelo cannot know: "Refunded" (a refund was asked for, so it stops counting now)
+    // or "Still carrying" (it counts past 12 months, until used up).
+    const credits = (Array.isArray(iva.credits) ? iva.credits : []).filter((c) => c && Number(c.amount) > 0 && IVA_CREDIT_KEY.test(String(c.key)));
+    const lastReturn = (c) => periodName(c.until, `${B.shiftMonth(String(c.until).slice(0, 7), period === 'month' ? 0 : 2)}-01`);
+    const creditLine = (c) => {
+      const cname = periodName(c.start, c.end);
+      const amt = `<b>${esc(eur(c.amount))}</b>`;
+      const text = c.mark === 'carrying' ? `${amt} credit from ${esc(cname)} goes into this return. Marked as still carrying: it counts until used up.`
+        : c.mark === 'refunded' ? `${amt} credit from ${esc(cname)}: marked as refunded, so it no longer goes into returns not filed yet.`
+          : c.status === 'carried' ? `${amt} credit from ${esc(cname)} goes into this return. It counts up to the return for ${esc(lastReturn(c))}, then as refunded.`
+            : `${amt} credit from ${esc(cname)} was not used within 12 months, so Envelo takes it as refunded.`;
+      const act = (mark, label) => `<button type="button" class="btn sm" data-action="co-credit-mark" data-key="${esc(c.key)}" data-mark="${mark}" aria-label="${esc(`${label}: the credit from ${cname}`)}">${label}</button>`;
+      return `<div class="co-credit" data-key="${esc(c.key)}"><p class="co-prev">${text}</p>
+        <div class="co-credit-acts">${c.mark ? act('', 'Clear mark') : `${act('refunded', 'Refunded')}${act('carrying', 'Still carrying')}`}</div></div>`;
+    };
     $('#co-iva-more').innerHTML = prev.map(prevLine).join('')
       + (prev.length ? `<p class="co-prev co-prev-total" data-k="total">${owing > 0 ? `<b>${esc(eur(owing))}</b> to pay in all` : 'Nothing to pay in all'}${credit ? ` · <b>${esc(eur(credit))}</b> credit to carry forward` : ''}</p>` : '')
+      + (credits.length ? `<div class="co-credits">${credits.map(creditLine).join('')}
+        <p class="co-period">Refunded: you asked for it back, so it stops counting now. Still carrying: it is still carried forward, so it counts past 12 months until used up.</p></div>` : '')
       + (rates.length > 1 ? `<p class="co-period">By rate: ${rates.map((r) => esc(`${r.rate}%: ${eur(r.charged)} charged, ${eur(r.deductible)} deductible`)).join(' · ')}</p>` : '');
 
     const sel = $('#co-iva-env');

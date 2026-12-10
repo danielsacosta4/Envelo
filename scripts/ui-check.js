@@ -8766,6 +8766,77 @@ check('company-leftover-credit-note', async (page, ctx) => {
   });
 });
 
+// IVA credit ruling: a credit older than 12 months is taken as refunded unless marked "Still
+// carrying"; a credit marked "Refunded" stops counting now. Marks are saved with the budget and undo.
+check('company-iva-credit-marks', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  const docs = coDocs();
+  const fc = docs.find((d) => d.id === 'moloni:FC 2026/131');
+  const bill = (id, date, net, vat) => ({ ...fc, id: `moloni:${id}`, number: id, date, due_date: date, net, vat: [{ rate: 23, base: net, amount: vat }], total: net + vat, status: 'paid', paid_amount: net + vat });
+  // 230.00 of IVA credit from about 15 months ago (past 12 months), 115.00 from an earlier period this year.
+  docs.push(bill('FC 2025/050', coDay(-460), 100000, 23000), bill('FC 2026/060', coDay(-100), 50000, 11500));
+  const saves = [];
+  const capture = (route) => {
+    if (route.request().method() !== 'PUT') return route.fallback();
+    saves.push(route.request().postDataJSON());
+    return coJson(route, { revision: 424242, savedAt: new Date().toISOString() });
+  };
+  await withCompany(page, ctx, { docs }, async () => {
+    await page.route('**/api/budget', capture);
+    try {
+      await coOpen(page, 'company');
+      await coState(page, 'ready');
+      const m = (c) => coMoney(page, c);
+      const lines = () => page.evaluate(() => [...document.querySelectorAll('#co-iva-more .co-credit')].map((el) => ({
+        key: el.dataset.key, text: el.querySelector('.co-prev').textContent.replace(/\s+/g, ' ').trim(),
+        marks: [...el.querySelectorAll('[data-action="co-credit-mark"]')].map((b) => b.dataset.mark),
+      })));
+      const tileIs = async (cents, when) => {
+        const want = await m(cents);
+        await page.waitForFunction(([w]) => [...document.querySelectorAll('#co-kpis .co-kpi')].some((k) => /IVA/.test(k.textContent) && k.querySelector('.co-kpi-value').textContent.replace(/\s+/g, ' ').trim() === w), [want], { timeout: 3000 })
+          .catch(async () => { throw new Error(`${when}: the IVA tile shows ${await coIvaTile(page)}, expected ${want}`); });
+      };
+      // No marks: the old credit is taken as refunded, the recent one goes into this return: 621.00 - 115.00.
+      await tileIs(50600, 'without marks');
+      let ls = await lines();
+      const [m230, m115] = [await m(23000), await m(11500)];
+      const old = ls.find((l) => l.text.startsWith(`${m230} credit from`));
+      const recent = ls.find((l) => l.text.startsWith(`${m115} credit from`));
+      if (ls.length !== 2 || !old || !recent) throw new Error(`credits listed: ${JSON.stringify(ls)}`);
+      if (!/was not used within 12 months, so Envelo takes it as refunded/.test(old.text) || old.marks.join() !== 'refunded,carrying') throw new Error(`old credit: ${JSON.stringify(old)}`);
+      if (!/goes into this return\. It counts up to the return for .+, then as refunded\./.test(recent.text) || recent.marks.join() !== 'refunded,carrying') throw new Error(`recent credit: ${JSON.stringify(recent)}`);
+      const click = (key, mark) => page.click(`#co-iva-more [data-action="co-credit-mark"][data-key="${key}"][data-mark="${mark}"]`);
+      // Still carrying: the old credit counts again, 506.00 - 230.00. Saved with the budget; the focus stays on its line.
+      await click(old.key, 'carrying');
+      await tileIs(27600, 'old credit marked still carrying');
+      const focus = await page.evaluate(() => ({ key: document.activeElement.dataset.key, mark: document.activeElement.dataset.mark }));
+      if (focus.key !== old.key || focus.mark !== '') throw new Error(`after marking, the focus is on ${JSON.stringify(focus)}, expected the line's "Clear mark"`);
+      ls = await lines();
+      if (!/Marked as still carrying: it counts until used up\./.test(ls.find((l) => l.key === old.key).text)) throw new Error(`marked line: ${JSON.stringify(ls)}`);
+      const t0 = Date.now();
+      while (!saves.some((b) => b.company && b.company.ivaCredits && b.company.ivaCredits[old.key] === 'carrying') && Date.now() - t0 < 4000) await page.waitForTimeout(100);
+      const saved = saves[saves.length - 1];
+      if (!saved || JSON.stringify(saved.company) !== JSON.stringify({ ivaCredits: { [old.key]: 'carrying' } })) throw new Error(`saved company settings: ${JSON.stringify(saved && saved.company)}`);
+      // Refunded: the recent credit stops counting in this return, 621.00 - 230.00.
+      await click(recent.key, 'refunded');
+      await tileIs(39100, 'recent credit marked refunded');
+      ls = await lines();
+      if (!/marked as refunded, so it no longer goes into returns not filed yet/.test(ls.find((l) => l.key === recent.key).text)) throw new Error(`refunded line: ${JSON.stringify(ls)}`);
+      // Undo (the toast's button) takes the last mark back.
+      await page.click('#toast button');
+      await tileIs(27600, 'after Undo');
+      // Clear mark: back to the cautious default, and no company settings left in the budget.
+      await click(old.key, '');
+      await tileIs(50600, 'after clearing the mark');
+      const t1 = Date.now();
+      while (!(saves.length && !('company' in saves[saves.length - 1])) && Date.now() - t1 < 4000) await page.waitForTimeout(100);
+      if ('company' in saves[saves.length - 1]) throw new Error(`with no marks left the budget still has ${JSON.stringify(saves[saves.length - 1].company)}`);
+    } finally {
+      await page.unroute('**/api/budget', capture);
+    }
+  });
+});
+
 // M-2: a bank row for what is left of an invoice after the client's open credit note is suggested,
 // and taking the invoice moves the credit note on to the client's next invoice: rows are matched again.
 check('csv-invoice-net-of-credit-note', async (page, ctx) => {
