@@ -4181,3 +4181,65 @@ test('restarts of an idle Envelo take no startup copy, so they never push older,
   assert.ok(fs.readFileSync(path.join(backups, `db-${today}.json`)).equals(fs.readFileSync(dbFile)));
   assert.equal(listed().length, 14);
 });
+
+test('a CRM_LOCAL_NETWORK other than owner or everyone still counts as owner, with one warning at startup and a health note naming it (FINAL SERVER m5)', async () => {
+  const { spawn } = require('node:child_process');
+  const serverJs = path.join(ROOT, 'server', 'server.js');
+  const freePort = async () => {
+    const probe = require('node:net').createServer();
+    await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const { port } = probe.address();
+    await new Promise((resolve) => probe.close(resolve));
+    return String(port);
+  };
+  // The real start: the setting as written in envelo.env.
+  const run = async (value) => {
+    const port = await freePort();
+    const child = spawn(process.execPath, [serverJs], {
+      env: { ...process.env, DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-test-')), HOST: '127.0.0.1', PORT: port, KEY_FILE: '', TRUST_PROXY: '', PUBLIC_ORIGIN: '', ALLOWED_HOSTS: 'budget.example.com', REGISTRATION: 'invite', CRM_LOCAL_NETWORK: value },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    child.stdout.on('data', (b) => { out += b; });
+    child.stderr.on('data', (b) => { out += b; });
+    const exited = new Promise((resolve) => child.on('exit', resolve));
+    try {
+      const t0 = Date.now();
+      while (!/listening/.test(out) && child.exitCode === null && Date.now() - t0 < 10000) await new Promise((r) => setTimeout(r, 50));
+      assert.match(out, /listening/, `CRM_LOCAL_NETWORK=${JSON.stringify(value)} did not start: ${out}`);
+      const h = await (await fetch(`http://127.0.0.1:${port}/api/health`)).json();
+      return { out, notes: (h.notes || []).filter((n) => /CRM_LOCAL_NETWORK/.test(n)) };
+    } finally {
+      child.kill('SIGTERM');
+      await exited;
+    }
+  };
+  for (const typo of ['everyon', 'yes', '1']) {
+    const r = await run(typo);
+    const warnings = r.out.split('\n').filter((l) => /^Warning:/.test(l));
+    assert.equal(warnings.length, 1, r.out);
+    assert.ok(warnings[0].includes(`CRM_LOCAL_NETWORK="${typo}"`), warnings[0]);
+    assert.match(warnings[0], /counts as owner/);
+    assert.equal(r.notes.length, 1, JSON.stringify(r.notes));
+    assert.ok(r.notes[0].includes(`CRM_LOCAL_NETWORK="${typo}"`) && /systemctl restart envelo/.test(r.notes[0]), r.notes[0]);
+  }
+  // The values it knows, in any case and with spaces around: no warning, no note (invite-only sign-up).
+  for (const fine of [' Everyone ', 'OWNER', '']) {
+    const r = await run(fine);
+    assert.doesNotMatch(r.out, /Warning/, `${JSON.stringify(fine)}: ${r.out}`);
+    assert.deepEqual(r.notes, [], JSON.stringify(fine));
+  }
+  // It fails closed: the mistyped value limits a LAN CRM to the owner, and the refusal says how to restart.
+  const t = await crmSetup({ registration: 'invite', crmLocalNetwork: 'owner', crmLocalNetworkBad: 'everyon' });
+  try {
+    const member = client(t.s.base);
+    const token = inviteToken((await t.call('POST', '/api/invites', { email: 'member@example.com' })).body);
+    assert.equal((await member('POST', '/api/register', { email: 'member@example.com', password: 'longenough1', invite: token })).status, 201);
+    const put = await member('PUT', '/api/crm', { url: 'http://192.168.1.65:8080', token: CRM_TOKEN });
+    assert.equal(put.status, 403);
+    assert.match(put.body.error, LAN_REFUSED);
+    assert.match(put.body.error, /then run: systemctl restart envelo/);
+  } finally {
+    await t.close();
+  }
+});

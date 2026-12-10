@@ -128,7 +128,7 @@ Environment variables:
 | `ALLOWED_HOSTS`  | unset          | The host names people open Envelo at, comma-separated (`ALLOWED_HOSTS=budget.example.com,envelo.example.net`; any case, any port). When it is set, Envelo refuses requests for any other name (a site on the internet could point its own name at your server: DNS rebinding). Always answered: `PUBLIC_ORIGIN`'s name, `localhost`, IP addresses, one-word names (`envelo`, a Docker service), names ending in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal` or `.localdomain`; `/api/health` answers whatever the name. From a proxy listed in `TRUST_PROXY` (not with `1`), a request also passes when the last name in `X-Forwarded-Host` is itself listed (or is `PUBLIC_ORIGIN`'s); have the proxy set that header itself, as in Nginx `proxy_set_header X-Forwarded-Host $host;`. Wildcards (`*.example.com`) are not accepted: list each name. A value that is not a list of host names stops Envelo with a message saying so (`systemctl status envelo`). Unset, every name is answered, as before, and `envelo health` notes that. The installers never set it: add the line to `/etc/envelo/envelo.env` yourself (then `systemctl restart envelo`); `update` keeps it |
 | `REGISTRATION`   | `invite`       | Who may create an account after the first one: `open`, `invite` or `closed` |
 | `RECEIPT_QUOTA_MB` | `200`        | Space for photos and PDFs per person                 |
-| `CRM_LOCAL_NETWORK` | unset       | Who may connect a CRM on the server's own network (a LAN address like `http://192.168.1.65:8080`, or a name that leads there). Unset: every account while sign-up is invite-only or closed; with open sign-up, the owner (the first account; nobody once it is deleted) and the accounts that had a CRM with 0.4.1 or earlier, also after a rollback to it (`envelo health` notes this). `owner`: only those, whatever sign-up is. `everyone`: every account. Any other value counts as `owner`. Other addresses are open to everyone. Set it in `/etc/envelo/envelo.env`, then `systemctl restart envelo`; `update` keeps it |
+| `CRM_LOCAL_NETWORK` | unset       | Who may connect a CRM on the server's own network (a LAN address like `http://192.168.1.65:8080`, or a name that leads there). Unset: every account while sign-up is invite-only or closed; with open sign-up, the owner (the first account; nobody once it is deleted) and the accounts that had a CRM with 0.4.1 or earlier, also after a rollback to it (`envelo health` notes this). `owner`: only those, whatever sign-up is. `everyone`: every account. Any other value counts as `owner`, with a warning when Envelo starts and a note in `envelo health` that names it. Other addresses are open to everyone. Set it in `/etc/envelo/envelo.env`, then `systemctl restart envelo`; `update` keeps it |
 | `KEY_FILE`       | `DATA_DIR/secret.key` | Encryption key for the data (the installers use `/etc/envelo/secret.key`) |
 
 To install on a Proxmox VE host in a new container, run this on the host as root:
@@ -256,7 +256,9 @@ REF=some-branch HOSTNAME_CT=envelo-test bash -c "$(curl -fsSL https://raw.github
   address (any device that reaches the port can pretend to be someone else
   and get past the sign-in limits; set `TRUST_PROXY` to the proxy's address),
   which Envelo also logs as a warning when it starts; or, with open sign-up
-  and `CRM_LOCAL_NETWORK` unset, who may use a CRM on the server's network.
+  and `CRM_LOCAL_NETWORK` unset, who may use a CRM on the server's network
+  (a `CRM_LOCAL_NETWORK` other than `owner` or `everyone` gets a note and a
+  startup warning of its own).
   The daily copy
   of the data is taken at startup when today's is missing and the data
   changed after the newest copy (after `envelo restore`, for one); restarting

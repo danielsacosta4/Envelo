@@ -133,7 +133,16 @@ function crmUrl(value) {
 // included), shared (CGNAT), unique-local, multicast and the like. Not every account may point the
 // CRM at them (CO-12, see crmLocalOk): Sync's answers ("refused", "not HTTP", "error 404") would
 // map the services on the server's network.
-const CRM_LOCAL_REFUSED = 'This CRM address is on Envelo\'s own network, which only the owner\'s account and accounts with a CRM from before 0.4.2 may use. To allow every account, set CRM_LOCAL_NETWORK=everyone in /etc/envelo/envelo.env and restart Envelo.';
+const CRM_LOCAL_REFUSED = 'This CRM address is on Envelo\'s own network, which only the owner\'s account and accounts with a CRM from before 0.4.2 may use. To allow every account, set CRM_LOCAL_NETWORK=everyone in /etc/envelo/envelo.env, then run: systemctl restart envelo';
+// CRM_LOCAL_NETWORK as written in envelo.env: unset or blank is null; owner or everyone (any case,
+// spaces around) is that. Anything else fails closed to owner, and is kept (`bad`) for a warning at
+// startup and a health note, since every other mistyped setting stops the start.
+function parseCrmLocalNetwork(text) {
+  const raw = String(text == null ? '' : text).trim();
+  if (!raw) return { value: null, bad: null };
+  const value = raw.toLowerCase();
+  return value === 'owner' || value === 'everyone' ? { value, bad: null } : { value: 'owner', bad: raw };
+}
 const LOCAL_NETS = (() => {
   const list = new net.BlockList();
   for (const [a, p] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
@@ -663,13 +672,15 @@ function parseCookies(header) {
 //     defaults above; tests use smaller ones)
 //   crmLocalNetwork: who may connect a CRM on this server's own network
 //     (CO-12, see crmLocalOk): null (unset), 'owner' or 'everyone'
+//   crmLocalNetworkBad: the CRM_LOCAL_NETWORK value that counted as 'owner'
+//     because it is neither (parseCrmLocalNetwork): warned about and noted
 //   crmLookup: how CRM host names are looked up (dns.lookup; tests fake it)
 //   firstRequestMs: how long a new connection may stay silent (FIRST_REQUEST_MS)
 function createApp({
   dataDir, publicDir, secureCookies = false, keyFile, trustProxy = false, publicOrigin = null, allowedHosts = null, registration = 'invite', receiptQuotaMb = 200, maxTracked = 20000,
   crmTimeoutMs = CRM_TIMEOUT_MS, crmFirstSyncMs = CRM_FIRST_SYNC_MS, crmSyncEveryMs = CRM_SYNC_EVERY_MS, crmSyncWaitMs = CRM_SYNC_WAIT_MS,
   financeMaxDocs = FINANCE_MAX_DOCS, financeMaxBytes = FINANCE_MAX_BYTES, firstRequestMs = FIRST_REQUEST_MS,
-  crmLocalNetwork = null, crmLookup = dns.lookup,
+  crmLocalNetwork = null, crmLocalNetworkBad = null, crmLookup = dns.lookup,
 }) {
   // Checked first: a bad setting is reported before anything is touched.
   if (crmLocalNetwork != null && !['owner', 'everyone'].includes(crmLocalNetwork)) throw new Error(`CRM_LOCAL_NETWORK must be "owner" or "everyone" (got "${crmLocalNetwork}").`);
@@ -1587,10 +1598,14 @@ function createApp({
   const isAccount = (k, email) => !!k && k.email === email && !!db.users[email] && k.createdAt === accountIn(db, email).createdAt;
   const crmLocalOk = (email) => crmLocalNetwork === 'everyone' || (crmLocalNetwork == null && db.registration !== 'open')
     || isAccount(db.owner, email) || db.crmKept.some((k) => isAccount(k, email));
-  // For `envelo health`: open sign-up with the setting unset limits new accounts.
-  const crmLocalNote = () => (crmLocalNetwork == null && db.registration === 'open'
-    ? 'Sign-up is open, so only the owner\'s account and accounts with a CRM from before 0.4.2 can connect a CRM on this server\'s own network. To allow every account, set CRM_LOCAL_NETWORK=everyone in /etc/envelo/envelo.env (CRM_LOCAL_NETWORK=owner keeps this and ends this note), then run: systemctl restart envelo'
-    : null);
+  // For `envelo health`: a value it does not know counts as owner; open sign-up with the setting
+  // unset limits new accounts.
+  const crmLocalNote = () => {
+    if (crmLocalNetworkBad) return `CRM_LOCAL_NETWORK="${crmLocalNetworkBad}" is neither owner nor everyone, so it counts as owner: only the owner's account and accounts with a CRM from before 0.4.2 can connect a CRM on this server's own network. Set CRM_LOCAL_NETWORK=everyone (or owner) in /etc/envelo/envelo.env, then run: systemctl restart envelo`;
+    return crmLocalNetwork == null && db.registration === 'open'
+      ? 'Sign-up is open, so only the owner\'s account and accounts with a CRM from before 0.4.2 can connect a CRM on this server\'s own network. To allow every account, set CRM_LOCAL_NETWORK=everyone in /etc/envelo/envelo.env (CRM_LOCAL_NETWORK=owner keeps this and ends this note), then run: systemctl restart envelo'
+      : null;
+  };
   function crmStatus(email) {
     const f = db.finance[email];
     return {
@@ -2834,6 +2849,7 @@ function createApp({
   server.on('listening', () => {
     const trust = openTrustNote();
     if (trust) console.warn(`Warning: ${trust}`);
+    if (crmLocalNetworkBad) console.warn(`Warning: ${crmLocalNote()}`);
   });
   server.on('close', () => {
     clearInterval(heartbeat);
@@ -2858,6 +2874,7 @@ if (require.main === module) {
     const port = Number(portText);
     if (!/^\d+$/.test(portText) || port < 1 || port > 65535) throw new Error(`PORT must be a port number from 1 to 65535 (got "${process.env.PORT}").`);
     const host = process.env.HOST || '0.0.0.0';
+    const crmLocal = parseCrmLocalNetwork(process.env.CRM_LOCAL_NETWORK);
     const server = createApp({
       dataDir: process.env.DATA_DIR || path.join(root, 'data'),
       publicDir: root,
@@ -2868,8 +2885,8 @@ if (require.main === module) {
       allowedHosts: String(process.env.ALLOWED_HOSTS || '').split(',').map((x) => x.trim()).filter(Boolean),
       receiptQuotaMb: Number(process.env.RECEIPT_QUOTA_MB) > 0 ? Number(process.env.RECEIPT_QUOTA_MB) : 200,
       registration: ['open', 'invite', 'closed'].includes(process.env.REGISTRATION) ? process.env.REGISTRATION : 'invite',
-      crmLocalNetwork: !String(process.env.CRM_LOCAL_NETWORK || '').trim() ? null
-        : String(process.env.CRM_LOCAL_NETWORK).trim().toLowerCase() === 'everyone' ? 'everyone' : 'owner',
+      crmLocalNetwork: crmLocal.value,
+      crmLocalNetworkBad: crmLocal.bad,
     });
     const cannotListen = (err) => stop(err.code === 'EADDRINUSE' ? `port ${port} is already in use (PORT=${port}): is Envelo, or another program, already running on it?`
       : err.code === 'EACCES' ? `no permission to listen on port ${port} (PORT=${port}): ports below 1024 need root or the CAP_NET_BIND_SERVICE capability.`
