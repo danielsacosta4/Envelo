@@ -9314,4 +9314,38 @@ check('settings-title-spans-grid', async (page, ctx) => {
   }
 });
 
+// FINAL UI m1: a printed Budget shows the column headings over the printed columns, in both styles, on A4 (688px),
+// US Letter (710px) and landscape (1100px), and above the first group, not over it.
+check('print-env-head-aligned', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  const bad = [];
+  try {
+    await page.emulateMedia({ media: 'print' });
+    for (const w of [688, 710, 1100]) {
+      await page.setViewportSize({ width: w, height: 900 });
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const r = await page.evaluate(() => {
+        const head = document.querySelector('#envelope-rows .env-head');
+        const row = document.querySelector('#envelope-rows .env-row');
+        const gh = document.querySelector('#envelope-rows .gh');
+        if (!head || !row || !gh) return null;
+        const edges = (el) => { const b = el.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.right)]; };
+        const shown = head.getClientRects().length > 0;
+        return { shown, head: shown ? [...head.children].slice(0, 4).map(edges) : [], cells: [...row.children].slice(0, 4).map(edges),
+          headBottom: head.getBoundingClientRect().bottom, groupTop: gh.getBoundingClientRect().top };
+      });
+      if (!r) throw new Error('fixture: no envelope rows');
+      if (!r.shown) { bad.push(`${w}px: the column headings are not printed`); continue; }
+      // The Envelope heading starts where the names do; the three amounts end where their cells do.
+      const off = r.head.map((h, i) => (i === 0 ? h[0] - r.cells[i][0] : h[1] - r.cells[i][1]));
+      if (off.some((d) => Math.abs(d) > 3)) bad.push(`${w}px: headings ${JSON.stringify(r.head)} vs cells ${JSON.stringify(r.cells)} (off by ${off.join(', ')}px)`);
+      if (r.headBottom > r.groupTop + 1) bad.push(`${w}px: the headings run ${Math.round(r.headBottom - r.groupTop)}px over the first group`);
+    }
+  } finally {
+    await page.emulateMedia({ media: null });
+    await page.setViewportSize({ width: ctx.width, height: 900 });
+  }
+  if (bad.length) throw new Error(`${ctx.style}: ${bad.join('; ')}`);
+});
+
 main().catch((err) => { console.error(err); process.exit(1); });
