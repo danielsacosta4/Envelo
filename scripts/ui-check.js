@@ -4498,6 +4498,9 @@ check('code-focus-ring', async (page, ctx) => {
     await page.keyboard.press('Shift');
     keyboardRing(await ring('.table-wrap table:has(#register-rows)'), "the register's table", true);
   } finally {
+    // The last delete's save must reach the mock: sent after done() it would reach the server
+    // and give the demo budget the fictional "Big account" for every later check.
+    await savedToMock(page);
     await mock.done();
   }
 });
@@ -4687,6 +4690,13 @@ check('reconcile-later-dated', async (page, ctx) => {
     await waitSaved(mock, (b) => adjOf(b).length === 1 && b.accounts.find((a) => a.id === id).reconciledBalance === 97000);
   } finally {
     await savedToMock(page);
+    // The reload in mock.done() opens the page it is on: back to the Budget for the checks after.
+    await page.evaluate(() => {
+      document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+      const els = [...document.querySelectorAll('[data-view="budget"]')];
+      (els.find((e) => e.offsetParent) || els[0]).click();
+    });
+    await page.waitForFunction(() => !document.getElementById('view-budget').hidden, null, { timeout: 3000 }).catch(() => {});
     await mock.done();
   }
 });
@@ -5814,11 +5824,22 @@ check('offline-reload-no-false-conflict', async (page, ctx, mode = {}) => {
 });
 
 // A fictional account of its own, with the demo budget, for checks that change saved data.
-async function ownAccount(api, prefix, budget = null) {
-  const email = `${prefix}-${Date.now()}@example.com`;
-  const reg = await fetch(`${api}/api/register`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: api }, body: JSON.stringify({ email, password: 'fictional-password-1' }) });
-  if (reg.status !== 201) throw new Error(`register ${reg.status}`);
-  const cookie = reg.headers.get('set-cookie').split(';')[0];
+// `again`: the name of an account made before in this run (another check's prefix) to start over
+// in, signed in afresh and with a new budget, instead of signing up once more. Every sign-up counts
+// against the server's 30 per address in 15 minutes, and a full run already comes close to that.
+const ownAccountsMade = new Map(); // prefix -> email
+async function ownAccount(api, prefix, budget = null, again = null) {
+  const json = { 'Content-Type': 'application/json', Origin: api };
+  let email = again ? ownAccountsMade.get(again) : null;
+  let res = email ? await fetch(`${api}/api/login`, { method: 'POST', headers: json, body: JSON.stringify({ email, password: 'fictional-password-1' }) }) : null;
+  if (!res || res.status !== 200) {
+    email = `${prefix}-${Date.now()}@example.com`;
+    res = await fetch(`${api}/api/register`, { method: 'POST', headers: json, body: JSON.stringify({ email, password: 'fictional-password-1' }) });
+    if (res.status !== 201) throw new Error(`register ${res.status}`);
+    if (again) ownAccountsMade.set(again, email);
+  }
+  ownAccountsMade.set(prefix, email);
+  const cookie = res.headers.get('set-cookie').split(';')[0];
   const month = new Date().toISOString().slice(0, 7);
   const put = await fetch(`${api}/api/budget`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: api }, body: JSON.stringify(budget || demoBudget({ month })) });
   if (put.status !== 200) throw new Error(`PUT ${put.status}`);
@@ -6034,9 +6055,9 @@ check('undo-returns-focus', async (page, ctx) => {
 
 // Tabs of one fictional account, in a browser context of their own, for the checks on the copies
 // of unsent changes that several tabs keep.
-async function ownTabs(page, prefix, mode = {}) {
+async function ownTabs(page, prefix, mode = {}, again = null) {
   const api = new URL(page.url()).origin;
-  const u = await ownAccount(api, prefix);
+  const u = await ownAccount(api, prefix, null, again);
   const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
   await withoutLocks(context, mode);
   await context.addCookies(u.cookieFor(api));
@@ -6357,7 +6378,7 @@ check('duplicate-tab-keeps-originals-edit', async (page, ctx, mode = {}) => {
 // again in the duplicate opens it, and it is still there once both are closed.
 check('duplicate-tab-signed-out-keeps-edit', async (page, ctx, mode = {}) => {
   if (!MATCH_ONCE(ctx)) return;
-  const t = await ownTabs(page, 'dup401', mode);
+  const t = await ownTabs(page, 'dup401', mode, 'dup'); // the account of duplicate-tab-keeps-originals-edit, when it ran
   try {
     const A = await t.open({ failing: true });
     await t.set(A, 'Groceries', '111');
@@ -6396,7 +6417,7 @@ check('duplicate-tab-signed-out-keeps-edit', async (page, ctx, mode = {}) => {
 // slowed down here).
 check('sign-out-stops-copy-check', async (page, ctx) => {
   if (!MATCH_ONCE(ctx)) return;
-  const t = await ownTabs(page, 'signout');
+  const t = await ownTabs(page, 'signout', {}, 'dup');
   try {
     const A = await t.open();
     await A.route('**/api/budget', (r) => (r.request().method() === 'PUT' ? r.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Fictional refusal.' }) }) : r.continue()));
