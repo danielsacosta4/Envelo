@@ -3100,7 +3100,12 @@ test('after an admin reset, a refused new password leaves the two-step code for 
   }
 });
 
-test('after an admin reset, a "busy" refusal with the hashing queue full leaves the two-step code usable', async () => {
+// A guard only: with the hashing queue full, this "busy" refusal comes from the
+// temporary password's own check, before the code is looked at. (The queue cannot
+// refuse the new password's hash right after that check: a finished hash hands its
+// place straight to a waiter.) The test above is the one that covers the order of
+// the new password's hash and the code.
+test('after an admin reset, a sign-in refused as "busy" at the password check leaves the two-step code usable', async () => {
   const s = await start({ trustProxy: ['127.0.0.1'] });
   const crypto = require('node:crypto');
   const realScrypt = crypto.scrypt;
@@ -3111,17 +3116,20 @@ test('after an admin reset, a "busy" refusal with the hashing queue full leaves 
     const rc = codes[0];
     const NEW = 'my-new-password-2';
     // Sign-ins at unknown emails hash a stand-in password: those hashes are held, so
-    // two run and 16 wait (the most the queue holds) until they are let go.
+    // two run and 16 wait (the most the queue holds) until they are let go. They are
+    // sent until one is refused as busy, so the queue is known to be full.
     crypto.scrypt = (password, ...rest) => {
       if (hold && password === 'not-a-password') parked.push(() => realScrypt(password, ...rest));
       else realScrypt(password, ...rest);
     };
-    const fill = Array.from({ length: 18 }, (_, i) => loginFrom(s.base, `198.51.100.${180 + i}`, { email: `nobody-${i}@example.com`, password: 'wrong-pass-1' })
-      .then((r) => r.status));
-    const t0 = Date.now();
-    while (parked.length < 2 && Date.now() - t0 < 5000) await new Promise((r) => setTimeout(r, 10));
-    assert.equal(parked.length, 2);
-    await new Promise((r) => setTimeout(r, 300)); // the other 16 arrive and wait
+    const fill = [];
+    for (let i = 0; ; i++) {
+      assert.ok(i < 40, 'the hashing queue never filled');
+      const sent = loginFrom(s.base, `198.51.100.${150 + i}`, { email: `nobody-${i}@example.com`, password: 'wrong-pass-1' }).then((r) => r.status);
+      fill.push(sent);
+      if (await Promise.race([sent, new Promise((r) => setTimeout(r, 20, 'waiting'))]) === 503) break;
+    }
+    assert.ok(fill.length >= 19, `refused as busy after only ${fill.length} sign-ins`);
     const busy = await Promise.race([
       loginFrom(s.base, '198.51.100.70', { email, password: temp, code: rc, newPassword: NEW })
         .then(async (r) => ({ status: r.status, error: (await r.json()).error })),
@@ -3132,7 +3140,10 @@ test('after an admin reset, a "busy" refusal with the hashing queue full leaves 
     // Let the queue drain.
     hold = false;
     parked.splice(0).forEach((go) => go());
-    assert.deepEqual(await Promise.all(fill), Array(18).fill(401));
+    // Each one held was answered as a wrong password; the rest were refused as busy.
+    const statuses = await Promise.all(fill);
+    assert.equal(statuses.filter((x) => x === 401).length, 18, `answers: ${statuses.join(',')}`);
+    assert.ok(statuses.every((x) => x === 401 || x === 503), `answers: ${statuses.join(',')}`);
     crypto.scrypt = realScrypt;
     // The code was not used up: it signs in with the new password, once.
     const ok = await loginFrom(s.base, '198.51.100.70', { email, password: temp, code: rc, newPassword: NEW });
