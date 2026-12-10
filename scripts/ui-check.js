@@ -9348,4 +9348,54 @@ check('print-env-head-aligned', async (page, ctx) => {
   if (bad.length) throw new Error(`${ctx.style}: ${bad.join('; ')}`);
 });
 
+// FINAL UI m2 (A11Y-21): right after a page change focus is on the page's heading. A click or tap on Assign, Hide or
+// Fund all that does not focus the button (Safari, touch) puts focus where 0.4.1 did (the button again, the list or the
+// Ready to Assign card), not back on the heading. Saves are intercepted.
+check('focus-after-page-change-pointer', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  const pageChange = async () => {
+    await page.evaluate(() => document.querySelector('[data-view="accounts"]').click());
+    await page.waitForFunction(() => !document.getElementById('view-accounts').hidden, null, { timeout: 3000 });
+    await page.evaluate(() => document.querySelector('[data-view="budget"]').click());
+    await page.waitForFunction(() => !document.getElementById('view-budget').hidden, null, { timeout: 3000 });
+    await page.waitForTimeout(150);
+    const at = await page.evaluate(() => document.activeElement.id);
+    if (at !== 'view-title') throw new Error(`fixture: after a page change focus is on #${at}, not the page's heading`);
+  };
+  const tap = (sel, type) => page.evaluate(([s, t]) => document.querySelector(s)
+    .dispatchEvent(new PointerEvent('click', { bubbles: true, cancelable: true, detail: 1, pointerType: t })), [sel, type]);
+  const focus = () => page.evaluate(() => {
+    const a = document.activeElement;
+    return { id: a.id, action: a.dataset.action || '', list: !!a.closest('#envelope-rows'), rta: !!a.closest('#kpis .kpi.rta') };
+  });
+  const bad = [];
+  try {
+    const fund = await page.evaluate(() => [...document.querySelectorAll('#envelope-rows [data-action="fund"]')].filter((b) => b.getClientRects().length).map((b) => b.dataset.id)[0]);
+    const group = await page.evaluate(() => [...document.querySelectorAll('#envelope-rows [data-action="hide-group"]')].map((b) => b.dataset.group)[0]);
+    if (!fund || !group) throw new Error(`fixture: Assign ${fund}, Hide ${group}`);
+    await pageChange();
+    await tap(`#envelope-rows [data-action="fund"][data-id="${fund}"]`, 'mouse');
+    await page.waitForTimeout(150);
+    let f = await focus();
+    if (!f.list) bad.push(`a click on Assign: focus on ${JSON.stringify(f)}, expected the list`);
+    await pageChange();
+    await tap(`#envelope-rows [data-action="hide-group"][data-group="${group}"]`, 'touch');
+    await page.waitForTimeout(150);
+    f = await focus();
+    if (!f.list) bad.push(`a tap on Hide: focus on ${JSON.stringify(f)}, expected the list`);
+    if (await page.locator('#kpis [data-action="fund-all"]').count()) {
+      await pageChange();
+      await tap('#kpis [data-action="fund-all"]', 'mouse');
+      await page.waitForTimeout(150);
+      f = await focus();
+      if (!f.rta) bad.push(`a click on Fund all: focus on ${JSON.stringify(f)}, expected the Ready to Assign card`);
+    }
+  } finally {
+    await savedToMock(page);
+    await mock.done();
+  }
+  if (bad.length) throw new Error(`after a page change, ${bad.join('; ')}`);
+});
+
 main().catch((err) => { console.error(err); process.exit(1); });

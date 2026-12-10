@@ -3214,7 +3214,9 @@
     const pointer = ev.detail > 0 || !!ev.pointerType;
     return () => {
       const a = document.activeElement;
-      if (a && a !== document.body && a.isConnected) return; // focus is still somewhere
+      // Focus is still somewhere. On the page's heading (a page change put it there and the click did not move it,
+      // as on Safari or touch) it counts as lost, as for a row's × (A11Y-21).
+      if (a && a !== document.body && a.isConnected && a.id !== 'view-title') return;
       const i = order.indexOf(key);
       const near = !attr ? [null] : pointer || i < 0 ? [key] : [key, ...order.slice(i + 1), ...order.slice(0, i).reverse()];
       const sel = (k) => `[data-action="${action}"]${k == null ? '' : `[data-${attr}="${CSS.escape(k)}"]`}${dir}`;
