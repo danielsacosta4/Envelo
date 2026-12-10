@@ -23,6 +23,7 @@
 }
 @media (prefers-color-scheme: dark) {
   :root[data-style="studio"]:not([data-theme="light"]) {
+    --focus-c: #ff7a5c;
     --paper: #121314; --card: #1b1c1e; --card-2: #232528; --ink: #f1f0ec; --muted: #a0a3a9; --rule: #2b2d30;
     --edge: #3b3e43; --shadow: transparent; --field: #151618;
     --good: #46c98f; --bad: #ff6b5a; --amber: #ffc23d;
@@ -34,6 +35,7 @@
   }
 }
 :root[data-style="studio"][data-theme="dark"] {
+  --focus-c: #ff7a5c;
   --paper: #121314; --card: #1b1c1e; --card-2: #232528; --ink: #f1f0ec; --muted: #a0a3a9; --rule: #2b2d30;
   --edge: #3b3e43; --shadow: transparent; --field: #151618;
   --good: #46c98f; --bad: #ff6b5a; --amber: #ffc23d;
@@ -293,6 +295,9 @@
 :root[data-style="studio"] .side-streak, :root[data-style="studio"] .recap-yellow, :root[data-style="studio"] .recap-banner { color: #161616; }
 :root[data-style="studio"] .side-streak .hint, :root[data-style="studio"] .recap-yellow .hint, :root[data-style="studio"] .recap-banner .hint { color: #3d3d3d; }
 
+/* The yellow banner/streak card stays light in dark mode: its ring is ink there (coral is 1.8-2.1:1 on it). */
+:root[data-style="studio"] .side-streak, :root[data-style="studio"] .recap-yellow, :root[data-style="studio"] .recap-banner { --focus-c: #16171a; --focus-ring: 2px solid #16171a; }
+
 /* Phone bottom bar */
 :root[data-style="studio"] .bottom-nav { border-top: 1px solid var(--rule); background: var(--card); }
 :root[data-style="studio"] .bottom-nav button { font: 500 12px/1 var(--font-ui); letter-spacing: 0; text-transform: none; color: var(--muted); }
@@ -324,5 +329,7 @@
 
 /* KPI money never breaks mid-number: it stays on one line and scales with its card. */
 :root[data-style="studio"] #kpis .kpi { container-type: inline-size; }
-:root[data-style="studio"] #kpis .amount { white-space: nowrap; overflow-wrap: normal; font-size: clamp(17px, 12cqi, 28px); }
-:root[data-style="studio"] #kpis .kpi.rta .amount { font-size: clamp(20px, 13cqi, 34px); }
+:root[data-style="studio"] #kpis .amount { white-space: nowrap; overflow-wrap: normal; font-size: clamp(11px, 11cqi, 28px); }
+:root[data-style="studio"] #kpis .kpi.rta .amount { font-size: clamp(11px, 11cqi, 34px); }
+/* 11cqi fits "-€999,999,999.99" in any card. Phones get one column so the cards are wide enough for it at a readable size. */
+@media (max-width: 480px) { :root[data-style="studio"] #kpis.kpis { grid-template-columns: minmax(0, 1fr); } }

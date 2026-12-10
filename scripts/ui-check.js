@@ -3330,6 +3330,64 @@ check('studio-kpi-no-wrap', async (page, ctx) => {
     return out;
   }));
   if (bad.length) throw new Error(bad.join('; '));
+  // Round 1: long amounts (and negatives) fit their card at every width: no clipping, no overlap, no break.
+  const vp = page.viewportSize();
+  const long = [];
+  try {
+    for (const w of [320, 375, 1024, 1200, 1300, 1399, 1440]) {
+      await page.setViewportSize({ width: w, height: vp.height });
+      await page.waitForTimeout(120);
+      const res = await page.evaluate(() => {
+        const out = [];
+        const kpis = [...document.querySelectorAll('#kpis .kpi')].filter((k) => k.getClientRects().length);
+        for (const text of ['\u20ac999,999,999.99', '-\u20ac999,999,999.99', '\u20ac1,089,000.00']) {
+          const saved = kpis.map((k) => { const a = k.querySelector('.amount'); const t = a.innerHTML; a.textContent = text; return [a, t]; });
+          for (const k of kpis) {
+            const a = k.querySelector('.amount'); if (!a) continue;
+            const r = document.createRange(); r.selectNodeContents(a);
+            const rects = [...r.getClientRects()]; const kr = k.getBoundingClientRect();
+            const lines = new Set(rects.map((x) => Math.round(x.top)));
+            const right = Math.max(...rects.map((x) => x.right)); const left = Math.min(...rects.map((x) => x.left));
+            if (lines.size > 1) out.push(`${text} wraps (${lines.size} lines)`);
+            if (right > kr.right - 1 || left < kr.left + 1 || a.scrollWidth > a.clientWidth + 1) out.push(`${text} spills the card by ${Math.round(Math.max(right - kr.right, kr.left - left, a.scrollWidth - a.clientWidth))}px`);
+          }
+          saved.forEach(([a, t]) => { a.innerHTML = t; });
+        }
+        return out;
+      });
+      if (res.length) long.push(`@${w}: ${[...new Set(res)].join(', ')}`);
+    }
+  } finally {
+    await page.setViewportSize(vp);
+  }
+  if (long.length) throw new Error(long.join(' | '));
+});
+
+// 0.4.1 CSS-STUDIO round 1: the focus ring stays 3:1 on the tinted sidebar cards and the recap banner (dark and light).
+check('studio-card-focus-ring', async (page, ctx) => {
+  if (ctx.style !== 'studio' || ctx.view !== 'budget') return;
+  await page.keyboard.press('Shift');
+  const sels = '#side-goal a, #side-goal button, #side-loan a, #side-loan button, #side-streak a, #side-streak button, .recap-banner a, .recap-banner button';
+  const n = await page.locator(sels).count();
+  const bad = [];
+  let seen = 0;
+  for (let i = 0; i < n; i++) {
+    const loc = page.locator(sels).nth(i);
+    if (!await loc.isVisible()) continue;
+    seen++;
+    await loc.focus();
+    const r = await page.evaluate((fn) => {
+      const ratio = new Function(`return (${fn})()`)();
+      const el = document.activeElement; const cs = getComputedStyle(el);
+      let q = el.parentElement; let bg = 'rgb(255, 255, 255)';
+      while (q) { const b = getComputedStyle(q).backgroundColor; if (!/rgba\(.*, 0\)$/.test(b) && b !== 'transparent') { bg = b; break; } q = q.parentElement; }
+      return { label: (el.textContent || '').trim().slice(0, 20), fv: el.matches(':focus-visible'), style: cs.outlineStyle, w: parseFloat(cs.outlineWidth), color: cs.outlineColor, bg, ratio: ratio(cs.outlineColor, bg) };
+    }, contrastFn.toString());
+    if (!r.fv || r.style === 'none' || r.w < 2 || r.ratio < 3) bad.push(`"${r.label}" ring ${r.color} on ${r.bg}: ${r.ratio.toFixed(2)}:1 (${r.style} ${r.w}px, fv ${r.fv})`);
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  }
+  if (ctx.width >= 1200 && !seen) throw new Error('no focusable control found on the sidebar cards or recap banner');
+  if (bad.length) throw new Error(bad.join('; '));
 });
 
 async function main() {
