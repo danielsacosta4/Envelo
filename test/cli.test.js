@@ -307,7 +307,7 @@ async function tarballWith(s, mutate) {
   return out;
 }
 
-test('restore refuses a backup with a receipt that does not decrypt, and changes nothing', async () => {
+test('restore skips a receipt that does not decrypt, says which, and restores the rest', async () => {
   const receipt = (dir) => path.join(dir, 'receipts', 'u1', 'r1.bin');
   const keyOf = (dir) => Buffer.from(fs.readFileSync(path.join(dir, 'secret.key'), 'utf8').trim(), 'base64');
   const cases = {
@@ -321,15 +321,18 @@ test('restore refuses a backup with a receipt that does not decrypt, and changes
     truncated: (dir) => fs.writeFileSync(receipt(dir), 'short'),
   };
   for (const [name, mutate] of Object.entries(cases)) {
-    const s = makeInstall('Keep me');
+    const s = makeInstall('From the backup');
+    fs.writeFileSync(path.join(s.dataDir, 'receipts', 'u1', 'r2.bin'), store.encrypt(s.key, Buffer.from('image/png\ngood'), 'envelo:receipt:u1:r2'));
     const file = await tarballWith(s, mutate);
+    fs.writeFileSync(path.join(s.dataDir, 'db.json'), 'something else');
     const r = await run(['restore', file], s.env);
-    assert.notEqual(r.code, 0, name);
-    assert.match(r.stderr, /receipt/i, name);
-    assert.match(r.stderr, /r1\.bin/, name);
-    assert.match(r.stderr, /Nothing was changed/, name);
-    assert.equal(readDb(s.dataDir, s.keyFile).budgets.u1.name, 'Keep me', name);
-    assert.deepEqual(fs.readdirSync(s.root).sort(), ['data', 'etc', 'out'], name);
+    assert.equal(r.code, 0, `${name}: ${r.stderr}`);
+    assert.match(r.stderr, /skipp/i, name);
+    assert.match(r.stderr, /receipts\/u1\/r1\.bin/, name);
+    assert.match(r.stdout, /1 receipt decrypts/, name);
+    assert.equal(readDb(s.dataDir, s.keyFile).budgets.u1.name, 'From the backup', name);
+    assert.ok(!fs.existsSync(path.join(s.dataDir, 'receipts', 'u1', 'r1.bin')), name);
+    assert.ok(fs.existsSync(path.join(s.dataDir, 'receipts', 'u1', 'r2.bin')), name);
   }
 });
 
@@ -521,4 +524,15 @@ test('invite prints a one-time link: the full address when known, else the path 
   } finally {
     server.close();
   }
+});
+
+// ---- 0.4.1: half-written receipts, restoring a daily copy -------------------
+
+test('backup leaves out a receipt that was still being written', async () => {
+  const s = makeInstall();
+  fs.writeFileSync(path.join(s.dataDir, 'receipts', 'u1', 'r3.bin.tmp'), 'half a rece');
+  const file = await backupOf(s);
+  const list = require('node:child_process').execFileSync('tar', ['-tzf', file], { encoding: 'utf8' }).split('\n').filter(Boolean);
+  assert.ok(list.includes('receipts/u1/r1.bin'), list.join(' '));
+  assert.ok(!list.some((e) => e.endsWith('.tmp')), list.join(' '));
 });

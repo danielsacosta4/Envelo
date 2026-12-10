@@ -254,7 +254,9 @@ function backup(dir) {
     // Created private before tar writes into it.
     fs.closeSync(fs.openSync(out, 'wx', 0o600));
     const parts = BACKUP_PARTS.filter((p) => fs.existsSync(path.join(dataDir, p)));
-    const r = tar(['-czf', out, '-C', dataDir, ...parts, '-C', keyDir, BACKUP_KEY]);
+    // A .tmp file is one the server is still writing (or a leftover of one
+    // that never finished): never part of a backup.
+    const r = tar(['-czf', out, '--exclude=*.tmp', '-C', dataDir, ...parts, '-C', keyDir, BACKUP_KEY]);
     if (r.status === 1) {
       // GNU tar: some file changed while it was read (Envelo was saving).
       // db.json is replaced in one rename, so the copy in the archive is whole.
@@ -354,18 +356,22 @@ function checkExtracted(dir) {
   } catch {
     throw new Error('The database in the backup decrypts but is not a valid Envelo database (truncated or damaged). Nothing was changed.');
   }
-  return { key, receipts: checkReceipts(dir, key, marked) };
+  return { key, ...checkReceipts(dir, key, marked) };
 }
 
-// Best effort: every receipt (receipts/<folder>/<id>.bin) must decrypt with
-// the backup's key. The server binds each one to its folder and id
+// Every receipt (receipts/<folder>/<id>.bin) must decrypt with the backup's
+// key. The server binds each one to its folder and id
 // (`envelo:receipt:<folder>:<id>`, see server.js), so a file that is damaged
-// or moved in the archive fails here instead of when someone opens it.
-// Returns how many receipts were checked.
+// or moved in the archive is found here instead of when someone opens it.
+// A damaged receipt (say, half written when the disk filled up) must not
+// make the whole backup useless: it is listed and left out, and its
+// transaction shows no attachment. Returns { receipts: how many decrypt,
+// damaged: their paths in the backup }.
 function checkReceipts(dir, key, marked) {
   const root = path.join(dir, 'receipts');
-  if (!fs.existsSync(root)) return 0;
-  let count = 0;
+  const damaged = [];
+  let receipts = 0;
+  if (!fs.existsSync(root)) return { receipts, damaged };
   for (const folder of fs.readdirSync(root)) {
     const folderPath = path.join(root, folder);
     if (!fs.statSync(folderPath).isDirectory()) continue;
@@ -373,13 +379,13 @@ function checkReceipts(dir, key, marked) {
       if (!name.endsWith('.bin')) continue;
       try {
         store.decrypt(key, fs.readFileSync(path.join(folderPath, name)), { context: `envelo:receipt:${folder}:${name.slice(0, -4)}`, allowPlain: !marked });
+        receipts++;
       } catch {
-        throw new Error(`The receipt receipts/${folder}/${name} in the backup does not decrypt with the key in the backup (the file is damaged or truncated). Nothing was changed.`);
+        damaged.push(`receipts/${folder}/${name}`);
       }
-      count++;
     }
   }
-  return count;
+  return { receipts, damaged };
 }
 
 // Copies the extracted backup into the new data folder with the given owner
@@ -437,9 +443,13 @@ async function restore(file) {
     }
     const x = tar(['-xzf', file, '-C', tmp, '--no-same-owner', '--no-same-permissions']);
     if (x.status !== 0) throw new Error(`Cannot extract ${file} (truncated or damaged). Nothing was changed.\n${(x.stderr || '').trim()}`);
-    const { key, receipts } = checkExtracted(tmp);
+    const { key, receipts, damaged } = checkExtracted(tmp);
     console.log('The backup is complete and decrypts with its key.');
     if (receipts) console.log(`${receipts} ${receipts === 1 ? 'receipt decrypts' : 'receipts decrypt'} too.`);
+    if (damaged.length) {
+      console.error(`Warning: skipping ${damaged.length} damaged ${damaged.length === 1 ? 'receipt' : 'receipts'} that ${damaged.length === 1 ? 'does' : 'do'} not decrypt with the key in the backup (damaged or cut short); ${damaged.length === 1 ? 'its transaction' : 'their transactions'} will show no attachment:\n  ${damaged.join('\n  ')}`);
+      for (const rel of damaged) fs.rmSync(path.join(tmp, rel), { force: true });
+    }
 
     const when = stamp();
     const { uid, gid } = dataOwner(dataDir);

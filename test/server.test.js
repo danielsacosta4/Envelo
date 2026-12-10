@@ -2642,3 +2642,36 @@ test('a sign-in body over 64 KB is refused before it is read; the server sets co
   assert.ok(app.requestTimeout > 0 && app.requestTimeout <= 300000, String(app.requestTimeout));
   app.close();
 });
+
+test('a receipt write that fails part way leaves no file behind and answers 503', { skip: process.platform === 'win32' }, async () => {
+  const { spawn } = require('node:child_process');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-test-'));
+  const script = `const { createApp } = require(${JSON.stringify(path.join(ROOT, 'server', 'server.js'))});
+const s = createApp({ dataDir: process.env.DATA_DIR, publicDir: ${JSON.stringify(ROOT)}, registration: 'open' });
+s.listen(0, '127.0.0.1', () => console.log('PORT ' + s.address().port));`;
+  // No file can grow past 64 KB: a disk that fills up half way through.
+  const child = spawn('bash', ['-c', 'ulimit -f 64; exec "$0" -e "$1"', process.execPath, script], { env: { ...process.env, DATA_DIR: dataDir }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  child.stderr.on('data', (d) => { out += d; });
+  try {
+    const port = await new Promise((resolve, reject) => {
+      child.stdout.on('data', (d) => { out += d; const m = /PORT (\d+)/.exec(out); if (m) resolve(Number(m[1])); });
+      child.on('exit', () => reject(new Error(`server exited: ${out}`)));
+      setTimeout(() => reject(new Error(`server did not start: ${out}`)), 10000).unref();
+    });
+    const base = `http://127.0.0.1:${port}`;
+    const a = client(base);
+    assert.equal((await a('POST', '/api/register', { email: 'full@example.com', password: 'longenough1' })).status, 201);
+    const upload = (bytes) => fetch(`${base}/api/receipts`, { method: 'POST', headers: { Cookie: a.cookie(), 'Content-Type': 'image/png' }, body: Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), Buffer.alloc(bytes, 9)]) });
+    const big = await upload(200 * 1024);
+    assert.equal(big.status, 503);
+    assert.match((await big.json()).error, /could not save/i);
+    const receipts = path.join(dataDir, 'receipts');
+    const files = fs.existsSync(receipts) ? fs.readdirSync(receipts, { recursive: true }).filter((f) => fs.statSync(path.join(receipts, String(f))).isFile()) : [];
+    assert.deepEqual(files, []);
+    // A receipt that fits is saved as usual.
+    assert.equal((await upload(10 * 1024)).status, 201);
+  } finally {
+    child.kill('SIGKILL');
+  }
+});

@@ -1871,9 +1871,16 @@ function createApp({
       }
       const id = crypto.randomUUID();
       const dir = receiptDir(user.email);
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       const payload = Buffer.concat([Buffer.from(`${type}\n`), bytes]);
-      fs.writeFileSync(path.join(dir, `${id}.bin`), store.encrypt(key, payload, `envelo:receipt:${path.basename(dir)}:${id}`), { mode: 0o600 });
+      // Whole or not at all (writeAtomic: a .tmp file, renamed when complete
+      // and removed if not), so a full disk never leaves half a receipt.
+      try {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        writeAtomic(path.join(dir, `${id}.bin`), store.encrypt(key, payload, `envelo:receipt:${path.basename(dir)}:${id}`));
+      } catch (err) {
+        console.error('Could not save an attachment:', err.message);
+        throw new HttpError(503, 'Envelo could not save the attachment to its disk (is it full?). Try again shortly.');
+      }
       return sendJson(res, 201, { id });
     }
 
