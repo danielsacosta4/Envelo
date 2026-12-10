@@ -1889,9 +1889,20 @@
 
   // Progress, history and a forecast for one goal, as of `month`.
   function goalStatus(b, goal, month, historyMonths = 12) {
+    return goalStatusIn(goalIndex(b, goal), goal, month, historyMonths);
+  }
+
+  // goalStatus of each of `goals` (the Goals page and the side card show them
+  // all), sharing one ledger index instead of one pass per goal.
+  function goalStatuses(b, goals, month, historyMonths = 12) {
+    const ix = ledgerIndex(b);
+    return goals.map((goal) => goalStatusIn(ix, goal, month, historyMonths));
+  }
+
+  function goalStatusIn(ix, goal, month, historyMonths) {
     const months = [];
     for (let k = historyMonths - 1; k >= 0; k--) months.push(shiftMonth(month, -k));
-    const values = goalValuesIn(goalIndex(b, goal), goal, months);
+    const values = goalValuesIn(ix, goal, months);
     const history = months.map((m, i) => ({ month: m, value: values[i] }));
     const value = history[history.length - 1].value;
     const progress = Math.max(0, Math.min(1, value / goal.amount));
@@ -2152,7 +2163,7 @@
     addRecurring, removeRecurring, applyRecurring, nextRecurringDate, report,
     netWorthSeries, groupSpending, monthForecast, targetForecasts,
     parseCsv, importTransactionsCsv,
-    addGoal, updateGoal, removeGoal, goalValue, goalStatus,
+    addGoal, updateGoal, removeGoal, goalValue, goalStatus, goalStatuses,
     GROUP_COLORS, ensureGroupColors, setGroupColor, groupNames,
     addSplit, splitLegs, moveMoney, payees, payeeMemory, searchTransactions, recap, streaks, monthEnd,
   };

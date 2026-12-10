@@ -1668,10 +1668,13 @@ test('month figures equal 0.4.0 on 520 random budgets: views, Ready to Assign, s
         same(`${at} goalValue ${g.name}`, (X) => X.goalValue(b, g, q));
         same(`${at} goalStatus(2) ${g.name}`, (X) => X.goalStatus(b, g, q, 2));
       }
+      // goalStatuses (new in 0.4.1) is goalStatus for each goal.
+      same(`${at} goalStatuses(2)`, (X) => (X === Old ? goals().map((g) => Old.goalStatus(b, g, q, 2)) : X.goalStatuses(b, goals(), q, 2)));
       if (i % 3 !== seed % 3 && i !== qs.length - 3) return;
       same(`${at} streaks`, (X) => X.streaks(b, q));
       same(`${at} recap`, (X) => X.recap(b, q));
       for (const g of goals()) same(`${at} goalStatus ${g.name}`, (X) => X.goalStatus(b, g, q));
+      same(`${at} goalStatuses`, (X) => (X === Old ? goals().map((g) => Old.goalStatus(b, g, q)) : X.goalStatuses(b, goals(), q)));
       if (b.envelopes.length) same(`${at} envelopeInsight`, (X) => X.envelopeInsight(b, b.envelopes[seed % b.envelopes.length].id, q, `${q}-15`));
       same(`${at} fundAllTargets`, (X) => {
         const c = JSON.parse(JSON.stringify(b));
