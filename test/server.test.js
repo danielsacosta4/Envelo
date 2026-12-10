@@ -1657,10 +1657,13 @@ test('disconnecting stops a running sync: no more requests with the old token, n
     t.crm.delayMs = 300;
     const pending = t.call('POST', '/api/crm/sync');
     await waitFor(() => feedRequests(t.crm).length === 1);
-    assert.equal((await t.call('DELETE', '/api/crm')).status, 200);
+    const del = await t.call('DELETE', '/api/crm');
+    assert.equal(del.status, 200);
+    assert.equal(del.body.running, false); // the stopped run no longer counts
     const count = t.crm.requests.length;
     const result = await pending;
-    assert.equal(result.body.configured, false);
+    assert.equal(result.status, 409);
+    assert.equal(result.body.error, 'The connection changed during the sync. Press Sync now again.');
     await sleep(500);
     assert.equal(t.crm.requests.length, count);
     assert.deepEqual((await t.call('GET', '/api/finance')).body.documents, []);
@@ -1684,13 +1687,15 @@ test('reconnecting to another CRM stops the old sync, and Sync now reaches the n
     t.crm.delayMs = 300;
     const pending = t.call('POST', '/api/crm/sync');
     await waitFor(() => feedRequests(t.crm).length === 1);
-    assert.equal((await t.connect(second.url, 'second-token')).status, 200);
+    const put = await t.connect(second.url, 'second-token');
+    assert.equal(put.status, 200);
+    assert.equal(put.body.running, false);
     const count = t.crm.requests.length;
     const sync = await t.call('POST', '/api/crm/sync');
     assert.equal(sync.body.lastError, null);
     assert.deepEqual((await t.call('GET', '/api/finance')).body.documents.map((d) => d.id), ['moloni:FT 27/1']);
     assert.deepEqual(feedRequests(second).map((r) => r.since), [null]);
-    await pending;
+    assert.equal((await pending).status, 409);
     await sleep(400);
     assert.equal(t.crm.requests.length, count);
     assert.deepEqual((await t.call('GET', '/api/finance')).body.documents.map((d) => d.id), ['moloni:FT 27/1']);
@@ -1834,6 +1839,78 @@ test('the scheduled sync skips users that no longer exist', async () => {
     assert.ok(t.crm.requests.length > 0);
     assert.ok(t.crm.requests.every((r) => r.auth === `Bearer ${CRM_TOKEN}`));
   } finally {
+    await t.close();
+  }
+});
+
+// The documents file cannot be removed (here: a folder stands in its place,
+// which stops root too).
+function jamFinanceFile(dataDir, email) {
+  const file = path.join(dataDir, 'finance', `${require('node:crypto').createHash('sha256').update(email).digest('hex')}.json`);
+  fs.rmSync(file, { force: true });
+  fs.mkdirSync(file);
+  fs.writeFileSync(path.join(file, 'keep'), 'x');
+  return file;
+}
+
+test('deleting an account finishes even when the documents file cannot be removed', async () => {
+  const t = await crmSetup();
+  const orig = { warn: console.warn, error: console.error };
+  try {
+    await t.connect();
+    await t.call('POST', '/api/crm/sync');
+    await t.call('PUT', '/api/budget', sampleBudget());
+    assert.equal((await t.call('POST', '/api/shares', { member: 'member@example.com', envelopeIds: ['e1'] })).status, 200);
+    const up = await fetch(`${t.s.base}/api/receipts`, { method: 'POST', headers: { Cookie: t.call.cookie(), 'Content-Type': 'image/png' }, body: Buffer.from('fake png bytes') });
+    assert.equal(up.status, 201);
+    const receipts = path.join(t.s.dataDir, 'receipts', require('node:crypto').createHash('sha256').update(OWNER).digest('hex').slice(0, 32));
+    assert.ok(fs.existsSync(receipts));
+    const jammed = jamFinanceFile(t.s.dataDir, OWNER);
+    const cookie = t.call.cookie();
+
+    console.warn = () => {};
+    console.error = () => {};
+    const del = await t.call('POST', '/api/account/delete', { password: 'longenough1' });
+    assert.equal(del.status, 200);
+    Object.assign(console, orig);
+    // Everything else went: sessions, shares, receipts, and on disk too.
+    assert.equal((await fetch(`${t.s.base}/api/me`, { headers: { Cookie: cookie } })).status, 401);
+    assert.ok(!fs.existsSync(receipts));
+    const store = require('../server/secure-store.js');
+    const key = Buffer.from(fs.readFileSync(path.join(t.s.dataDir, 'secret.key'), 'utf8').trim(), 'base64');
+    const db = JSON.parse(store.decrypt(key, fs.readFileSync(path.join(t.s.dataDir, 'db.json')), { context: 'envelo:db' }));
+    assert.equal(db.users[OWNER], undefined);
+    assert.equal(db.finance[OWNER], undefined);
+    assert.deepEqual(db.shares, []);
+    assert.ok(Object.values(db.sessions).every((x) => x.email !== OWNER));
+    assert.ok(fs.existsSync(jammed));
+  } finally {
+    Object.assign(console, orig);
+    await t.close();
+  }
+});
+
+test('purging documents that cannot be removed changes nothing and says so', async () => {
+  const t = await crmSetup();
+  const orig = console.error;
+  try {
+    await t.connect();
+    await t.call('POST', '/api/crm/sync');
+    jamFinanceFile(t.s.dataDir, OWNER);
+    console.error = () => {};
+    const purge = await t.call('DELETE', '/api/crm?purge=1');
+    console.error = orig;
+    assert.equal(purge.status, 503);
+    const status = (await t.call('GET', '/api/crm')).body;
+    assert.equal(status.configured, true);
+    assert.equal(status.url, `${t.crm.url}/`);
+    assert.equal(status.documentCount, 2);
+    const store = require('../server/secure-store.js');
+    const key = Buffer.from(fs.readFileSync(path.join(t.s.dataDir, 'secret.key'), 'utf8').trim(), 'base64');
+    const db = JSON.parse(store.decrypt(key, fs.readFileSync(path.join(t.s.dataDir, 'db.json')), { context: 'envelo:db' }));
+    assert.ok(db.finance[OWNER].crm);
+  } finally {
+    console.error = orig;
     await t.close();
   }
 });

@@ -235,7 +235,8 @@ first call) and `GET /api/finance/health`, read with a token of scope
   documents; `?purge=1` also deletes them.
 - `POST /api/crm/sync`: syncs now and returns the status above. A sync that
   takes longer than 45 seconds answers `202 { running: true, ... }` and goes
-  on; poll `GET /api/crm` until `running` is false.
+  on; poll `GET /api/crm` until `running` is false. If the settings change
+  or the CRM is disconnected meanwhile, it answers `409` (press Sync now again).
 - `GET /api/finance`: `{ documents }`, sorted by date.
 
 The server also syncs every connected user every 15 minutes (the first a

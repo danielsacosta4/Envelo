@@ -1114,9 +1114,11 @@ function createApp({
     }
     financeCache.set(email, state);
   }
+  // Removes the documents file, then forgets the cache. Throws (changing
+  // nothing) if the file stays.
   function deleteFinance(email) {
-    financeCache.delete(email);
     fs.rmSync(financeFile(email), { force: true });
+    financeCache.delete(email);
   }
   // Adds a page of documents. Over a limit, paid and void documents go
   // first, oldest first; if only open ones are left, the page is undone and
@@ -1158,7 +1160,8 @@ function createApp({
       health: (f && f.lastHealth) || null,
       healthAt: (f && f.healthAt) || null,
       healthError: (f && f.healthError) || null,
-      running: crmRuns.has(email),
+      // A stopped run that is still letting go no longer counts.
+      running: !!crmRuns.get(email) && crmRuns.get(email).gen === genOf(email),
     };
   }
 
@@ -1277,14 +1280,20 @@ function createApp({
   crmFirst.unref();
 
   function removeUser(email) {
+    stopCrm(email);
     delete db.users[email];
     delete db.budgets[email];
-    stopCrm(email);
     delete db.finance[email];
-    deleteFinance(email);
     endSessions(email);
     db.shares = db.shares.filter((sh) => sh.owner !== email && sh.member !== email);
     fs.rmSync(receiptDir(email), { recursive: true, force: true });
+    // The documents file is only a cache: last, and never a reason to fail.
+    try {
+      deleteFinance(email);
+    } catch (err) {
+      financeCache.delete(email);
+      console.error(`Could not delete the business documents of ${email}; delete ${financeFile(email)} by hand (${err.code || err.message}).`);
+    }
   }
 
   function addInvite(email, by) {
@@ -1491,13 +1500,14 @@ function createApp({
         const purge = new URL(req.url, 'http://localhost').searchParams.get('purge') === '1';
         stopCrm(user.email);
         if (purge) {
-          delete db.finance[user.email];
+          // The file first: if it stays, nothing else changes either.
           try {
             deleteFinance(user.email);
           } catch (err) {
-            console.error('Could not delete the business documents:', err.message);
-            throw new HttpError(503, 'Envelo could not delete the documents from its disk. Try again shortly.');
+            console.error(`Could not delete the business documents of ${user.email}:`, err.code || err.message);
+            throw new HttpError(503, 'Envelo could not delete the documents from its disk. Nothing was changed; try again shortly.');
           }
+          delete db.finance[user.email];
         } else if (db.finance[user.email]) {
           delete db.finance[user.email].crm;
           db.finance[user.email].lastError = null;
@@ -1512,12 +1522,15 @@ function createApp({
     if (req.method === 'POST' && pathname === '/api/crm/sync') {
       const user = requireUser(req);
       if (!crmStatus(user.email).configured) throw new HttpError(400, 'Connect the CRM first.');
+      const gen = genOf(user.email);
       let timer;
       const finished = await Promise.race([
         syncCrm(user.email).then(() => true),
         new Promise((resolve) => { timer = setTimeout(() => resolve(false), crmSyncWaitMs); timer.unref(); }),
       ]);
       clearTimeout(timer);
+      // Changed or disconnected meanwhile: that run stopped, storing nothing.
+      if (genOf(user.email) !== gen) throw new HttpError(409, 'The connection changed during the sync. Press Sync now again.');
       if (!finished) return sendJson(res, 202, { ...crmStatus(user.email), running: true });
       return sendJson(res, 200, crmStatus(user.email));
     }
