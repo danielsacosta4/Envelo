@@ -2055,3 +2055,48 @@ test('ticking and unticking carry at random months of 150 random budgets never m
   }
   assert.ok(moved > 60, `only ${moved} toggles changed a later month`);
 });
+
+// A date field takes a year like 0226: one such transaction made every envelope show the
+// figures of year 226. New dates must have a year from 1900 to 2200.
+test('a mistyped year (0226, 2226) is refused when a transaction, reconciliation or rule is made', () => {
+  const { b, food } = sample();
+  const a = B.addAccount(b, { name: 'Checking', balance: 300000, date: '2026-01-01' });
+  B.setAssigned(b, '2026-11', food.id, 40000);
+  const t = B.addTransaction(b, { kind: 'spend', date: '2026-11-05', amount: 10000, envelopeId: food.id, accountId: a.id });
+  const before = JSON.stringify(b);
+  const view = JSON.stringify(B.monthView(b, '2026-12'));
+  const YEAR = /Year must be between 1900 and 2200\.$/;
+  for (const date of ['0226-12-05', '2226-12-05', '1899-12-31', '2201-01-01', '0001-01-01', '9999-12-31']) {
+    assert.throws(() => B.addTransaction(b, { kind: 'spend', date, amount: 500, envelopeId: food.id, accountId: a.id }), YEAR, date);
+    assert.throws(() => B.addTransaction(b, { kind: 'income', date, amount: 500, accountId: a.id }), YEAR, date);
+    assert.throws(() => B.updateTransaction(b, t.id, { kind: 'spend', date, amount: 10000, envelopeId: food.id, accountId: a.id }), YEAR, date);
+    assert.throws(() => B.addSplit(b, { date, accountId: a.id, lines: [{ envelopeId: food.id, amount: 100 }, { envelopeId: food.id, amount: 200 }] }), YEAR, date);
+    assert.throws(() => B.reconcileAccount(b, a.id, 123400, date), YEAR, date);
+    assert.throws(() => B.addRecurring(b, { kind: 'spend', amount: 500, envelopeId: food.id, accountId: a.id, freq: 'monthly', next: date }), YEAR, date);
+  }
+  // Nothing changed, and the month's figures are as they were.
+  assert.equal(JSON.stringify(b), before);
+  assert.equal(JSON.stringify(B.monthView(b, '2026-12')), view);
+  // The first and last years allowed still work.
+  B.addTransaction(b, { kind: 'spend', date: '1900-01-01', amount: 100, envelopeId: food.id, accountId: a.id });
+  B.addTransaction(b, { kind: 'spend', date: '2200-12-31', amount: 100, envelopeId: food.id, accountId: a.id });
+  B.addRecurring(b, { kind: 'spend', amount: 500, envelopeId: food.id, accountId: a.id, freq: 'monthly', next: '2200-12-01' });
+  assert.equal(B.reconcileAccount(b, a.id, B.accountBalance(b, a.id, '1900-01-01'), '1900-01-01'), 0);
+});
+
+test('a budget that already holds a year like 0226 still loads as it is', () => {
+  const { b, food } = sample();
+  const a = B.addAccount(b, { name: 'Checking', balance: 300000, date: '2026-01-01' });
+  const saved = JSON.parse(JSON.stringify(b));
+  saved.transactions.push({ id: 'old-typo', date: '0226-12-05', payee: '', note: '', amount: -500, envelopeId: food.id, accountId: a.id });
+  saved.recurring.push({ id: 'old-rule', kind: 'spend', amount: 500, payee: '', note: '', envelopeId: food.id, accountId: a.id, freq: 'monthly', every: 1, next: '0226-01-01' });
+  assert.deepEqual(B.validateBudget(saved), []);
+  const loaded = B.fromJSON(saved);
+  assert.equal(loaded.transactions.find((x) => x.id === 'old-typo').date, '0226-12-05');
+  // Its rule is not run from year 226: it says what is wrong instead.
+  assert.equal(B.applyRecurring(loaded, '2026-12-10'), 0);
+  assert.match(loaded.recurring.find((r) => r.id === 'old-rule').broken, /Year must be between 1900 and 2200/);
+  // Fixing the date of the old transaction works.
+  B.updateTransaction(loaded, 'old-typo', { kind: 'spend', date: '2026-12-05', amount: 500, envelopeId: food.id, accountId: a.id });
+  assert.equal(loaded.transactions.find((x) => x.id === 'old-typo').date, '2026-12-05');
+});

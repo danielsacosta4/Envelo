@@ -12,6 +12,16 @@
 (function (root) {
   const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
   const DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+  // A new date (a transaction, a reconciliation, a rule's next date) must
+  // have a year in this range, like realDate() and the server's CRM dates. A
+  // date field takes a year like 0226, and one such transaction upset every
+  // month's figures. Data already saved is loaded as it is.
+  const YEAR_MIN = 1900;
+  const YEAR_MAX = 2200;
+  function checkYear(date) {
+    const year = Number(String(date).slice(0, 4));
+    if (!(year >= YEAR_MIN && year <= YEAR_MAX)) throw new Error(`Year must be between ${YEAR_MIN} and ${YEAR_MAX}.`);
+  }
 
   const newId = () =>
     (globalThis.crypto && globalThis.crypto.randomUUID)
@@ -616,6 +626,7 @@
     if (!Number.isInteger(bankBalance)) throw new Error('Enter the balance your bank shows.');
     const day = date || todayISO();
     if (!DATE_RE.test(day)) throw new Error('Date must be YYYY-MM-DD.');
+    checkYear(day);
     const diff = bankBalance - accountBalance(b, id, day);
     if (diff !== 0) {
       b.transactions.push({
@@ -640,6 +651,7 @@
   //     when edited, instead of having to pick an envelope.
   function buildTransaction(b, { kind, date, payee, amount, envelopeId, note, accountId, toAccountId, noEnvelope = false }) {
     if (!DATE_RE.test(date || '')) throw new Error('Date must be YYYY-MM-DD.');
+    checkYear(date);
     const cents = Number(amount);
     if (!Number.isInteger(cents) || cents <= 0) throw new Error('Amount must be greater than zero.');
     const acctId = accountId || defaultAccountId(b);
@@ -1022,6 +1034,7 @@
     const every = Number(r.every || 1);
     if (!Number.isInteger(every) || every < 1 || every > 52) throw new Error('Repeat every 1 to 52 periods.');
     if (!DATE_RE.test(r.next || '')) throw new Error('Pick the next date.');
+    checkYear(r.next);
     // Validate amount, envelope and account the same way as a real transaction.
     buildTransaction(b, { ...r, date: r.next });
     const rule = {
