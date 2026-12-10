@@ -1276,11 +1276,13 @@
 
   // Deleting a row from a list (an account's register, Transactions) redraws the list. Focus then
   // goes to the delete button of the next row, else the previous row, else the table; not <body>.
+  // `btn` may also be another per-row button (the same button on the next row, else the list).
   // Call before the change; run what it returns after the redraw.
-  function focusAfterRowDelete(btn) {
-    const list = btn.closest('tbody[id]');
+  function focusAfterRowDelete(btn, { preventScroll = false } = {}) {
+    const list = btn.closest('tbody[id], ul[id]');
     if (!list) return () => {};
-    const buttons = [...list.querySelectorAll('[data-action="delete-tx"]')];
+    const action = btn.dataset.action;
+    const buttons = [...list.querySelectorAll(`[data-action="${CSS.escape(action)}"]`)];
     const at = buttons.indexOf(btn);
     const order = [...buttons.slice(at + 1), ...buttons.slice(0, Math.max(at, 0)).reverse()].map((b) => b.dataset.id);
     const listId = list.id;
@@ -1289,11 +1291,31 @@
       if (!now || now.closest('[hidden]') || document.querySelector('dialog[open]')) return;
       if (document.activeElement && document.activeElement !== document.body) return;
       for (const id of order) {
-        const next = now.querySelector(`[data-action="delete-tx"][data-id="${CSS.escape(id)}"]`);
-        if (next) { next.focus(); return; }
+        const next = now.querySelector(`[data-action="${CSS.escape(action)}"][data-id="${CSS.escape(id)}"]`);
+        if (next) { next.focus({ preventScroll }); return; }
       }
-      const table = now.closest('table');
-      if (table) { table.tabIndex = -1; table.focus(); }
+      const box = now.closest('table') || now;
+      box.tabIndex = -1;
+      box.focus({ preventScroll });
+    };
+  }
+  // The transaction drawer's delete closes it and redraws the list it was opened from, so the
+  // opener is gone. Focus goes back to the opener's row if it is still listed, else where deleting
+  // that row from its list would put it (above), never to <body>. A mouse delete does not scroll.
+  let txOpener = null; // the edit-tx button that opened the drawer
+  function focusAfterDrawerDelete(ev) {
+    const opener = txOpener;
+    const item = opener && opener.isConnected ? opener.closest('tr, li') : null;
+    if (!item || !item.parentElement || !item.parentElement.id) return () => {}; // e.g. the envelope details refocus themselves
+    const listId = item.parentElement.id;
+    const id = opener.dataset.id;
+    const preventScroll = ev.detail > 0 || !!ev.pointerType;
+    const near = focusAfterRowDelete(item.querySelector('[data-action="delete-tx"]') || opener, { preventScroll });
+    return () => {
+      const list = document.getElementById(listId);
+      const again = list && list.querySelector(`[data-action="edit-tx"][data-id="${CSS.escape(id)}"]`);
+      if (again && (!document.activeElement || document.activeElement === document.body)) again.focus({ preventScroll });
+      else near();
     };
   }
 
@@ -2337,7 +2359,7 @@
       case 'select-envelope': selectEnvelope(btn.dataset.id); break;
       case 'close-inspector': selectEnvelope(null); break;
       case 'edit-target': openTarget(btn.dataset.id); break;
-      case 'edit-tx': editTransaction(btn.dataset.id); break;
+      case 'edit-tx': editTransaction(btn.dataset.id); txOpener = btn; break;
       case 'new-tx': openTx({ envelopeId: btn.dataset.envelope || null }); break;
       case 'edit-rule': editRule(btn.dataset.id); break;
       case 'delete-editing-tx': {
@@ -2348,8 +2370,10 @@
           break;
         }
         const t = budget.transactions.find((x) => x.id === editingTx);
+        const refocus = t ? focusAfterDrawerDelete(ev) : () => {};
         $('#tx-dialog').close();
         if (t && attempt(() => B.removeTransaction(budget, t.id), `Deleted ${t.payee || 'transaction'}`)) Sounds.play('crumple');
+        refocus();
         break;
       }
       case 'close-tx': $('#tx-dialog').close(); break;
@@ -2858,6 +2882,7 @@
   const LAST_ACCOUNT = 'envelo.lastAccount';
 
   function openTx({ accountId = null, envelopeId = null } = {}) {
+    txOpener = null; // set again by an edit-tx button
     editingTx = null;
     editingRule = null;
     editingNoEnvelope = false;

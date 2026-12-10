@@ -4004,6 +4004,89 @@ check('ledger-focus-kept', async (page, ctx) => {
   }
 });
 
+// The register of a fictional account of `rows` plain transactions (ledgerMock), opened.
+const openBigAccount = async (page, rows) => {
+  const mock = await ledgerMock(page, { rows });
+  await page.evaluate((id) => document.querySelector(`[data-action="open-account"][data-id="${id}"]`).click(), mock.id);
+  await page.waitForFunction(() => !document.getElementById('view-account').hidden, null, { timeout: 3000 });
+  await page.waitForTimeout(150);
+  return mock;
+};
+const registerDeleteIds = (page) => page.$$eval('#register-rows [data-action="delete-tx"]', (els) => els.map((e) => e.dataset.id));
+const focusedControl = (page) => page.evaluate(() => {
+  const el = document.activeElement;
+  return { tag: el.tagName, action: el.dataset.action || '', id: el.dataset.id || '', rows: el.closest('tbody') ? el.closest('tbody').id : '' };
+});
+// How far the page and every box around the register are scrolled.
+const registerScroll = (page) => page.evaluate(() => {
+  const out = [document.scrollingElement.scrollTop];
+  for (let el = document.getElementById('register-rows'); el; el = el.parentElement) out.push(el.scrollTop);
+  return out.join(',');
+});
+
+// I30: deleting from the transaction drawer puts focus where deleting the row from its list would:
+// the next row's ×, else the one before; never <body>. With the mouse it does not scroll the page,
+// even when that × is below the fold.
+check('drawer-delete-focus', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await openBigAccount(page, 60);
+  const drawerDelete = async (id, how) => {
+    if (how === 'keyboard') {
+      await page.focus(`#register-rows [data-action="edit-tx"][data-id="${id}"]`);
+      await page.keyboard.press('Enter');
+    } else { // opened where it is, without scrolling it into view first
+      await page.evaluate((x) => document.querySelector(`#register-rows [data-action="edit-tx"][data-id="${x}"]`).click(), id);
+    }
+    await page.waitForSelector('#tx-dialog[open] #tx-delete:not([hidden])', { timeout: 3000 });
+    await page.waitForFunction(() => document.activeElement && document.activeElement.name === 'amount', null, { timeout: 3000 }); // the drawer focuses Amount itself
+    const before = await registerScroll(page);
+    if (how === 'keyboard') {
+      await page.focus('#tx-delete');
+      await page.keyboard.press('Enter');
+    } else {
+      await page.click('#tx-delete');
+    }
+    await page.waitForFunction(() => !document.querySelector('#tx-dialog[open]'), null, { timeout: 3000 });
+    await page.waitForTimeout(100);
+    return { before, after: await registerScroll(page) };
+  };
+  const expectFocus = async (ids, i, what) => {
+    const left = new Set(await registerDeleteIds(page));
+    if (left.has(ids[i])) throw new Error(`${what}: the transaction was not deleted`);
+    const want = [...ids.slice(i + 1), ...ids.slice(0, i).reverse()].find((x) => left.has(x));
+    const f = await focusedControl(page);
+    if (f.rows !== 'register-rows' || f.action !== 'delete-tx' || f.id !== want) throw new Error(`${what}: focus is ${JSON.stringify(f)}, expected the delete button of ${want}`);
+  };
+  try {
+    // Keyboard, on the second row.
+    let ids = await registerDeleteIds(page);
+    if (ids.length < 30) throw new Error(`fixture: the account has ${ids.length} rows`);
+    await drawerDelete(ids[1], 'keyboard');
+    await expectFocus(ids, 1, 'keyboard delete from the drawer');
+    // Mouse, on a row cut in half by the bottom of the window: the next row's × takes its place,
+    // half hidden, and focusing it must not scroll it into view.
+    ids = await registerDeleteIds(page);
+    const i = 15;
+    const cut = await page.evaluate((id) => {
+      const x = document.querySelector(`#register-rows [data-action="delete-tx"][data-id="${id}"]`);
+      const r = x.getBoundingClientRect();
+      window.scrollBy(0, Math.round(r.top + r.height / 2 - window.innerHeight));
+      const r2 = x.getBoundingClientRect();
+      return r2.top < window.innerHeight && r2.bottom > window.innerHeight;
+    }, ids[i]);
+    if (!cut) throw new Error('fixture: the row is not cut by the bottom of the window');
+    const s = await drawerDelete(ids[i], 'mouse');
+    await expectFocus(ids, i, 'mouse delete from the drawer');
+    if (s.after !== s.before) throw new Error(`a mouse delete from the drawer scrolled the page (${s.before} -> ${s.after})`);
+    // The last row: the one before it.
+    ids = await registerDeleteIds(page);
+    await drawerDelete(ids[ids.length - 1], 'keyboard');
+    await expectFocus(ids, ids.length - 1, 'keyboard delete of the last row from the drawer');
+  } finally {
+    await mock.done();
+  }
+});
+
 // I12: accepting a suggestion takes its document away from other rows that suggested it too, and
 // unlinking gives it back, even though only the affected rows are matched again.
 check('csv-accept-updates-other-rows', async (page, ctx) => {
