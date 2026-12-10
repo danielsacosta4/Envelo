@@ -3967,6 +3967,84 @@ check('reconcile-later-dated', async (page, ctx) => {
   }
 });
 
+// I30: the budget's buttons that redraw themselves keep keyboard focus on the page: the same
+// control when it is still there, else the same control on the next row or group, else the Ready
+// to Assign card or the Envelopes heading. Reorder moves are announced. Saves are intercepted.
+check('focus-kept-after-action', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.theme !== 'light') return;
+  const mock = await mockCompany(page);
+  const active = () => page.evaluate(() => {
+    const a = document.activeElement;
+    if (!a || a === document.body || !a.isConnected) return { body: true };
+    return { tag: a.tagName, action: a.dataset.action || '', id: a.dataset.id || '', group: a.dataset.group || '', dir: a.dataset.dir || '', cls: String(a.className), text: a.textContent.trim().slice(0, 40) };
+  });
+  const keys = (action, attr) => page.evaluate(([act, k]) => [...document.querySelectorAll(`[data-action="${act}"]`)]
+    .filter((b) => b.getClientRects().length).map((b) => b.dataset[k]), [action, attr]);
+  const enterOn = async (sel) => {
+    await page.locator(sel).first().focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(150);
+  };
+  const say = (a) => (a.body ? 'BODY' : `${a.tag}[${a.action}] ${a.id || a.group} "${a.text}"`);
+  const bad = [];
+  try {
+    // Assign: the next row's Assign button (its own if it is still there).
+    const funds = await keys('fund', 'id');
+    if (funds.length < 2) throw new Error(`fixture: ${funds.length} Assign buttons shown`);
+    await enterOn(`#envelope-rows [data-action="fund"][data-id="${funds[0]}"]`);
+    let a = await active();
+    let want = (await keys('fund', 'id')).includes(funds[0]) ? funds[0] : funds[1];
+    if (a.body || a.action !== 'fund' || a.id !== want) bad.push(`Assign: focus on ${say(a)}, expected the Assign button of the next row`);
+    // Cover it now: the over-line goes; the Ready to Assign card.
+    if ((await keys('cover-all', 'action')).length) {
+      await enterOn('#kpis [data-action="cover-all"]');
+      a = await active();
+      if (a.body || !(a.action === 'cover-all' || /\brta\b/.test(a.cls))) bad.push(`Cover it now: focus on ${say(a)}`);
+    } else bad.push('fixture: no "Cover it now"');
+    // Fund all: the Ready to Assign card (the button itself while targets still need money).
+    if ((await keys('fund-all', 'action')).length) {
+      await enterOn('#kpis [data-action="fund-all"]');
+      a = await active();
+      const still = (await keys('fund-all', 'action')).length > 0;
+      if (a.body || !(still ? a.action === 'fund-all' : /\brta\b/.test(a.cls))) bad.push(`Fund all: focus on ${say(a)}`);
+    } else bad.push('fixture: no "Fund all"');
+    // Hide group: the next group's Hide.
+    const groups = await keys('hide-group', 'group');
+    if (groups.length < 2) throw new Error(`fixture: ${groups.length} groups`);
+    await enterOn(`#envelope-rows [data-action="hide-group"][data-group="${groups[0]}"]`);
+    a = await active();
+    if (a.body || a.action !== 'hide-group' || a.group !== groups[1]) bad.push(`Hide group: focus on ${say(a)}, expected Hide of ${groups[1]}`);
+    // Dismiss the recap (offered in the first ten days of a month): the Envelopes heading.
+    if ((await keys('dismiss-recap', 'action')).length) {
+      await enterOn('[data-action="dismiss-recap"]');
+      a = await active();
+      if (a.body || a.tag !== 'H2' || !/Envelopes/.test(a.text)) bad.push(`Dismiss recap: focus on ${say(a)}`);
+    }
+    // Reorder: the moved item's same arrow, and the move is announced.
+    await enterOn('#reorder-btn');
+    const envs = await keys('move-env', 'id');
+    await enterOn(`#envelope-rows [data-action="move-env"][data-id="${envs[0]}"][data-dir="1"]`);
+    a = await active();
+    if (a.body || a.action !== 'move-env' || a.id !== envs[0] || a.dir !== '1') bad.push(`Move down: focus on ${say(a)}`);
+    let live = await page.evaluate(() => document.getElementById('rta-live').textContent);
+    const envName = await page.evaluate((id) => (document.querySelector(`#envelope-rows .env-link[data-id="${id}"]`) || {}).textContent, envs[0]);
+    if (!live.includes(envName) || !/2 of \d+/.test(live)) bad.push(`Move down announced "${live}", expected "${envName} … 2 of …"`);
+    await enterOn(`#envelope-rows [data-action="move-env"][data-id="${envs[0]}"][data-dir="-1"]`);
+    a = await active();
+    if (a.body || a.action !== 'move-env' || a.id !== envs[0] || a.dir !== '-1') bad.push(`Move up: focus on ${say(a)}`);
+    const shownGroups = await keys('move-group', 'group');
+    await enterOn(`#envelope-rows [data-action="move-group"][data-group="${shownGroups[0]}"][data-dir="1"]`);
+    a = await active();
+    if (a.body || a.action !== 'move-group' || a.group !== shownGroups[0] || a.dir !== '1') bad.push(`Move group down: focus on ${say(a)}`);
+    live = await page.evaluate(() => document.getElementById('rta-live').textContent);
+    if (!live.includes(shownGroups[0])) bad.push(`Move group announced "${live}"`);
+  } finally {
+    await savedToMock(page);
+    await mock.done();
+  }
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
 // I25: Settings' "Print this month's budget" prints this month's Budget view (Settings itself has
 // nothing to print), then goes back to Settings. window.print is stubbed.
 check('print-from-settings', async (page, ctx) => {

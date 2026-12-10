@@ -760,9 +760,10 @@
     $('#kpis').querySelectorAll('.amount').forEach((a) => a.style.setProperty('--len', a.textContent.length));
 
     // A persistent live region (the cards are rebuilt each render): announce only real changes.
+    // It also says reorder moves: what it last said about Ready to Assign is kept apart.
     const live = $('#rta-live');
     const liveText = `${view.readyToAssign < 0 ? 'Assigned too much' : 'Ready to Assign'} ${money(view.readyToAssign)}`;
-    if (live && live.textContent !== liveText) live.textContent = liveText;
+    if (live && live.dataset.said !== liveText) { live.dataset.said = liveText; live.textContent = liveText; }
     const ready = $('#kpis .kpi.rta');
     const key = `envelo.cheered.${account ? account.email : ''}`;
     let cheered = '';
@@ -2211,6 +2212,54 @@
     window.print();
   }
 
+  // Buttons that redraw themselves give focus back after the change, so it never falls to the
+  // page: to the same control when it is still shown, else the same control on the next item
+  // (or the one before), else `fallbacks` (selectors), else the table. `attr` names the data
+  // attribute that tells the items apart. A mouse click does not scroll the page for it.
+  const isShown = (el) => !!el && el.getClientRects().length > 0;
+  function focusAfter(btn, ev, { attr = null, fallbacks = [] } = {}) {
+    const action = btn.dataset.action;
+    const dir = btn.dataset.dir ? `[data-dir="${CSS.escape(btn.dataset.dir)}"]` : '';
+    const key = attr ? btn.dataset[attr] : null;
+    const order = attr ? [...document.querySelectorAll(`[data-action="${action}"]${dir}`)].filter(isShown).map((b) => b.dataset[attr]) : [];
+    const pointer = ev.detail > 0;
+    return () => {
+      const a = document.activeElement;
+      if (a && a !== document.body && a.isConnected) return; // focus is still somewhere
+      const i = order.indexOf(key);
+      const near = !attr ? [null] : i < 0 ? [key] : [key, ...order.slice(i + 1), ...order.slice(0, i).reverse()];
+      const sels = [...near.map((k) => `[data-action="${action}"]${k == null ? '' : `[data-${attr}="${CSS.escape(k)}"]`}${dir}`), ...fallbacks, '#envelope-rows'];
+      for (const sel of sels) {
+        const el = [...document.querySelectorAll(sel)].find(isShown);
+        if (!el) continue;
+        if (!el.matches('a[href], button, input, select, textarea, [tabindex]')) el.tabIndex = -1;
+        el.focus({ preventScroll: pointer });
+        return;
+      }
+    };
+  }
+
+  // Reorder moves are said in the polite live region (otherwise it says Ready to Assign).
+  function announce(text) {
+    const live = $('#rta-live');
+    if (live) live.textContent = live.textContent === text ? `${text}\u00a0` : text; // said again
+  }
+  function announceMove(kind, key, dir, moved) {
+    const way = dir > 0 ? 'down' : 'up';
+    if (kind === 'group') {
+      const shown = [...document.querySelectorAll('#envelope-rows [data-action="toggle-group"]')].map((b) => b.dataset.group);
+      const n = shown.indexOf(key) + 1;
+      announce(moved && n ? `${key} moved ${way}: ${n} of ${shown.length} groups` : `${key} is already ${dir > 0 ? 'last' : 'first'}`);
+      return;
+    }
+    const env = budget.envelopes.find((e) => e.id === key);
+    if (!env) return;
+    const siblings = budget.envelopes.filter((e) => e.group === env.group && (e.parentId || null) === (env.parentId || null) && !B.isHidden(budget, e));
+    const name = splitEmoji(env.name).text;
+    const where = env.parentId ? splitEmoji(envName(env.parentId)).text : env.group;
+    announce(moved ? `${name} moved ${way}: ${siblings.indexOf(env) + 1} of ${siblings.length} in ${where}` : `${name} is already ${dir > 0 ? 'last' : 'first'} in ${where}`);
+  }
+
   document.addEventListener('click', (ev) => {
     const viewBtn = ev.target.closest('[data-view]');
     if (viewBtn && !viewBtn.closest('[data-action]')) {
@@ -2224,12 +2273,14 @@
       case 'next-month': month = B.shiftMonth(month, 1); render(); break;
       case 'this-month': month = thisMonth(); render(); break;
       case 'fund': {
+        const back = focusAfter(btn, ev, { attr: 'id', fallbacks: [`#envelope-rows .env-link[data-id="${CSS.escape(btn.dataset.id)}"]`] });
         const cur = B.assignedIn(budget, month, btn.dataset.id);
         const prev = viewFor(month);
         const amount = Number(btn.dataset.amount);
         if (attempt(() => B.setAssigned(budget, month, btn.dataset.id, cur + amount), `Assigned ${money(amount)} to ${envName(btn.dataset.id)}`)) {
           fundFx(prev, [btn.dataset.id]);
         }
+        back();
         break;
       }
       case 'delete-tx': {
@@ -2241,6 +2292,7 @@
         break;
       }
       case 'fund-all': {
+        const back = focusAfter(btn, ev, { fallbacks: ['#kpis .kpi.rta'] });
         let total = 0;
         const prev = viewFor(month);
         const snapshot = JSON.stringify(budget);
@@ -2251,16 +2303,19 @@
           fundFx(prev, budget.envelopes.map((e) => e.id));
           toast(`Assigned ${money(total)} to your targets`, { action: 'Undo', onAction: undo });
         }
+        back();
         break;
       }
       case 'cover': openMove({ to: btn.dataset.id, cover: true }); break;
       case 'cover-all': {
+        const back = focusAfter(btn, ev, { fallbacks: ['#kpis .kpi.rta'] });
         const over = viewFor(month).groups.flatMap((g) => g.envelopes).filter((e) => e.available < 0 && !e.inbox);
         const total = over.reduce((t, e) => t - e.available, 0);
         if (over.length) {
           attempt(() => { for (const e of over) B.setAssigned(budget, month, e.id, e.assigned - e.available); },
             `Covered ${money(total)} of overspending from Ready to Assign`);
         }
+        back();
         break;
       }
       case 'move-money': openMove({ from: btn.dataset.from || '' }); break;
@@ -2358,8 +2413,21 @@
         break;
       }
       case 'bulk-delete': openBulkDelete(); break;
-      case 'move-group': if (attempt(() => B.moveGroup(budget, btn.dataset.group, Number(btn.dataset.dir)))) Sounds.play('tick'); break;
-      case 'move-env': if (attempt(() => B.moveEnvelope(budget, btn.dataset.id, Number(btn.dataset.dir)))) Sounds.play('tick'); break;
+      case 'move-group':
+      case 'move-env': {
+        // Focus stays on the moved item's arrow, and where it went is said.
+        const isGroup = btn.dataset.action === 'move-group';
+        const key = isGroup ? btn.dataset.group : btn.dataset.id;
+        const dir = Number(btn.dataset.dir);
+        const back = focusAfter(btn, ev, { attr: isGroup ? 'group' : 'id' });
+        let moved = false;
+        if (attempt(() => { moved = isGroup ? B.moveGroup(budget, key, dir) : B.moveEnvelope(budget, key, dir); })) {
+          Sounds.play('tick');
+          announceMove(isGroup ? 'group' : 'envelope', key, dir, moved);
+        }
+        back();
+        break;
+      }
       case 'toggle-group': {
         toggleCollapsed(btn.dataset.group);
         render();
@@ -2378,7 +2446,12 @@
       case 'set-color':
         if (attempt(() => B.setGroupColor(budget, colorGroup, Number(btn.dataset.color)))) $('#color-dialog').close();
         break;
-      case 'hide-group': attempt(() => B.setGroupHidden(budget, btn.dataset.group, true), `Hid ${btn.dataset.group}`); break;
+      case 'hide-group': {
+        const back = focusAfter(btn, ev, { attr: 'group', fallbacks: ['#envelope-rows [data-action="toggle-hidden"]'] });
+        attempt(() => B.setGroupHidden(budget, btn.dataset.group, true), `Hid ${btn.dataset.group}`);
+        back();
+        break;
+      }
       case 'show-group': attempt(() => B.setGroupHidden(budget, btn.dataset.group, false)); break;
       case 'unhide-envelope': {
         const env = budget.envelopes.find((x) => x.id === btn.dataset.id);
@@ -2559,7 +2632,13 @@
         break;
       }
       case 'recap-month': recapMonth = btn.dataset.month; renderRecap(); break;
-      case 'dismiss-recap': markRecapSeen(); renderRecapBanner(); break;
+      case 'dismiss-recap': {
+        const back = focusAfter(btn, ev, { fallbacks: ['#view-budget .budget-main .toolbar .page-h'] });
+        markRecapSeen();
+        renderRecapBanner();
+        back();
+        break;
+      }
       case 'see-recap': markRecapSeen(); recapMonth = B.shiftMonth(thisMonth(), -1); goTo('recap'); break;
       case 'apply-hint': {
         const amount = Number(btn.dataset.amount);
