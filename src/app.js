@@ -514,17 +514,38 @@
     // Left alone again, it stays at least long enough to read.
     toastState.left = Math.max(2000, toastState.left - (Date.now() - toastState.started));
   }
+  const canFocus = (e) => !!e && e.nodeType === 1 && e.isConnected && !e.closest('[inert], [hidden], dialog:not([open])') && e.getClientRects().length > 0;
+  // Focus on a control, or on the same control as the page draws it now (the same id, or the same
+  // tag and data-* attributes), else on the heading of the page.
+  function focusAgain(old) {
+    let target = canFocus(old) ? old : null;
+    if (!target && old && old.nodeType === 1) {
+      const data = [...old.attributes].filter((a) => a.name.startsWith('data-'));
+      const sel = old.id ? `#${CSS.escape(old.id)}`
+        : data.length ? old.tagName.toLowerCase() + data.map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join('') : '';
+      if (sel) target = [...document.querySelectorAll(sel)].find(canFocus) || null;
+    }
+    if (!target) {
+      const view = document.getElementById(`view-${currentView}`);
+      target = [currentView === 'budget' ? $('#month-label') : null, ...(view ? view.querySelectorAll('h1, h2') : []), $('#month-label')].find(canFocus) || null;
+      if (target && !target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+    }
+    if (target) target.focus();
+  }
   function toast(message, { action = null, onAction = null, ms = 5000 } = {}) {
     const el = $('#toast');
     clearTimeout(toastState.gone);
     el.innerHTML = `<span>${esc(message)}</span>${action ? `<button type="button">${esc(action)}</button>` : ''}`;
+    toastState.back = null;
     if (action) {
       el.querySelector('button').addEventListener('click', () => {
-        // Focus goes back to where it was before Tab reached the toast.
-        const back = el.contains(document.activeElement) ? toastState.back : null;
+        const back = toastState.back;
         hideToast();
         onAction();
-        if (back && back.isConnected && !back.closest('[inert], [hidden]')) back.focus();
+        // Unless the action moved focus itself, it goes back to where it was before the toast
+        // (drawn anew by the action, as Undo does), else to the page's heading: never to nothing.
+        const now = document.activeElement;
+        if (!now || now === document.body || el.contains(now)) focusAgain(back);
       });
     }
     el.classList.remove('show');

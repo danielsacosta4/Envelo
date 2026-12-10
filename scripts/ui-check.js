@@ -5635,6 +5635,40 @@ check('focus-clear-of-save-strip', async (page, ctx) => {
   });
 });
 
+// Review of I28: Undo from the toast puts focus back on the control that was changed (drawn anew),
+// or on the page heading, never on nothing.
+check('undo-returns-focus', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width === 1000) return;
+  const focused = () => page.evaluate(() => {
+    const a = document.activeElement;
+    return { body: !a || a === document.body, env: a && a.dataset ? a.dataset.env || null : null, inToast: !!(a && a.closest && a.closest('#toast')), what: a ? `${a.tagName}#${a.id}` : '' };
+  });
+  await withFakeSaves(page, (route) => coJson(route, { revision: 1, savedAt: new Date().toISOString() }), async () => {
+    // Keyboard: the changed Assigned field, then Tab to the toast's Undo and Enter.
+    const input = page.locator('#envelope-rows input[data-env]:visible').first();
+    const env = await input.getAttribute('data-env');
+    await input.fill('1.23');
+    await input.press('Enter');
+    await page.waitForSelector('#toast.show button', { timeout: 4000 });
+    await page.evaluate((id) => document.querySelector(`#envelope-rows input[data-env="${id}"]`).focus(), env);
+    await page.evaluate(() => document.querySelector('#toast button').focus());
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(200);
+    let f = await focused();
+    if (f.env !== env) throw new Error(`after Undo from the keyboard focus is on ${f.body ? 'nothing (body)' : f.what}, not the Assigned field that was restored`);
+    // Mouse: Undo clicked with nothing focused before.
+    await page.waitForTimeout(400);
+    await input.fill('3.45');
+    await input.press('Enter');
+    await page.waitForSelector('#toast.show button', { timeout: 4000 });
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    await page.click('#toast button');
+    await page.waitForTimeout(200);
+    f = await focused();
+    if (f.body || f.inToast) throw new Error(`after Undo with the mouse focus is on ${f.body ? 'nothing (body)' : 'the faded toast'}`);
+  });
+});
+
 // ---- runner ----
 
 // 0.4.1 CSS-STUDIO: every text input shows a focus indicator (outline, ring or border change) that stands
