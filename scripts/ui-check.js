@@ -1876,6 +1876,11 @@ check('company-states', async (page, ctx) => {
     await coState(page, 'error');
     const e = await page.evaluate(() => { const el = document.getElementById('co-alert'); return { shown: !el.hidden, text: el.textContent }; });
     if (!e.shown || !/could not be read/.test(e.text)) throw new Error(`load error alert: ${JSON.stringify(e)}`);
+    // Opening the page again asks again: a failure is never kept for the Company page.
+    st.financeStatus = 200;
+    await coOpen(page, 'budget');
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
   });
 });
 
@@ -2027,6 +2032,85 @@ check('company-sync-keeps-typing', async (page, ctx) => {
     const after = await typed();
     if (after.value !== '123.45' || after.env !== before.env || !after.attached) throw new Error(`the end of the sync wiped the typing: ${JSON.stringify(after)}`);
     await page.keyboard.press('Escape');
+  });
+});
+
+// Signing out stops the polling of a sync that runs on the server; signing in again polls only when
+// the new session's own status says a sync is running.
+check('company-poll-stops-on-sign-out', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  const me = await page.evaluate(async () => (await (await fetch('/api/me')).json()).user);
+  await withCompany(page, ctx, {}, async (st) => {
+    const auth = [
+      [(u) => u.pathname === '/api/logout', (route) => coJson(route, { ok: true })],
+      [(u) => u.pathname === '/api/login', (route) => coJson(route, { user: me })],
+    ];
+    for (const [m, h] of auth) await page.route(m, h);
+    const gets = () => st.requests.filter((q) => q.method === 'GET' && q.path === '/api/crm').length;
+    const waitMore = async (n, ms) => { const t0 = Date.now(); while (gets() <= n && Date.now() - t0 < ms) await page.waitForTimeout(100); return gets() > n; };
+    const signOut = async () => {
+      await page.evaluate(() => document.querySelector('[data-action="logout"]').click());
+      await page.waitForSelector('#auth:not([hidden])', { timeout: 4000 });
+    };
+    const signIn = async () => {
+      await page.fill('#auth-form input[name="email"]', me.email);
+      await page.fill('#auth-password', 'fictional-password-1');
+      await page.click('#auth-submit');
+      await page.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+      await coCrmShown(page, /Connected/);
+    };
+    try {
+      st.slowSync = true;
+      st.syncMs = 10 * 60 * 1000; // still running whenever it is asked
+      await coOpen(page, 'settings');
+      await coCrmShown(page, /Connected/);
+      await page.click('#crm-sync');
+      if (!await waitMore(gets(), 5000)) throw new Error('the running sync was not polled');
+      await signOut();
+      const n0 = gets();
+      await page.waitForTimeout(7000);
+      if (gets() !== n0) throw new Error(`${gets() - n0} GET /api/crm after signing out`);
+      // The new session's status says nothing runs: nothing polls.
+      st.crm = coStatus();
+      await signIn();
+      const n1 = gets();
+      await page.waitForTimeout(4000);
+      if (gets() !== n1) throw new Error(`${gets() - n1} GET /api/crm after signing in, with no sync running`);
+      // It does say a sync runs: that one is polled.
+      await signOut();
+      st.crm = coStatus({ running: true });
+      st.runningUntil = Date.now() + 10 * 60 * 1000;
+      await signIn();
+      if (!await waitMore(gets(), 5000)) throw new Error('a sync the new session reports as running is not polled');
+    } finally {
+      for (const [m, h] of auth) await page.unroute(m, h);
+    }
+  });
+});
+
+// An address being edited is never replaced by a status that arrives meanwhile.
+check('crm-url-edit-survives-poll', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  await withCompany(page, ctx, {}, async (st) => {
+    const gets = () => st.requests.filter((q) => q.method === 'GET' && q.path === '/api/crm').length;
+    st.slowSync = true;
+    st.syncMs = 10 * 60 * 1000;
+    await coOpen(page, 'settings');
+    await coCrmShown(page, /Connected/);
+    await page.click('#crm-sync');
+    await page.waitForFunction(() => /Syncing/.test(document.getElementById('crm-sync').textContent), null, { timeout: 4000 });
+    const EDIT = 'http://crm-novo.example.test:9090';
+    await page.fill('#crm-url', EDIT);
+    await page.press('#crm-url', 'Tab');
+    const focused = await page.evaluate(() => document.activeElement && document.activeElement.id);
+    if (focused !== 'crm-token') throw new Error(`Tab went to #${focused}, not the token`);
+    const n = gets();
+    const t0 = Date.now();
+    while (gets() === n && Date.now() - t0 < 5000) await page.waitForTimeout(100);
+    if (gets() === n) throw new Error('no poll within 5 s');
+    await page.waitForTimeout(200);
+    const value = await page.inputValue('#crm-url');
+    if (value !== EDIT) throw new Error(`a poll replaced the edited address with "${value}"`);
   });
 });
 

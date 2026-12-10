@@ -1868,6 +1868,7 @@
     window.scrollTo(0, 0);
     if (view === 'search') setTimeout(() => $('#search-q').focus(), 0);
     if (view === 'company') openCompany();
+    if (view === 'settings') crmSettingsOpened();
   }
 
   const envName = (id) => (budget.envelopes.find((e) => e.id === id) || {}).name || 'envelope';
@@ -2176,6 +2177,7 @@
       case 'close-dialog': { const d = btn.closest('dialog'); if (d) d.close(); break; }
       case 'more': $('#more-dialog').showModal(); break;
       case 'crm-sync': crmSync(); break;
+      case 'crm-check': pollCrmNow(); break;
       case 'crm-settings': openCrmSettings(); break;
       case 'crm-disconnect': openCrmDisconnect(); break;
       case 'crm-disconnect-confirm': crmDisconnect($('#crm-purge').checked); break;
@@ -3158,10 +3160,11 @@
   // resolves to the documents (those whose id can be saved on a transaction), to
   // null when no CRM is connected, and rejects when a request fails. `status` is a
   // GET /api/crm answer the caller has just had (the Company page): it is not
-  // asked for again.
+  // asked for again. A failure is kept a minute as "nothing" for the callers that
+  // pass no status (invoice suggestions); the Company page always asks again.
   const FINANCE_TTL = 5 * 60 * 1000; // loaded documents are refetched after this
   const FINANCE_OFF_TTL = 60 * 1000; // "not configured" is asked again after this
-  let financeCache = null; // { at, docs: array | null }
+  let financeCache = null; // { at, docs: array | null, failed?: true }
   let financeLoading = null;
   let financeGen = 0; // bumped on sign-out and invalidation: a late answer must not fill the cache
   // Forget what was loaded (after the CRM settings change, a sync, or signing out).
@@ -3175,8 +3178,9 @@
   function loadFinanceDocs({ force = false, status } = {}) {
     if (!F) return Promise.resolve(null);
     if (force) invalidateFinance();
-    // A remembered "not configured" does not count once the caller knows the CRM is connected.
-    if (financeCache && !financeCache.docs && status && status.configured) invalidateFinance();
+    // The Company page (it passes the status it has) does not take a remembered failure, nor a
+    // remembered "not configured" once it knows the CRM is connected.
+    if (financeCache && !financeCache.docs && status !== undefined && (financeCache.failed || (status && status.configured))) invalidateFinance();
     if (financeCache) {
       const age = Date.now() - financeCache.at;
       if (age < (financeCache.docs ? FINANCE_TTL : FINANCE_OFF_TTL)) return Promise.resolve(financeCache.docs);
@@ -3185,18 +3189,24 @@
       const gen = financeGen;
       const job = (async () => {
         let st = status;
-        if (st === undefined) {
-          try {
-            st = await api('GET', '/api/crm');
-          } catch (err) {
-            if (err.status !== 404) throw err;
-            st = null; // a server without the CRM connection
-          }
-        }
         let docs = null;
-        if (st && st.configured) {
-          const r = await api('GET', '/api/finance');
-          docs = Array.isArray(r && r.documents) ? r.documents.filter(usableDoc) : [];
+        try {
+          if (st === undefined) {
+            try {
+              st = await api('GET', '/api/crm');
+            } catch (err) {
+              if (err.status !== 404) throw err;
+              st = null; // a server without the CRM connection
+            }
+          }
+          if (st && st.configured) {
+            const r = await api('GET', '/api/finance');
+            docs = Array.isArray(r && r.documents) ? r.documents.filter(usableDoc) : [];
+          }
+        } catch (err) {
+          // Remembered for a minute as "nothing to offer"; this caller still gets the error.
+          if (gen === financeGen) financeCache = { at: Date.now(), docs: null, failed: true };
+          throw err;
         }
         if (gen !== financeGen) return account ? loadFinanceDocs() : null; // invalidated meanwhile: ask again
         financeCache = { at: Date.now(), docs };
@@ -4667,8 +4677,10 @@
   let crmBusy = ''; // 'save', 'sync' or 'disconnect' while that request runs
   let crmNote = ''; // a CRM request that failed (failed syncs are crm.lastError)
   let crmPoll = null; // the next status check while a sync runs on the server
-  let crmPollSince = 0; // when this round of checks started
+  let crmPollSpent = 0; // visible time spent checking this round (hidden time does not count)
+  let crmPollMark = 0; // when the current visible stretch of checking began, 0 when not counting
   let crmPollParked = false; // the tab was hidden: checks wait until it is visible again
+  let crmUrlEdited = false; // the address field was changed since the last save
   let crmGaveUp = false; // checked for 10 minutes; the sync goes on in the background
   let crmEpoch = 0; // bumped on sign-out: an answer meant for the previous session is dropped
   const CRM_POLL_MS = 3000;
@@ -4733,7 +4745,7 @@
     crmKnown = true;
     document.querySelectorAll('.nav-company').forEach((el) => { el.hidden = !crm.configured; });
     const field = $('#crm-url');
-    if (crm.url && document.activeElement !== field) field.value = String(crm.url).replace(/\/$/, '');
+    if (crm.url && !crmUrlEdited && document.activeElement !== field) field.value = String(crm.url).replace(/\/$/, '');
     if (!crm.configured) {
       invalidateFinance();
       co = { docs: null, error: '', loading: false };
@@ -4745,9 +4757,11 @@
     crmEpoch++;
     clearTimeout(crmPoll);
     crmPoll = null;
-    crmPollSince = 0;
+    crmPollSpent = 0;
+    crmPollMark = 0;
     crmPollParked = false;
     crmGaveUp = false;
+    crmUrlEdited = false;
     crm = { ...CRM_OFF };
     crmKnown = false;
     crmBusy = '';
@@ -4783,22 +4797,30 @@
   }
 
   // A long sync answers 202 and goes on in the background: ask every 3 seconds until it is
-  // done, not while the tab is hidden, and for 10 minutes at most.
+  // done, not while the tab is hidden, and for 10 minutes of visible time at most. Then the
+  // Settings card offers "Check again" (and opening Settings checks once).
+  const pollClock = () => crmPollSpent + (crmPollMark ? Date.now() - crmPollMark : 0);
+  function resetPollClock() {
+    crmPollSpent = 0;
+    crmPollMark = 0;
+  }
   function pollCrm(delay = CRM_POLL_MS) {
     clearTimeout(crmPoll);
-    if (!crmPollSince) crmPollSince = Date.now();
+    if (!crmPollMark && !document.hidden) crmPollMark = Date.now();
     crmPoll = setTimeout(pollCrmNow, delay);
   }
   async function pollCrmNow() {
+    clearTimeout(crmPoll);
     crmPoll = null;
     if (!account) return;
-    if (document.hidden) { crmPollParked = true; return; }
-    if (Date.now() - crmPollSince >= CRM_POLL_LIMIT) {
-      crmGaveUp = true;
-      crmPollSince = 0;
-      renderCrm();
+    if (document.hidden) {
+      // Hidden: stop the clock and wait for the page to be shown again.
+      if (crmPollMark) crmPollSpent += Date.now() - crmPollMark;
+      crmPollMark = 0;
+      crmPollParked = true;
       return;
     }
+    if (!crmPollMark && !crmGaveUp) crmPollMark = Date.now();
     const epoch = crmEpoch;
     let status = null;
     try {
@@ -4807,20 +4829,33 @@
       // Offline for a moment: ask again next time.
     }
     if (epoch !== crmEpoch || !account) return;
-    if (status) applyCrm(status);
+    if (status) applyCrm(status); // a finished sync clears crmGaveUp
     if (crm.running && crm.configured) {
-      if (!crmPoll && !crmGaveUp) pollCrm();
+      // Still running: give up after 10 minutes of looking, only ever after asking.
+      if (!crmGaveUp && pollClock() >= CRM_POLL_LIMIT) {
+        crmGaveUp = true;
+        resetPollClock();
+      }
+      if (crmGaveUp) {
+        clearTimeout(crmPoll);
+        crmPoll = null;
+      } else if (!crmPoll) pollCrm();
       renderCrm();
       return;
     }
-    crmPollSince = 0;
+    resetPollClock();
     await syncFinished();
   }
   document.addEventListener('visibilitychange', () => {
     if (document.hidden || !crmPollParked) return;
     crmPollParked = false;
-    if (account) pollCrm(0);
+    // Back on the page: ask straight away, before anything is given up.
+    if (account) pollCrmNow();
   });
+  // Opening Settings after giving up checks once more.
+  function crmSettingsOpened() {
+    if (crmGaveUp && crm.running && crm.configured && account) pollCrmNow();
+  }
   async function syncFinished() {
     invalidateFinance();
     renderCrm();
@@ -4832,7 +4867,7 @@
     crmBusy = 'sync';
     crmNote = '';
     crmGaveUp = false;
-    crmPollSince = 0;
+    resetPollClock();
     renderCrm();
     try {
       const res = await api('POST', '/api/crm/sync', {});
@@ -4865,6 +4900,7 @@
     if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.pathname !== '/' || u.search || u.hash) return null;
     return u.origin;
   }
+  $('#crm-url').addEventListener('input', () => { crmUrlEdited = true; });
   $('#crm-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     if (crmBusy) return;
@@ -4894,6 +4930,7 @@
     try {
       const status = await api('PUT', '/api/crm', { url, token });
       if (epoch !== crmEpoch) return;
+      crmUrlEdited = false;
       applyCrm(status);
       ok = true;
     } catch (err) {
@@ -4930,6 +4967,7 @@
     try {
       const status = await api('DELETE', `/api/crm${purge ? '?purge=1' : ''}`);
       if (epoch !== crmEpoch) return;
+      crmUrlEdited = false;
       applyCrm(status);
       invalidateFinance();
       crmNote = '';
@@ -4976,6 +5014,8 @@
     const on = crm.configured;
     const syncing = crmSyncing();
     $('#crm-sync').hidden = !on;
+    $('#crm-check').hidden = !(on && crmGaveUp && crm.running);
+    $('#crm-check').disabled = !!crmBusy;
     $('#crm-disconnect').hidden = !on;
     $('#crm-save').disabled = !!crmBusy;
     $('#crm-sync').disabled = !!crmBusy || syncing;
