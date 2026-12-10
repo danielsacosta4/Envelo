@@ -7774,7 +7774,8 @@ check('a11y-auth-switch', async (page, ctx) => {
 // Text contrast (A11Y-12, VS-11, A11Y-11, VIS-9) on every page, plus the recap, and the non-text
 // colours: partly funded bars (A11Y-13), chart series (VS-13) and the recap banner's ×.
 const a11yTextScan = () => {
-  const parse = (c) => { const m = c.match(/[\d.]+/g).map(Number); return { r: m[0], g: m[1], b: m[2], a: m.length > 3 ? m[3] : 1 }; };
+  // color-mix() comes back as color(srgb r g b / a) with channels from 0 to 1.
+  const parse = (c) => { const m = c.match(/[\d.]+/g).map(Number); const k = /^color\(/.test(c) ? 255 : 1; return { r: m[0] * k, g: m[1] * k, b: m[2] * k, a: m.length > 3 ? m[3] : 1 }; };
   const over = (f, b) => ({ r: f.r * f.a + b.r * (1 - f.a), g: f.g * f.a + b.g * (1 - f.a), b: f.b * f.a + b.b * (1 - f.a), a: 1 });
   const lum = (c) => [c.r, c.g, c.b].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0);
   const ratio = (a, b) => { const x = lum(a); const y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };

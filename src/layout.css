@@ -352,8 +352,9 @@
 :root[data-style="studio"] .chart-svg:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 /* VIS-10: the Reports table fits on desktop: the envelope names wrap instead of widening the table. */
 #report .report-table :is(td, th):first-child { white-space: normal; min-width: 12ch; overflow-wrap: anywhere; }
-/* A11Y-11 (VIS-9): the recap banner's × keeps dark ink on the yellow in the dark theme too. */
-#recap-banner .icon { color: #161616; }
+/* A11Y-11 (VIS-9): Classic's recap banner × keeps dark ink on the yellow in the dark theme too
+   (Studio's banner follows the theme and its × follows the text, studio.css). */
+:root[data-style="classic"] #recap-banner .icon { color: #161616; }
 /* A11Y-12 (VS-11): Classic small text at 4.5:1 on every light row tint; the dark theme keeps its colours. */
 :root[data-style="classic"] .stamp.done { color: #17744a; }
 :root[data-style="classic"] .stamp.over { color: #b8281a; }
