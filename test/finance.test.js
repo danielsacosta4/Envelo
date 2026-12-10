@@ -1998,3 +1998,29 @@ test('ivaPeriod: a "still carrying" credit used up stays listed with its mark (I
   assert.deepEqual(F.ivaPeriod(oldCreditDocs(), { period: 'quarter', today: '2027-03-10', creditMarks: { [FEB_2026]: 'refunded' } }),
     F.ivaPeriod(oldCreditDocs(), { period: 'quarter', today: '2027-03-10' }));
 });
+
+test('credit notes: a linked bill takes its supplier\'s open credit notes before the bills not linked (m2)', () => {
+  // The review's case: FC 26/2 was paid as 500.00 less the credit note (-300.00) and linked;
+  // FC 26/1 came later from the CRM, is overdue, and so sorts first. It is still owed in full.
+  const sup = { name: 'Fornecedor Alfa Lda', nif: '509111222', country: 'PT' };
+  const docs = [
+    doc('purchase_invoice', '2026-11-02', [{ rate: 0, base: 100000 }], { id: 'm:A', number: 'FC 26/1', party: sup, due_date: '2026-11-30' }),
+    doc('purchase_credit_note', '2026-11-10', [{ rate: 0, base: 20000 }], { id: 'm:NC', number: 'NCF 26/1', party: sup, due_date: null }),
+    doc('purchase_invoice', '2026-11-20', [{ rate: 0, base: 50000 }], { id: 'm:B', number: 'FC 26/2', party: sup, due_date: '2026-12-20' }),
+  ];
+  const today = '2026-12-05';
+  const linkedDocIds = new Set(['m:B']);
+  const bills = F.billsToPay(docs, today, { linkedDocIds });
+  assert.deepEqual([bills.total, bills.overdueTotal, bills.rows.map((r) => [r.number, r.outstanding]), bills.credited, bills.leftover],
+    [100000, 100000, [['FC 26/1', 100000]], 0, []]);
+  // The forecast pays the 1,000.00 too.
+  const f = F.forecast(forecastBudget(), docs, { days: 30, today, linkedDocIds });
+  const base = F.forecast(forecastBudget(), [], { days: 30, today });
+  assert.equal(f.points[f.points.length - 1].balance, base.points[base.points.length - 1].balance - 100000);
+  // And the bank matcher: 1,000.00 is FC 26/1 in full; 800.00 is not "less credit note".
+  const matcher = F.invoiceMatcher(docs, { today });
+  assert.deepEqual(matcher({ date: '2026-12-06', amount: -100000, payee: 'TRF FORNECEDOR ALFA' }, { linkedDocIds }).map((m) => [m.number, m.reason.split(',')[0]]), [['FC 26/1', 'exact amount']]);
+  assert.ok(!matcher({ date: '2026-12-06', amount: -80000, payee: 'TRF FORNECEDOR ALFA' }, { linkedDocIds }).some((m) => /less credit note/.test(m.reason)));
+  // Nothing linked: as before, the note comes off the overdue FC 26/1.
+  assert.deepEqual(F.billsToPay(docs, today).rows.map((r) => [r.number, r.outstanding]), [['FC 26/1', 80000], ['FC 26/2', 50000]]);
+});

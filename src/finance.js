@@ -128,7 +128,8 @@
   // the same order.
   //
   // A linked bill is paid, but it still takes its supplier's open credit notes
-  // (in that order) before it is left out (I1): the payment may have been the
+  // (before the bills not linked, then in that order) before it is left out
+  // (I1, m2): the payment may have been the
   // bill less the note, so the note is not moved on to the next bill, and Bills
   // to pay errs high. Such rows are marked `_linked`. A linked sales invoice is
   // simply left out (its client's notes go to the next one: Owed to you errs low).
@@ -164,9 +165,11 @@
 
   function openRows(docs, kind, today, linked) {
     const { rows, credits } = openDocs(docs, kind, today, linked);
+    // Linked bills take their supplier's credit first (m2): it may have gone into their payment.
+    const takers = [...rows.filter((r) => r._linked), ...rows.filter((r) => !r._linked)];
     let credited = 0;
     for (const c of credits) {
-      for (const r of rows) {
+      for (const r of takers) {
         if (c.left <= 0) break;
         if (r.outstanding <= 0 || !sameParty(c.d.party, r.party)) continue;
         const used = Math.min(c.left, r.outstanding);
@@ -885,7 +888,8 @@
       for (const c of n.plan) {
         if (linked && linked.has(c.d.id)) continue;
         let rest = c.open;
-        for (const r of c.rows) {
+        const takers = absorbs && linked ? [...c.rows.filter((r) => linked.has(r.d.id)), ...c.rows.filter((r) => !linked.has(r.d.id))] : c.rows;
+        for (const r of takers) {
           if (rest <= 0) break;
           if (linked && linked.has(r.d.id) && !absorbs) continue;
           const was = out.get(r) || { left: r.outstanding, notes: [] };
