@@ -7611,6 +7611,30 @@ check('a11y-shortcuts-setting', async (page, ctx) => {
   }
 });
 
+// A11Y-16: the sign-in / create-account switch is two buttons that say which is chosen (not
+// half-made tabs).
+check('a11y-auth-switch', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const context = await page.context().browser().newContext({ viewport: { width: 900, height: 800 } });
+  try {
+    const p = await context.newPage();
+    await p.goto(new URL(page.url()).origin + '/');
+    await p.waitForSelector('#auth:not([hidden])', { timeout: 5000 });
+    const read = () => p.evaluate(() => ({
+      tablist: !!document.querySelector('.auth-tabs[role="tablist"], .auth-tabs [role="tab"]'),
+      pressed: [...document.querySelectorAll('.auth-tabs [data-auth-mode]')].map((b) => `${b.dataset.authMode}:${b.getAttribute('aria-pressed')}`).join(' '),
+    }));
+    let r = await read();
+    if (r.tablist) throw new Error('the switch still says tablist/tab');
+    if (r.pressed !== 'login:true register:false') throw new Error(`at first: ${r.pressed}`);
+    await p.click('.auth-tabs [data-auth-mode="register"]');
+    r = await read();
+    if (r.pressed !== 'login:false register:true') throw new Error(`after Create account: ${r.pressed}`);
+  } finally {
+    await context.close();
+  }
+});
+
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
   const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });

@@ -30,9 +30,9 @@
   <section id="auth" class="auth" hidden>
     <form id="auth-form" class="auth-card" autocomplete="on">
       <div class="auth-brand"><img src="src/brand/logo.svg" alt="" width="54" height="54"><span>Envelo</span></div>
-      <div class="auth-tabs" role="tablist">
-        <button type="button" class="active" data-auth-mode="login" role="tab">Sign in</button>
-        <button type="button" data-auth-mode="register" role="tab">Create account</button>
+      <div class="auth-tabs" role="group" aria-label="Sign in or create an account">
+        <button type="button" class="active" data-auth-mode="login" aria-pressed="true">Sign in</button>
+        <button type="button" data-auth-mode="register" aria-pressed="false">Create account</button>
       </div>
       <p id="auth-message" class="auth-message" role="alert" hidden></p>
       <div id="auth-fields" class="stack">

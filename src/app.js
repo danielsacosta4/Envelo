@@ -2379,6 +2379,10 @@
     if (step === 'code') setTimeout(() => $('#auth-code').focus(), 0);
     if (step === 'newpass') setTimeout(() => $('#auth-newpass').focus(), 0);
   }
+  // A11Y-16: the two buttons say which one is chosen; aria-pressed follows the .active class
+  // wherever the mode is switched (here, an invite link, signing out).
+  const syncAuthPressed = () => document.querySelectorAll('[data-auth-mode]').forEach((b) => b.setAttribute('aria-pressed', String(b.classList.contains('active'))));
+  new MutationObserver(syncAuthPressed).observe(document.querySelector('.auth-tabs'), { subtree: true, attributes: true, attributeFilter: ['class'] });
   document.querySelectorAll('[data-auth-mode]').forEach((btn) => {
     btn.addEventListener('click', () => {
       authMode = btn.dataset.authMode;
