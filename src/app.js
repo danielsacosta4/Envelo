@@ -2235,6 +2235,8 @@
       forgetCachedData();
     }
     account = null;
+    clearTimeout(keepTimer); // the 5 s copy check belongs to the session that ended
+    keepTimer = null;
     invalidateFinance();
     stopLive();
     shares = { outgoing: [], incoming: [] };
@@ -2421,6 +2423,8 @@
   }
   // This tab moves to a new id, and its copy with it: stored under the new key, and the old key
   // released if it still holds what this tab stored there (otherwise it is the other tab's).
+  // Signed out meanwhile (its session ended), the copy it holds moves as it is, under the email
+  // it belongs to, so the other tab cannot write over it and signing in again here still sends it.
   function newTabId() {
     const last = pendingLast;
     tabId = (globalThis.crypto && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
@@ -2428,6 +2432,18 @@
     pendingLast = null;
     if (last) pendingTaken = pendingTaken.concat({ key: last.key, text: last.text });
     if (dirty && account) keepPending();
+    else if (pendingInTab) {
+      const moved = { key: pendingInTab.key.replace(/#[^#]*$/, `#${tabId}`), text: pendingInTab.text };
+      const taken = pendingTaken;
+      pendingInTab = moved;
+      pendingChain = pendingChain.then(() => storePending(moved.key, moved.text)).then(async (ok) => {
+        if (ok && taken.length) {
+          if (pendingTaken === taken) pendingTaken = [];
+          await releaseCopies(taken);
+        }
+        return ok;
+      }).catch(() => false);
+    }
   }
   // How this tab tells which tabs are open: 'locks', 'channel' or null (it cannot).
   const tabClaim = (async () => {
@@ -2614,9 +2630,12 @@
     pendingChain = pendingChain.then(() => deleteStored(key)).then(() => releaseCopies(taken)).then(() => true, () => true);
     return pendingChain;
   }
-  // Every copy of this person on the device (signing out, deleting the account).
+  // Every copy of this person on the device (signing out, deleting the account). The 5 s check
+  // stops first, so it cannot store the copy again before the sign-in screen shows.
   function dropPending() {
     const prefix = pendingPrefix();
+    clearTimeout(keepTimer);
+    keepTimer = null;
     forgetOwnPending();
     pendingTaken = [];
     pendingChain = pendingChain.then(async () => {

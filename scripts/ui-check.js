@@ -6222,6 +6222,70 @@ check('duplicate-tab-keeps-originals-edit', async (page, ctx, mode = {}) => {
   }
 });
 
+// APP-CORE fix-4 review (P1, plain http): the same, but the duplicate's session ends (a save
+// answered 401, the sign-in screen) before the original answers and the duplicate moves to an id
+// of its own. Its unsent edit moves with it, so the original cannot write over it: signing in
+// again in the duplicate opens it, and it is still there once both are closed.
+check('duplicate-tab-signed-out-keeps-edit', async (page, ctx, mode = {}) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const t = await ownTabs(page, 'dup401', mode);
+  try {
+    const A = await t.open({ failing: true });
+    await t.set(A, 'Groceries', '111');
+    await A.waitForTimeout(1200);
+    const id = await A.evaluate(() => sessionStorage.getItem('envelo.tab'));
+    const t0 = Date.now();
+    await busy(A, 9000);
+    const D = await t.open({ failing: true, init: `try { sessionStorage.setItem('envelo.tab', ${JSON.stringify(id)}); } catch (e) { /* blocked */ }` });
+    await t.set(D, 'Eating out', '555');
+    await D.waitForTimeout(1500);
+    await D.unroute('**/api/budget');
+    await D.route('**/api/budget', (r) => (r.request().method() === 'PUT' ? r.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"Not signed in."}' }) : r.continue()));
+    await D.evaluate(() => window.dispatchEvent(new Event('online')));
+    await D.waitForSelector('#auth:not([hidden])', { timeout: 9000 }).catch(() => { throw new Error('the duplicate did not show the sign-in screen after a 401'); });
+    // The original answers again (the duplicate moves) and retries its own failing save.
+    await D.waitForTimeout(Math.max(0, 9500 - (Date.now() - t0)) + 6000);
+    await D.unroute('**/api/budget');
+    await t.failPuts(D);
+    await D.fill('#auth-form input[name="email"]', t.u.email);
+    await D.fill('#auth-password', 'fictional-password-1');
+    await D.click('#auth-submit');
+    await D.waitForSelector('#app:not([hidden])', { timeout: 9000 });
+    await D.waitForTimeout(1500);
+    if (await t.value(D, 'Eating out') !== '555.00') throw new Error(`signed in again, the duplicate shows Eating out ${await t.value(D, 'Eating out')}, not its unsent 555.00`);
+    await t.closeFailing(A);
+    await t.closeFailing(D);
+    const Q = await t.open();
+    if (await t.value(Q, 'Eating out') !== '555.00' && !await t.holding(Q, 'Eating out', 55500)) throw new Error(`once both are closed, the next tab shows Eating out ${await t.value(Q, 'Eating out')} and no copy holds the duplicate's 555.00`);
+  } finally {
+    await t.context.close();
+  }
+});
+
+// APP-CORE fix-4 review (P2): signing out while a refused save waits leaves no copy on the device,
+// even when the 5 s copy check comes due while signing out is still under way (the cache cleanup,
+// slowed down here).
+check('sign-out-stops-copy-check', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const t = await ownTabs(page, 'signout');
+  try {
+    const A = await t.open();
+    await A.route('**/api/budget', (r) => (r.request().method() === 'PUT' ? r.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Fictional refusal.' }) }) : r.continue()));
+    await t.set(A, 'Groceries', '222');
+    await A.waitForTimeout(1500);
+    if (!await t.holding(A, 'Groceries', 22200)) throw new Error('fixture: the refused change is in no copy');
+    await A.waitForTimeout(2000);
+    await A.evaluate(() => { if (window.caches) { const keys = caches.keys.bind(caches); caches.keys = () => new Promise((r) => setTimeout(() => r(keys()), 6000)); } });
+    await A.evaluate(() => document.querySelector('[data-action="logout"]').click());
+    await A.waitForSelector('#auth:not([hidden])', { timeout: 15000 });
+    await A.waitForTimeout(6500);
+    const n = await t.holding(A, 'Groceries', 22200);
+    if (n) throw new Error(`after signing out, ${n} copy(ies) on the device still hold the refused change`);
+  } finally {
+    await t.context.close();
+  }
+});
+
 // Re-review of I7 (plain http): a tab waiting on its own version choice is busy while a new tab
 // opens, takes its copy and gets "Take the latest version". The waiting tab sends nothing until a
 // version is picked, so it must store its changes on the device again by itself.
@@ -6284,7 +6348,7 @@ check('failed-lock-claim-leaves-open-tabs-copy', async (page, ctx) => {
 // The checks on copies of unsent changes again, without Web Locks (plain http).
 for (const name of ['offline-reload-no-false-conflict', 'two-tabs-keep-unsent-copy', 'late-save-answer-after-sign-out',
   'opening-tab-leaves-open-tabs-copy', 'take-latest-in-new-tab-keeps-open-tabs-copy', 'closed-tab-leaves-no-stale-copy',
-  'reloaded-tab-opens-own-copy', 'reload-after-failed-save-leaves-no-copy', 'duplicate-tab-keeps-originals-edit',
+  'reloaded-tab-opens-own-copy', 'reload-after-failed-save-leaves-no-copy', 'duplicate-tab-keeps-originals-edit', 'duplicate-tab-signed-out-keeps-edit',
   'waiting-tab-stores-copy-again']) {
   const { fn } = checks.find((c) => c.name === name);
   check(`${name}-nolocks`, (page, ctx) => fn(page, ctx, { noLocks: true }));
