@@ -139,7 +139,10 @@ button:focus-visible, .btn:focus-visible { outline: var(--bw) solid var(--yellow
 :root[data-style="classic"] .fab:focus-visible { box-shadow: 0 0 0 2px #fff, calc(var(--shadow-x) * 1.5) calc(var(--shadow-y) * 1.5) 0 #161616; outline-color: #161616; }
 :root[data-style="classic"] .recap-banner :is(button, a):focus-visible { outline-color: #fff; }
 /* Inside scrolling boxes the ring sits inside the control, so the box cannot clip it. */
-:root[data-style="classic"] .table-wrap :is(button, a, input, select):focus-visible { outline-offset: -2px; box-shadow: inset 0 0 0 4px #fff; outline-color: #161616; }
+:root[data-style="classic"] .table-wrap :is(button, a, input, select, [tabindex="-1"]):focus-visible { outline-offset: -2px; box-shadow: inset 0 0 0 4px #fff; outline-color: #161616; }
+/* Tables, lists and headings that the app focuses itself (tabindex="-1", e.g. after a delete) show a ring
+   only when the focus came from the keyboard. Each style draws that ring (Classic above, Studio in studio.css). */
+[tabindex="-1"]:focus:not(:focus-visible) { outline: none; }
 .stack { display: flex; flex-direction: column; gap: 12px; }
 .stack > .btn, .stack > .row, .danger-zone > .btn { align-self: flex-start; }
 .drawer .stack > .row, #tx-form > .row { align-self: stretch; }

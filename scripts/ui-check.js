@@ -4121,6 +4121,73 @@ check('delete-hold-enter-once', async (page, ctx) => {
   }
 });
 
+// Tables and headings the app focuses itself (tabindex="-1") show no ring after a mouse action, and
+// the style's own ring from the keyboard: Studio's coral --focus-c, Classic's white-and-ink ring.
+// In the register's scrolling box the ring sits inside the table's edge so the box cannot clip it.
+check('code-focus-ring', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width !== 1440) return;
+  const ring = (sel) => page.evaluate((s) => {
+    const el = document.querySelector(s);
+    if (!el) return null;
+    if (!el.hasAttribute('tabindex')) el.tabIndex = -1;
+    el.blur();
+    el.focus({ preventScroll: true }); // as the app does after a delete
+    const cs = getComputedStyle(el);
+    const probe = document.createElement('i');
+    probe.style.color = 'var(--focus-c, #000)';
+    document.body.appendChild(probe);
+    const focusC = getComputedStyle(probe).color;
+    probe.remove();
+    return { tag: el.tagName, focused: document.activeElement === el, fv: el.matches(':focus-visible'), style: cs.outlineStyle, w: parseFloat(cs.outlineWidth),
+      color: cs.outlineColor, offset: parseFloat(cs.outlineOffset), shadow: cs.boxShadow, focusC };
+  }, sel);
+  const keyboardRing = (r, what, inside) => {
+    const bad = (why) => new Error(`${ctx.style}/${ctx.theme} ${what}, from the keyboard: ${why} (${JSON.stringify(r)})`);
+    if (!r || !r.focused || !r.fv) throw bad('not focused, or not :focus-visible');
+    if (r.style !== 'solid' || r.w < 2) throw bad('no 2px solid ring');
+    if (ctx.style === 'studio' && r.color !== r.focusC) throw bad(`the ring is ${r.color}, not Studio's ${r.focusC}`);
+    if (ctx.style === 'classic' && !/rgb\(22, 22, 22\)/.test(r.shadow + r.color)) throw bad("no ink in Classic's ring");
+    if (inside && r.offset > -2) throw bad(`the ring sits outside the scrolling box's table (offset ${r.offset}px)`);
+  };
+  const noRing = (r, what) => {
+    if (!r || !r.focused) throw new Error(`${ctx.style}/${ctx.theme} ${what}: not focused (${JSON.stringify(r)})`);
+    if (r.style !== 'none' && r.w > 0) throw new Error(`${ctx.style}/${ctx.theme} ${what}, after a mouse action: a ${r.style} ${r.w}px ${r.color} ring shows`);
+  };
+  // The envelope table (focused when no envelope is left to focus), after a click on a button that then goes away.
+  await page.evaluate(() => {
+    const b = document.createElement('button');
+    b.id = 'code-focus-click'; b.textContent = 'Fictional button';
+    b.style.cssText = 'position:fixed;top:8px;left:300px;z-index:99999';
+    b.addEventListener('click', () => b.remove());
+    document.body.appendChild(b);
+  });
+  await page.click('#code-focus-click');
+  noRing(await ring('#envelope-rows'), 'the envelope table');
+  await page.keyboard.press('Shift');
+  keyboardRing(await ring('#envelope-rows'), 'the envelope table', false);
+  // The register's table, after deleting its last transaction with the mouse (the account's starting
+  // balance and one more).
+  const mock = await openBigAccount(page, 1);
+  try {
+    for (let ids = await registerDeleteIds(page), n = 0; ids.length; ids = await registerDeleteIds(page), n++) {
+      if (n > 4) throw new Error(`the register still has ${ids.length} rows after 5 deletes`);
+      await page.click(`#register-rows [data-action="delete-tx"][data-id="${ids[0]}"]`);
+      await page.waitForFunction((x) => !document.querySelector(`#register-rows [data-action="delete-tx"][data-id="${x}"]`), ids[0], { timeout: 3000 });
+      await page.waitForTimeout(100);
+    }
+    const got = await page.evaluate(() => {
+      const el = document.activeElement; const cs = getComputedStyle(el);
+      return { tag: el.tagName, inRegister: !!el.querySelector('#register-rows'), style: cs.outlineStyle, w: parseFloat(cs.outlineWidth), color: cs.outlineColor };
+    });
+    if (got.tag !== 'TABLE' || !got.inRegister) throw new Error(`${ctx.style}/${ctx.theme} after deleting the last transaction, focus is on ${got.tag}, not the register's table`);
+    if (got.style !== 'none' && got.w > 0) throw new Error(`${ctx.style}/${ctx.theme} the register's table, after a mouse delete: a ${got.style} ${got.w}px ${got.color} ring shows`);
+    await page.keyboard.press('Shift');
+    keyboardRing(await ring('.table-wrap table:has(#register-rows)'), "the register's table", true);
+  } finally {
+    await mock.done();
+  }
+});
+
 // I12: accepting a suggestion takes its document away from other rows that suggested it too, and
 // unlinking gives it back, even though only the affected rows are matched again.
 check('csv-accept-updates-other-rows', async (page, ctx) => {

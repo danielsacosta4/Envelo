@@ -177,6 +177,10 @@
 :root[data-style="studio"] .icon:hover { background: var(--card-2); }
 :root[data-style="studio"] button:focus-visible, :root[data-style="studio"] .btn:focus-visible, :root[data-style="studio"] summary:focus-visible,
 :root[data-style="studio"] a:focus-visible, :root[data-style="studio"] .file-btn:focus-within { outline: var(--focus-ring); outline-offset: 2px; }
+/* Tables, lists and headings the app focuses itself (tabindex="-1") get the same ring from the keyboard,
+   inside the edge in a scrolling table box so the box cannot clip it. */
+:root[data-style="studio"] [tabindex="-1"]:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+:root[data-style="studio"] .table-wrap [tabindex="-1"]:focus-visible { outline-offset: -2px; }
 /* On the coral Ready to Assign card a coral ring would vanish: ink instead (5.8:1 on coral, light and
    dark). Over-assigned the card is plain again, and the overspent line sits on the card colour:
    both keep the coral ring (3.1:1 on white, 5.5:1 on the dark card). */
