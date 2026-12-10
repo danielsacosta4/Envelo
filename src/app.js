@@ -3850,8 +3850,10 @@
     if (!csv.docPicks) csv.docPicks = new Map();
     const pickKey = (t) => `${C.dupKey(t)}|${t.occurrence || 0}`;
     { const n = new Map(); for (const t of marked) { const k = C.dupKey(t); t.occurrence = n.get(k) || 0; n.set(k, t.occurrence + 1); } }
+    // pickId is the bank's own row (its payee before rules or an accepted invoice rename it): every
+    // reader and writer of csv.picks and csv.docPicks uses it.
     for (const t of marked) t.pickId = pickKey(t);
-    for (const t of marked) if (csv.picks.has(pickKey(t))) t.envelopeId = csv.picks.get(pickKey(t));
+    for (const t of marked) if (csv.picks.has(t.pickId)) t.envelopeId = csv.picks.get(t.pickId);
     const fresh = marked.filter((t) => !t.duplicate);
     // Rows that mirror a transaction in another account are a transfer.
     if (onBudget) {
@@ -3958,7 +3960,7 @@
       const row = csv.rows[Number(sel.dataset.csvEnv)];
       const wasTransfer = row.envelopeId === '__transfer';
       row.envelopeId = sel.value;
-      csv.picks.set(`${C.dupKey(row)}|${row.occurrence || 0}`, sel.value);
+      csv.picks.set(row.pickId, sel.value);
       // A transfer between own accounts is not an invoice payment: drop any link.
       let freed = [];
       if (sel.value === '__transfer' && csv.docPicks.has(row.pickId)) {

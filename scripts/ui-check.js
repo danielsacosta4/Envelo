@@ -4036,6 +4036,56 @@ check('csv-accept-updates-other-rows', async (page, ctx) => {
   }
 });
 
+// Bank import: an envelope pick on a row that Accept or a payee rule renamed survives a change of
+// date format (as of columns or decimals). It was stored under the row's new name and looked up under
+// the bank's, so "Don't import" quietly went back and the row was imported. Saves are captured.
+check('csv-pick-kept-after-rename', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  await page.route('**/api/budget', async (r) => {
+    if (r.request().method() !== 'GET') return r.fallback();
+    const res = await r.fetch();
+    const body = await res.json();
+    body.budget.payeeRules = [...(body.budget.payeeRules || []), { id: 'rule-pick-check', match: 'contains', text: 'LOJA RENOMEAR', rename: 'Loja Renomeada', envelopeId: null }];
+    return r.fulfill({ response: res, body: JSON.stringify(body) });
+  });
+  // Day and month alike, so DD-MM-YYYY and MM-DD-YYYY read the same dates.
+  const year = new Date().getFullYear();
+  const csvText = ['Date,Description,Amount', 'TRF CLIENTE EXEMPLO LDA,1230.00', 'COMPRA LOJA RENOMEAR 4411,-12.50', 'Mercado Controlo,-7.25', 'Padaria Teste,-3.50']
+    .map((l, i) => (i ? `01/01/${year},${l}` : l)).join('\n') + '\n';
+  const picks = () => page.$$eval('#csv-dialog select[data-csv-env]', (els) => els.map((s) => s.value));
+  const payees = () => page.$$eval('#csv-dialog .csv-preview tbody tr', (trs) => trs.map((tr) => (tr.children[1].firstChild ? tr.children[1].firstChild.nodeValue.trim() : '')));
+  try {
+    await page.reload();
+    await page.waitForSelector('[data-view="budget"]', { state: 'attached' });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => document.querySelector('[data-action="bank-import"]').click());
+    await page.waitForSelector('#csv-dialog[open] #csv-file', { state: 'attached', timeout: 3000 });
+    await page.setInputFiles('#csv-file', { name: 'extrato.csv', mimeType: 'text/csv', buffer: Buffer.from(csvText) });
+    await page.waitForSelector('#csv-dialog .inv-slot[data-inv="0"] .inv-suggest', { timeout: 5000 });
+    // Row 1 takes the invoice's client name (Accept); row 2 has the rule's name; row 3 keeps the bank's.
+    await page.click('#csv-dialog .inv-slot[data-inv="0"] button');
+    const names = await payees();
+    if (names[0] !== 'Cliente Exemplo Lda' || names[1] !== 'Loja Renomeada' || names[2] !== 'Mercado Controlo') throw new Error(`fixture: payees ${JSON.stringify(names)}`);
+    for (const i of [0, 1, 2]) await page.selectOption(`#csv-dialog select[data-csv-env="${i}"]`, '__skip');
+    const fmt = await page.$eval('#csv-datefmt', (s) => s.value);
+    const other = fmt === 'MM-DD-YYYY' ? 'DD-MM-YYYY' : 'MM-DD-YYYY';
+    await page.selectOption('#csv-datefmt', other);
+    const after = await picks();
+    if (after.length !== 4 || after.slice(0, 3).some((v) => v !== '__skip')) throw new Error(`after changing the date format to ${other}, the picks are ${JSON.stringify(after)} (expected "Don't import" on the first three)`);
+    if (!(await page.$('#csv-dialog .inv-slot[data-inv="0"] .inv-suggest.linked'))) throw new Error('after changing the date format, row 1 is no longer linked to its invoice');
+    // The import leaves those three rows out.
+    await page.click('#csv-go');
+    await page.waitForFunction(() => !document.querySelector('#csv-dialog[open]'), null, { timeout: 3000 });
+    const saved = await waitSaved(mock, (b) => b.transactions.some((t) => t.payee === 'Padaria Teste' && t.amount === -350));
+    const day = `${year}-01-01`;
+    const wrong = saved.transactions.filter((t) => t.date === day && ['Cliente Exemplo Lda', 'Loja Renomeada', 'Mercado Controlo'].includes(t.payee));
+    if (wrong.length) throw new Error(`rows marked "Don't import" were imported: ${wrong.map((t) => t.payee).join(', ')}`);
+  } finally {
+    await mock.done();
+  }
+});
+
 // ---- 0.4.1: budget (APP-BUDGET) ----
 // Before a mock is undone: the last change's save has reached it (a later one would reach the server).
 const savedToMock = (page) => page.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent), null, { timeout: 4000 }).catch(() => {});
