@@ -8994,15 +8994,47 @@ check('csv-invoice-net-of-credit-note', async (page, ctx) => {
     await page.waitForSelector('#csv-dialog[open] #csv-file', { state: 'attached', timeout: 3000 });
     await page.setInputFiles('#csv-file', { name: 'extrato.csv', mimeType: 'text/csv', buffer: Buffer.from(csvText) });
     await page.waitForSelector('#csv-dialog .inv-slot[data-inv="0"] .inv-suggest', { timeout: 3000 });
-    await page.waitForTimeout(200);
-    if (await hints() !== 'suggest FT 26/284,,suggest FT 26/284') throw new Error(`before: ${await hints()}`);
+    // The rows' hints as wanted, within 3 s.
+    const expect = async (want, what) => {
+      const until = Date.now() + 3000;
+      let got = await hints();
+      while (got !== want && Date.now() < until) { await page.waitForTimeout(50); got = await hints(); }
+      if (got !== want) throw new Error(`${what}: ${got}`);
+    };
+    await expect('suggest FT 26/284,,suggest FT 26/284', 'before');
     await page.click('#csv-dialog .inv-slot[data-inv="0"] button');
-    if (await hints() !== 'linked FT 26/284,suggest FT 26/290,') throw new Error(`after taking FT 26/284 in full: ${await hints()}`);
+    await expect('linked FT 26/284,suggest FT 26/290,', 'after taking FT 26/284 in full');
     await page.click('#csv-dialog .inv-slot[data-inv="0"] button'); // Unlink
-    if (await hints() !== 'suggest FT 26/284,,suggest FT 26/284') throw new Error(`after unlinking: ${await hints()}`);
+    await expect('suggest FT 26/284,,suggest FT 26/284', 'after unlinking');
   } finally {
     await mock.done();
   }
+});
+
+// PERF-12: a choice on the Company page (Profit by quarter, IVA by month) draws what it changes and
+// leaves the document tables as they are (0.4.1 put every open document in again, twice on opening).
+check('company-draws-once', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  await withCompany(page, ctx, {}, async () => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    await page.evaluate(() => {
+      window.__coWrites = { owed: 0, bills: 0 };
+      for (const key of ['owed', 'bills']) {
+        new MutationObserver((list) => { window.__coWrites[key] += list.length; })
+          .observe(document.getElementById(`co-${key}-table`), { childList: true, subtree: true, characterData: true });
+      }
+    });
+    const before = await page.evaluate(() => ({ profit: document.getElementById('co-profit-table').innerHTML, iva: document.getElementById('co-iva-period').textContent }));
+    await page.click('#co-profit [data-action="co-profit-by"][data-by="quarter"]');
+    await page.waitForFunction((html) => document.getElementById('co-profit-table').innerHTML !== html, before.profit, { timeout: 3000 })
+      .catch(() => { throw new Error('Quarters did not draw the Profit table again'); });
+    await page.click('[data-action="co-iva-period"][data-period="month"]');
+    await page.waitForFunction((text) => document.getElementById('co-iva-period').textContent !== text, before.iva, { timeout: 3000 })
+      .catch(() => { throw new Error('Month did not draw the IVA tile again'); });
+    const writes = await page.evaluate(() => window.__coWrites);
+    if (writes.owed || writes.bills) throw new Error(`the document tables were put in again for a choice that does not change them: ${JSON.stringify(writes)}`);
+  });
 });
 
 async function main() {
