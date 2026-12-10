@@ -1719,12 +1719,14 @@ function createApp({
         if (fresh) applyPassword(user, fresh);
         else if (!user.kdf) {
           // Upgrade an older, cheaper hash now that the password is known,
-          // unless the password changed meanwhile (the salt says so). While
-          // Envelo is too busy to hash, that waits for a later sign-in.
+          // unless the password changed meanwhile (the salt says so). The
+          // upgrade is optional: while Envelo is too busy to hash, or if the
+          // hash fails, it waits for a later sign-in, and this sign-in (whose
+          // two-step code is already used up) still goes through.
           const salt = user.salt;
           const hash = await hashPassword(password, salt).catch((err) => {
-            if (err.kdfBusy) return null;
-            throw err;
+            if (!err.kdfBusy) console.error('Could not upgrade a password hash:', err.message);
+            return null;
           });
           if (hash && user.salt === salt && !user.kdf) {
             user.hash = hash;

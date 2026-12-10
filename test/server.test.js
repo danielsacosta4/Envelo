@@ -3146,3 +3146,52 @@ test('after an admin reset, a "busy" refusal with the hashing queue full leaves 
     await s.close();
   }
 });
+
+test('an older password hash that fails to upgrade does not fail the two-step sign-in', async () => {
+  const crypto = require('node:crypto');
+  const store = require('../server/secure-store.js');
+  const realScrypt = crypto.scrypt;
+  const realError = console.error;
+  const email = 'legacy-2fa@example.com';
+  let s = await start();
+  let codes;
+  try {
+    const a = client(s.base);
+    await a('POST', '/api/register', { email, password: 'longenough1' });
+    const setup = await a('POST', '/api/2fa/setup', { password: 'longenough1' });
+    const on = await a('POST', '/api/2fa/enable', { code: totp.codeAt(setup.body.secret, Math.floor(Date.now() / 30000)) });
+    assert.equal(on.status, 200);
+    codes = on.body.recoveryCodes;
+  } finally {
+    await s.close();
+  }
+  // Store the password the way it was stored before the stronger hash (no kdf).
+  const dataDir = s.dataDir;
+  const file = path.join(dataDir, 'db.json');
+  const key = Buffer.from(fs.readFileSync(path.join(dataDir, 'secret.key'), 'utf8').trim(), 'base64');
+  const db = JSON.parse(store.decrypt(key, fs.readFileSync(file), { context: 'envelo:db' }).toString('utf8'));
+  const user = db.users[email];
+  user.hash = crypto.scryptSync('longenough1', user.salt, 64).toString('hex');
+  delete user.kdf;
+  fs.writeFileSync(file, store.encrypt(key, Buffer.from(JSON.stringify(db)), 'envelo:db'));
+  s = await start({ dataDir });
+  try {
+    // The upgrade's hash (the stronger cost) fails after the recovery code is used up.
+    crypto.scrypt = (password, salt, len, opts, cb) => (opts && opts.N === 2 ** 16 && password === 'longenough1'
+      ? process.nextTick(cb, new Error('simulated hashing failure'))
+      : realScrypt(password, salt, len, opts, cb));
+    console.error = () => {};
+    const res = await loginFrom(s.base, '198.51.100.90', { email, password: 'longenough1', code: codes[0] });
+    crypto.scrypt = realScrypt;
+    console.error = realError;
+    assert.equal(res.status, 200);
+    assert.ok(res.headers.get('set-cookie'));
+    // The code was used once, by that sign-in; the next code works, and the upgrade happens then.
+    assert.equal((await loginFrom(s.base, '198.51.100.91', { email, password: 'longenough1', code: codes[0] })).status, 401);
+    assert.equal((await loginFrom(s.base, '198.51.100.91', { email, password: 'longenough1', code: codes[1] })).status, 200);
+  } finally {
+    crypto.scrypt = realScrypt;
+    console.error = realError;
+    await s.close();
+  }
+});
