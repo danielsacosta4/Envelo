@@ -3672,3 +3672,53 @@ test('after a restore set the old backups aside, starting up takes today\'s copy
     await fresh.close();
   }
 });
+
+test('bad settings stop the server with a plain message that names the setting, and no stack trace', async () => {
+  const { spawnSync, spawn } = require('node:child_process');
+  const serverJs = path.join(ROOT, 'server', 'server.js');
+  const runWith = (env, dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-test-'))) => {
+    const r = spawnSync(process.execPath, [serverJs], { env: { ...process.env, DATA_DIR: dataDir, HOST: '127.0.0.1', PORT: '0', KEY_FILE: '', TRUST_PROXY: '', PUBLIC_ORIGIN: '', ...env }, encoding: 'utf8', timeout: 15000 });
+    return { code: r.status, out: `${r.stdout}${r.stderr}` };
+  };
+  const cases = [
+    [{ PORT: 'abc' }, /PORT/],
+    [{ PORT: '0' }, /PORT/],
+    [{ PORT: '70000' }, /PORT/],
+    [{ PORT: '80.5' }, /PORT/],
+    [{ PORT: '3000', HOST: '192.0.2.1' }, /HOST=192\.0\.2\.1/],
+    [{ PORT: '3000', TRUST_PROXY: 'yes' }, /TRUST_PROXY/],
+    [{ PORT: '3000', PUBLIC_ORIGIN: 'nonsense' }, /PUBLIC_ORIGIN/],
+  ];
+  for (const [env, message] of cases) {
+    const r = runWith(env);
+    assert.equal(r.code, 1, `${JSON.stringify(env)}: ${r.out}`);
+    assert.match(r.out, message, JSON.stringify(env));
+    assert.doesNotMatch(r.out, /^\s+at /m, `${JSON.stringify(env)} printed a stack trace: ${r.out}`);
+  }
+  // A damaged data file: its own message, no stack.
+  const damaged = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-test-'));
+  fs.writeFileSync(path.join(damaged, 'db.json'), '{ not json');
+  const d = runWith({ PORT: '3000' }, damaged);
+  assert.equal(d.code, 1);
+  assert.match(d.out, /db\.json/);
+  assert.doesNotMatch(d.out, /^\s+at /m);
+  // A port in use is named as such.
+  const busy = require('node:net').createServer();
+  await new Promise((resolve) => busy.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = String(busy.address().port);
+    const child = spawn(process.execPath, [serverJs], { env: { ...process.env, DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-test-')), HOST: '127.0.0.1', PORT: port, KEY_FILE: '', TRUST_PROXY: '', PUBLIC_ORIGIN: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (b) => { out += b; });
+    child.stderr.on('data', (b) => { out += b; });
+    const timer = setTimeout(() => child.kill('SIGKILL'), 15000);
+    const code = await new Promise((resolve) => child.on('exit', resolve));
+    clearTimeout(timer);
+    assert.equal(code, 1, out);
+    assert.match(out, new RegExp(`PORT=${port}`));
+    assert.match(out, /already in use/);
+    assert.doesNotMatch(out, /^\s+at /m);
+  } finally {
+    busy.close();
+  }
+});

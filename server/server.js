@@ -2685,22 +2685,41 @@ function createApp({
 }
 
 if (require.main === module) {
-  const root = path.join(__dirname, '..');
-  const server = createApp({
-    dataDir: process.env.DATA_DIR || path.join(root, 'data'),
-    publicDir: root,
-    secureCookies: process.env.SECURE_COOKIES === '1',
-    keyFile: process.env.KEY_FILE || undefined,
-    trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
-    publicOrigin: process.env.PUBLIC_ORIGIN || null,
-    receiptQuotaMb: Number(process.env.RECEIPT_QUOTA_MB) > 0 ? Number(process.env.RECEIPT_QUOTA_MB) : 200,
-    registration: ['open', 'invite', 'closed'].includes(process.env.REGISTRATION) ? process.env.REGISTRATION : 'invite',
-  });
-  const port = Number(process.env.PORT || 3000);
-  const host = process.env.HOST || '0.0.0.0';
-  server.listen(port, host, () => {
-    console.log(`Envelo listening on http://${host}:${port}`);
-  });
+  // A bad setting, or data that cannot be read, stops the server with its
+  // message alone and exit code 1: a stack trace would only bury the message
+  // in the journal. (An unexpected kind of error still shows its stack.)
+  const stop = (message) => {
+    console.error(`Envelo did not start: ${message}`);
+    process.exit(1);
+  };
+  try {
+    const root = path.join(__dirname, '..');
+    const portText = String(process.env.PORT || '3000').trim();
+    const port = Number(portText);
+    if (!/^\d+$/.test(portText) || port < 1 || port > 65535) throw new Error(`PORT must be a port number from 1 to 65535 (got "${process.env.PORT}").`);
+    const host = process.env.HOST || '0.0.0.0';
+    const server = createApp({
+      dataDir: process.env.DATA_DIR || path.join(root, 'data'),
+      publicDir: root,
+      secureCookies: process.env.SECURE_COOKIES === '1',
+      keyFile: process.env.KEY_FILE || undefined,
+      trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
+      publicOrigin: process.env.PUBLIC_ORIGIN || null,
+      receiptQuotaMb: Number(process.env.RECEIPT_QUOTA_MB) > 0 ? Number(process.env.RECEIPT_QUOTA_MB) : 200,
+      registration: ['open', 'invite', 'closed'].includes(process.env.REGISTRATION) ? process.env.REGISTRATION : 'invite',
+    });
+    const cannotListen = (err) => stop(err.code === 'EADDRINUSE' ? `port ${port} is already in use (PORT=${port}): is Envelo, or another program, already running on it?`
+      : err.code === 'EACCES' ? `no permission to listen on port ${port} (PORT=${port}): ports below 1024 need root or the CAP_NET_BIND_SERVICE capability.`
+        : ['EADDRNOTAVAIL', 'ENOTFOUND', 'EAI_AGAIN'].includes(err.code) ? `HOST=${host} is not an address of this machine (${err.code}).`
+          : `cannot listen on ${host} port ${port} (HOST, PORT): ${err.message}`);
+    server.once('error', cannotListen);
+    server.listen(port, host, () => {
+      server.off('error', cannotListen);
+      console.log(`Envelo listening on http://${host}:${port}`);
+    });
+  } catch (err) {
+    stop(err && err.constructor === Error ? err.message : (err && err.stack) || String(err));
+  }
 }
 
 module.exports = { createApp, isBudget, parseTrustProxy, canonicalIp, crmStamp };
