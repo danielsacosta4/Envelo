@@ -697,3 +697,22 @@ test('the fixture script leaves no folder behind', { skip: !hasPython }, () => {
   execFileSync('python3', [path.join(__dirname, 'fixtures', 'make-actual-zip.py'), path.join(root, 'a.zip')], { env: { ...process.env, TMPDIR: root } });
   assert.deepEqual(fs.readdirSync(root), ['a.zip']);
 });
+
+test('the worker\'s answer is checked on its bytes: the result JSON alone, never turned into one large string (FINAL SERVER m6)', () => {
+  const { isResultAnswer } = require('../server/actual-import.js');
+  // A buffer that refuses to become a string: the check must read its bytes.
+  const bytes = (text) => Object.assign(Buffer.from(text, 'utf8'), { toString() { throw new Error('the whole answer was turned into a string'); } });
+  const good = '{"budget":{"name":"Casa – Ñandú €"},"summary":{"transactions":2}}';
+  assert.equal(isResultAnswer(bytes(good)), true);
+  assert.equal(isResultAnswer(bytes(`${good}\n`)), true);
+  assert.equal(isResultAnswer(bytes(`${good} \r\n\t `)), true);
+  assert.equal(isResultAnswer(bytes(`${good} trailing`)), false, 'text after the closing brace');
+  assert.equal(isResultAnswer(bytes(`${good}\n}x`)), false);
+  assert.equal(isResultAnswer(bytes(`garbage-before-json ${good}`)), false, 'text before the result');
+  assert.equal(isResultAnswer(bytes(` ${good}`)), false);
+  assert.equal(isResultAnswer(bytes('{"budge')), false, 'shorter than the start');
+  assert.equal(isResultAnswer(bytes('{"budget":')), false, 'the start and nothing else');
+  assert.equal(isResultAnswer(bytes('{"budget":   \n')), false);
+  assert.equal(isResultAnswer(bytes('{"error":"x"}')), false);
+  assert.equal(isResultAnswer(Buffer.alloc(0)), false);
+});

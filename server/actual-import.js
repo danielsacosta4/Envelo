@@ -47,6 +47,7 @@ const MAX_ROWS = 1000000; // per table
 const MAX_RESULT_BYTES = 64 * MB; // the budget JSON the worker sends back
 const MAX_RUNNING = 2; // imports at the same time, server-wide
 const RESULT_START = '{"budget":'; // how the worker's answer begins when it worked
+const RESULT_HEAD = Buffer.from(RESULT_START);
 const WORKER = path.join(__dirname, 'actual-import-worker.js');
 // Each import works in its own folder, made with mkdtemp from this prefix
 // (six letters and digits follow). The server removes the ones a stop left.
@@ -501,6 +502,17 @@ async function permissionFlags(engine, dir) {
     '--allow-fs-write=/proc/self/oom_score_adj', '--allow-worker'];
 }
 
+// The worker's answer is the result JSON and nothing else: it begins with
+// RESULT_START and its last byte that is not JSON whitespace is the closing
+// brace. Read on the bytes, so an answer of up to 64 MB is not turned into a
+// string on the event loop (the route sends it as it is).
+function isResultAnswer(body) {
+  if (body.length <= RESULT_HEAD.length || !body.subarray(0, RESULT_HEAD.length).equals(RESULT_HEAD)) return false;
+  let end = body.length - 1;
+  while (body[end] === 0x20 || body[end] === 0x0a || body[end] === 0x0d || body[end] === 0x09) end -= 1;
+  return body[end] === 0x7d;
+}
+
 // Start the worker and collect its answer, killing it when it runs out of time
 // or memory or sends too much.
 function runWorker(job, { dir, timeoutMs, maxMemoryMb, signal, flags = [] }) {
@@ -567,8 +579,7 @@ function runWorker(job, { dir, timeoutMs, maxMemoryMb, signal, flags = [] }) {
       // Anything but the result JSON on stdout (something preloaded through
       // NODE_OPTIONS wrote there too) is a failed import, not a 200.
       if (code === 0) {
-        const text = body.toString('utf8');
-        if (text.startsWith(RESULT_START) && text.trimEnd().endsWith('}')) return resolve(body);
+        if (isResultAnswer(body)) return resolve(body);
         return reject(failed(`Actual import worker gave an unexpected answer: ${body.subarray(0, 200).toString('utf8')}`));
       }
       if (code === WORKER_FAILED) {
@@ -641,4 +652,5 @@ async function importActualZip(zipBuffer, options) {
 
 module.exports = {
   readZipEntry, actualToEnvelo, readActualExport, runJob, importActualZip, importActualZipJson, reserveImportSlot, TEMP_PREFIX,
+  isResultAnswer,
 };
