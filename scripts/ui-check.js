@@ -3582,6 +3582,12 @@ check('edit-refund-to-income', async (page, ctx) => {
     await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
     const form = await txFormState(page);
     if (form.kind !== 'income' || !form.envelopeShown || form.envelopeId !== '') throw new Error(`income opens as ${JSON.stringify(form)}`);
+    // "None" (Ready to Assign) is offered for money in only.
+    const offered = () => page.$$eval('#tx-envelope option', (os) => os.filter((o) => !o.hidden).map((o) => o.textContent).join(' | '));
+    await page.check('#tx-form input[name="kind"][value="spend"]', { force: true });
+    if (/None|Ready to Assign/.test(await offered())) throw new Error(`spending offers: ${await offered()}`);
+    await page.check('#tx-form input[name="kind"][value="income"]', { force: true });
+    if (!/None: income to Ready to Assign/.test(await offered())) throw new Error(`income offers: ${await offered()}`);
     await page.selectOption('#tx-envelope', envId);
     await page.click('#tx-submit');
     const asRefund = await waitSaved(mock, (b) => b.transactions.some((x) => x.id === 'inflow-test' && x.envelopeId === envId));
@@ -3593,27 +3599,69 @@ check('edit-refund-to-income', async (page, ctx) => {
   }
 });
 
-// I11: a transfer can repeat (a loan repayment every month).
+// C1, review round 2: a starting balance or reconciliation adjustment is money already had:
+// it edits without an envelope picker (as in 0.4.0) and stays Ready to Assign money.
+check('edit-starting-balance-no-envelope', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  let startId = null;
+  try {
+    await withExtraTransactions(page, (b) => {
+      const chk = b.accounts.find((a) => a.name === 'Checking');
+      startId = b.transactions.find((t) => t.accountId === chk.id && t.payee === 'Starting balance').id;
+      b.transactions.push({ id: 'adjust-test', date: isoDay(0), payee: 'Reconciliation adjustment', note: '', amount: 1234, accountId: chk.id, envelopeId: null, adjustment: true });
+    });
+    for (const id of [startId, 'adjust-test']) {
+      await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+      await editTxById(page, id);
+      await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+      const form = await txFormState(page);
+      if (form.kind !== 'income' || form.envelopeShown) throw new Error(`${id === startId ? 'starting balance' : 'adjustment'} opens as ${JSON.stringify(form)}`);
+    }
+    await page.fill('#tx-form input[name="note"]', 'checked');
+    await page.click('#tx-submit');
+    const saved = await waitSaved(mock, (b) => b.transactions.some((t) => t.id === 'adjust-test' && t.note === 'checked'));
+    const t = saved.transactions.find((x) => x.id === 'adjust-test');
+    if (t.envelopeId || t.amount !== 1234 || !t.adjustment) throw new Error(`adjustment saved as ${JSON.stringify(t)}`);
+  } finally {
+    await mock.done();
+  }
+});
+
+// I11: a transfer can repeat (a loan repayment every month). The "Coming up" card counts one
+// that leaves the budget (to an off-budget account) as money out, not one between budget accounts.
+const upcomingOut = (page) => page.evaluate(() => {
+  const s = [...document.querySelectorAll('#side-upcoming .upcoming-sum span')].find((e) => /out/.test(e.textContent));
+  return s ? Number(s.textContent.replace(/[^\d]/g, '')) : 0;
+});
 check('schedule-repeating-transfer', async (page, ctx) => {
   if (!MATCH_ONCE(ctx)) return;
   const mock = await mockCompany(page);
   try {
+    const outBefore = await upcomingOut(page);
     await page.evaluate(() => document.querySelector('[data-action="new-tx"]').click());
     await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
-    await page.check('#tx-form input[name="kind"][value="transfer"]', { force: true });
-    if (!await page.isVisible('#tx-form select[name="repeat"]')) throw new Error('no Repeat field for a transfer');
-    await page.fill('#tx-form input[name="amount"]', '285.00');
-    await page.fill('#tx-form input[name="payee"]', 'Van loan payment');
-    await page.fill('#tx-form input[name="date"]', isoDay(3));
-    await page.selectOption('#tx-account', { label: 'Checking' });
-    await page.selectOption('#tx-to', { label: 'Savings' });
-    await page.selectOption('#tx-form select[name="repeat"]', 'monthly');
-    await page.click('#tx-submit');
-    const saved = await waitSaved(mock, (b) => (b.recurring || []).some((r) => r.payee === 'Van loan payment'));
-    const r = saved.recurring.find((x) => x.payee === 'Van loan payment');
-    const sav = saved.accounts.find((a) => a.name === 'Savings');
-    if (r.kind !== 'transfer' || r.freq !== 'monthly' || r.toAccountId !== sav.id || r.amount !== 28500) throw new Error(`rule: ${JSON.stringify(r)}`);
-    if (await page.isVisible('#tx-error')) throw new Error(`refused: ${await page.textContent('#tx-error')}`);
+    const schedule = async (payee, to) => {
+      await page.check('#tx-form input[name="kind"][value="transfer"]', { force: true });
+      if (!await page.isVisible('#tx-form select[name="repeat"]')) throw new Error('no Repeat field for a transfer');
+      await page.fill('#tx-form input[name="amount"]', '285.00');
+      await page.fill('#tx-form input[name="payee"]', payee);
+      await page.fill('#tx-form input[name="date"]', isoDay(3));
+      await page.selectOption('#tx-account', { label: 'Checking' });
+      await page.selectOption('#tx-to', { label: to });
+      if (await page.isVisible('#tx-envelope')) await page.selectOption('#tx-envelope', { index: 0 });
+      await page.selectOption('#tx-form select[name="repeat"]', 'monthly');
+      await page.click('#tx-submit');
+      const saved = await waitSaved(mock, (b) => (b.recurring || []).some((r) => r.payee === payee));
+      const r = saved.recurring.find((x) => x.payee === payee);
+      const acct = saved.accounts.find((a) => a.name === to);
+      if (r.kind !== 'transfer' || r.freq !== 'monthly' || r.toAccountId !== acct.id || r.amount !== 28500) throw new Error(`rule: ${JSON.stringify(r)}`);
+      if (await page.isVisible('#tx-error')) throw new Error(`refused: ${await page.textContent('#tx-error')}`);
+    };
+    await schedule('Monthly saving', 'Savings');
+    if (await upcomingOut(page) !== outBefore) throw new Error(`a transfer between budget accounts counts as out: ${outBefore} -> ${await upcomingOut(page)}`);
+    await schedule('Van loan repayment', 'Car loan');
+    if (await upcomingOut(page) !== outBefore + 28500) throw new Error(`a repayment to an off-budget account is not counted as out: ${outBefore} -> ${await upcomingOut(page)}`);
   } finally {
     await mock.done();
   }

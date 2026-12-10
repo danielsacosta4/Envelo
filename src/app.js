@@ -1252,7 +1252,8 @@
     const items = B.upcoming(budget, from, d.toISOString().slice(0, 10));
     if (!items.length) { $('#side-upcoming').innerHTML = ''; return; }
     const inSum = items.filter((u) => u.kind === 'income').reduce((t, u) => t + u.amount, 0);
-    const outSum = items.filter((u) => u.kind === 'spend').reduce((t, u) => t - u.amount, 0);
+    // Out: spending, and transfers that leave the budget (a loan repayment to an off-budget account).
+    const outSum = items.filter((u) => u.kind === 'spend' || (u.kind === 'transfer' && B.transferNeedsEnvelope(budget, u.accountId, u.toAccountId))).reduce((t, u) => t - u.amount, 0);
     const rules = new Map((budget.recurring || []).map((r) => [r.id, r]));
     $('#side-upcoming').innerHTML = `<section class="card side-card side-upcoming">
       <div class="card-head"><h2>Coming up</h2><span class="hint">next 30 days</span></div>
@@ -2625,7 +2626,8 @@
   // it to Ready to Assign; picking an envelope makes it a refund.
   let editingMoneyIn = false;
   let moneyInNone = false; // "None" is picked
-  const NONE_OPTION = '<option value="" data-none>None: income to Ready to Assign</option>';
+  const NONE_TEXT = 'None: income to Ready to Assign';
+  const NONE_OPTION = `<option value="" data-none>${NONE_TEXT}</option>`;
   let txInvoiceTimer = null;
   const LAST_ACCOUNT = 'envelo.lastAccount';
 
@@ -2728,6 +2730,12 @@
     if (editingMoneyIn && !sel.querySelector('option[data-none]')) {
       sel.insertAdjacentHTML('afterbegin', NONE_OPTION);
       if (moneyInNone) sel.value = '';
+    }
+    // "None" is a choice only for money in; for spending it is just the empty pick.
+    const none = sel.querySelector('option[data-none]');
+    if (none) {
+      none.textContent = moneyIn ? NONE_TEXT : 'Pick an envelope';
+      none.hidden = !moneyIn;
     }
     $('#tx-envelope-field').hidden = !needsEnvelope || splitOn;
     sel.required = needsEnvelope && !splitOn && !editingNoEnvelope && !moneyIn;
@@ -2943,8 +2951,10 @@
     // balance or adjustment) can stay without one.
     editingNoEnvelope = !main.transferId && !main.envelopeId && main.amount < 0;
     // Money in shows as Income: a refund with the envelope it goes back to,
-    // income with "None" (Ready to Assign). Either can become the other.
-    editingMoneyIn = kind === 'refund' || kind === 'income';
+    // income with "None" (Ready to Assign). Either can become the other. A
+    // starting balance or reconciliation adjustment is money you already had:
+    // it edits without an envelope picker, as before.
+    editingMoneyIn = kind === 'refund' || (kind === 'income' && main.payee !== 'Starting balance' && !main.adjustment);
     moneyInNone = !main.envelopeId;
     renderEnvelopeOptions({ include: main.envelopeId, noEnvelope: editingNoEnvelope });
     if (editingMoneyIn) {
