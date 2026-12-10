@@ -5366,6 +5366,7 @@
   }
 
   function renderGoals() {
+    $('#goals-month').textContent = `Progress as of ${fmtMonth(month)}`; // printed under the heading
     const ownGoals = budget.goals || [];
     const allGoals = [...ownGoals, ...B.envelopeGoals(budget)];
     const statuses = B.goalStatuses(budget, allGoals, month).map((st, i) => [allGoals[i], st]); // one pass for all of them

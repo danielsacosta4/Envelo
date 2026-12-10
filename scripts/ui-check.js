@@ -5809,7 +5809,7 @@ check('offline-reload-no-false-conflict', async (page, ctx, mode = {}) => {
     // A save the server took whose answer never came back (the connection dropped on the way):
     // the next try is refused as stale, but the server holds this very copy, so nothing is asked.
     let lose = true;
-    await p.route('**/api/budget', async (route) => {
+    await p.route(/\/api\/budget/, async (route) => {
       if (route.request().method() !== 'PUT' || !lose) return route.continue();
       lose = false;
       await route.fetch().catch(() => {}); // it reaches the server...
@@ -5958,7 +5958,7 @@ check('late-save-answer-after-sign-out', async (page, ctx, mode = {}) => {
     await p.reload(); // the service worker now keeps /api/budget
     await p.waitForSelector('#app:not([hidden])', { timeout: 8000 });
     await p.waitForTimeout(600);
-    await p.route('**/api/budget', async (route) => {
+    await p.route(/\/api\/budget/, async (route) => {
       if (route.request().method() !== 'PUT' || held) return route.continue();
       held = true;
       const res = await route.fetch(); // the server takes it...
@@ -6064,7 +6064,7 @@ async function ownTabs(page, prefix, mode = {}, again = null) {
   const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
   await withoutLocks(context, mode);
   await context.addCookies(u.cookieFor(api));
-  const failPuts = (p) => p.route('**/api/budget', (r) => (r.request().method() === 'PUT' ? r.abort('connectionreset') : r.continue()));
+  const failPuts = (p) => p.route(/\/api\/budget/, (r) => (r.request().method() === 'PUT' ? r.abort('connectionreset') : r.continue()));
   const ready = async (p) => { await p.waitForSelector('#app:not([hidden])', { timeout: 8000 }); await p.waitForTimeout(500); };
   return {
     u, api, context, failPuts, ready,
@@ -6740,6 +6740,153 @@ check('carry-overspending-dialog', async (page, ctx) => {
   } finally {
     await mock.done();
   }
+});
+
+// ---- 0.4.2 VISCLASSIC ----
+
+// VS-6: form fields read at body size, normal weight (Classic's label caption font used to leak into them).
+check('classic-field-font', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.style !== 'classic' || ctx.theme !== 'light') return;
+  const bad = await page.evaluate(() => [...document.querySelectorAll('#view-settings .stack label :is(input, select, textarea)')]
+    .filter((e) => e.getClientRects().length && !['checkbox', 'radio', 'range', 'file', 'color'].includes(e.type))
+    .map((e) => ({ n: e.name || e.id || e.type, s: parseFloat(getComputedStyle(e).fontSize), w: Number(getComputedStyle(e).fontWeight) }))
+    .filter((f) => f.s < 15 || f.w > 500).map((f) => `${f.n} ${f.s}px/${f.w}`));
+  if (bad.length) throw new Error(`Settings fields too small or heavy: ${bad.join(', ')}`);
+});
+
+// VS-8: Classic at tablet widths keeps envelope names readable and the Assigned box inside its column.
+check('classic-names-readable', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.style !== 'classic' || ctx.theme !== 'light' || ctx.width !== 1000) return;
+  try {
+    for (const w of [900, 1000, 1100, 1199]) {
+      await setSize(page, w);
+      const r = await page.evaluate(() => ({
+        cut: [...document.querySelectorAll('#envelope-rows .env-link')]
+          .filter((e) => e.getClientRects().length && e.textContent.trim().length <= 20 && (e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1))
+          .map((e) => e.textContent.trim()),
+        out: [...document.querySelectorAll('#envelope-rows input.amt')].filter((i) => i.getBoundingClientRect().right > i.parentElement.getBoundingClientRect().right + 0.5).length,
+      }));
+      if (r.cut.length) throw new Error(`at ${w}px envelope names are cut: ${r.cut.join(', ')}`);
+      if (r.out) throw new Error(`at ${w}px ${r.out} Assigned boxes overflow their column`);
+    }
+  } finally { await setSize(page, ctx.width); }
+});
+
+// VS-7: the printed Budget is a table at A4 width in both styles: full short names, the three group totals,
+// no phone card labels, and the Fund column's space given to the numbers.
+check('print-budget-table', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.theme !== 'light' || ctx.width !== 1440) return;
+  try {
+    await setSize(page, 688, 1000);
+    await page.emulateMedia({ media: 'print' });
+    const r = await page.evaluate(() => {
+      const shown = (e) => e.getClientRects().length > 0;
+      const rows = [...document.querySelectorAll('#envelope-rows .env-row')].filter(shown);
+      const gh = [...document.querySelectorAll('#envelope-rows .gh')].filter(shown)[0];
+      return {
+        cut: rows.map((x) => x.querySelector('.env-link')).filter((e) => e.textContent.trim().length <= 20 && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent.trim()),
+        cols: getComputedStyle(rows[0]).gridTemplateColumns.split(' ').length,
+        labels: rows.filter((x) => getComputedStyle(x.querySelector('.c[data-label]'), '::before').content !== 'none').length,
+        totals: gh ? [...gh.querySelectorAll('.tot')].filter(shown).length : 0,
+        over: document.documentElement.scrollWidth - innerWidth,
+      };
+    });
+    if (r.cut.length) throw new Error(`printed names are cut: ${r.cut.join(', ')}`);
+    if (r.cols !== 4) throw new Error(`printed rows have ${r.cols} columns, expected 4`);
+    if (r.labels) throw new Error(`${r.labels} printed rows still carry the phone card labels`);
+    if (r.totals !== 3) throw new Error(`printed group header shows ${r.totals} totals, expected Assigned, Spent and Available`);
+    if (r.over > 0) throw new Error(`the printed Budget is ${r.over}px wider than the page`);
+  } finally { await page.emulateMedia({ media: 'screen' }); await setSize(page, ctx.width); }
+});
+
+// A second browser context with the same session and saved look, without the service worker
+// (page.route does not see requests a service worker answers).
+const freshContext = async (page, ctx) => {
+  const c = await page.context().browser().newContext({ serviceWorkers: 'block', viewport: { width: ctx.width, height: 900 } });
+  await c.addCookies(await page.context().cookies());
+  await c.addInitScript(([st, th]) => { try { localStorage.setItem('envelo.style', st); localStorage.setItem('envelo.theme', th); } catch { /* ignore */ } }, [ctx.style, ctx.theme]);
+  return c;
+};
+
+// VS-10: the first paint uses the saved style and theme (a blocking script in the head), before app.js runs.
+check('first-paint-theme', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width !== 1440) return;
+  const c = await freshContext(page, ctx);
+  const p = await c.newPage();
+  try {
+    await p.route(/\/src\/app\.js/, (route) => route.abort());
+    await p.goto(page.url().split('#')[0]);
+    const r = await p.evaluate(() => ({
+      style: document.documentElement.dataset.style, theme: document.documentElement.dataset.theme,
+      bar: document.querySelector('meta[name="theme-color"]').content, bg: getComputedStyle(document.body).backgroundColor,
+    }));
+    const want = ctx.style === 'classic' ? '#ff5a3c' : ctx.theme === 'dark' ? '#121314' : '#fbfaf7';
+    if (r.style !== ctx.style || r.theme !== ctx.theme) throw new Error(`before app.js: style ${r.style}, theme ${r.theme}; saved ${ctx.style}/${ctx.theme}`);
+    if (r.bar !== want) throw new Error(`before app.js the theme-color is ${r.bar}, expected ${want}`);
+    const lum = r.bg.match(/\d+/g).slice(0, 3).map(Number).reduce((a, b) => a + b, 0) / 3;
+    if ((ctx.theme === 'dark') !== (lum < 128)) throw new Error(`before app.js the page is ${r.bg} for the ${ctx.theme} theme`);
+  } finally { await c.close(); }
+});
+
+// VS-16: while the budget loads there is a brand and a "Loading" line, not a blank page; it goes once the app shows.
+check('loading-state', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.width !== 1440 || ctx.theme !== 'light') return;
+  const c = await freshContext(page, ctx);
+  const p = await c.newPage();
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  try {
+    await p.route(/\/api\/budget/, async (route) => { await gate; await route.continue(); });
+    await p.goto(page.url().split('#')[0]);
+    await p.waitForTimeout(300);
+    const text = await p.evaluate(() => document.body.innerText.trim());
+    if (!/Loading/.test(text)) throw new Error(`the page is blank while loading (text: "${text.slice(0, 60)}")`);
+    release();
+    await p.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+    const after = await p.evaluate(() => { const b = document.getElementById('boot'); return !!b && b.getClientRects().length > 0; });
+    if (after) throw new Error('the loading block stays after the app shows');
+  } finally { release(); await c.close(); }
+});
+
+// VS-12: an all-zero chart draws a sensible axis, not five "€0" ticks.
+check('empty-chart-axis', async (page, ctx) => {
+  if (ctx.view !== 'reports' || ctx.width !== 1440 || ctx.theme !== 'light') return;
+  const out = await page.evaluate(() => {
+    const fmtAxis = (v) => `€${Math.round(v / 100)}`;
+    const ticks = (draw) => {
+      const div = document.createElement('div'); div.style.width = '600px'; document.body.appendChild(div);
+      draw(div);
+      const t = [...div.querySelectorAll('.chart-axis')].map((x) => x.textContent).filter((x) => x.startsWith('€'));
+      div.remove();
+      return t;
+    };
+    const series = [{ name: 's', color: '#000', values: [0, 0] }];
+    return {
+      columns: ticks((d) => Charts.columns(d, { labels: ['a', 'b'], series, fmt: fmtAxis, fmtAxis, label: 'x' })),
+      lines: ticks((d) => Charts.lines(d, { labels: ['a', 'b'], series, fmt: fmtAxis, fmtAxis, label: 'y' })),
+    };
+  });
+  for (const [n, l] of Object.entries(out)) if (l.length > 1 && new Set(l).size < 2) throw new Error(`${n}: every y-axis tick reads ${l[0]} (${l.join(' ')})`);
+});
+
+// Print: Settings prints under its own heading; Goals says which month its progress is for.
+check('print-settings-goals-heading', async (page, ctx) => {
+  if (ctx.width !== 1440 || ctx.theme !== 'light' || (ctx.view !== 'settings' && ctx.view !== 'goals')) return;
+  await page.emulateMedia({ media: 'print' });
+  try {
+    const r = await page.evaluate((view) => {
+      const shown = (e) => e.getClientRects().length > 0;
+      const sec = document.getElementById(`view-${view}`);
+      const heads = [...sec.querySelectorAll('.page-h')].filter(shown).map((e) => e.textContent.trim());
+      const note = document.getElementById('goals-month');
+      const pad = getComputedStyle(sec).paddingTop;
+      return { heads, note: note && shown(note) ? note.textContent.trim() : '', pad };
+    }, ctx.view);
+    const want = ctx.view === 'settings' ? 'Settings' : 'Goals';
+    if (!r.heads.includes(want)) throw new Error(`${ctx.view} prints without the heading "${want}" (${r.heads.join(', ') || 'none'})`);
+    if (ctx.view === 'goals' && !/^Progress as of \S+ \d{4}$/.test(r.note)) throw new Error(`printed Goals does not name its month ("${r.note}")`);
+    if (r.pad !== '0px') throw new Error(`#view-${ctx.view} prints with ${r.pad} of top padding`);
+  } finally { await page.emulateMedia({ media: 'screen' }); }
 });
 
 async function main() {

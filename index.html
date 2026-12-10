@@ -19,8 +19,14 @@
   <link rel="stylesheet" href="src/match.css">
   <link rel="stylesheet" href="src/company.css">
   <link rel="stylesheet" href="src/status.css">
+  <script src="src/boot.js"></script>
 </head>
 <body>
+  <div id="boot" class="boot" role="status">
+    <img src="src/brand/logo.svg" alt="" width="54" height="54">
+    <p>Loading your budget…</p>
+    <noscript>Envelo needs JavaScript to run.</noscript>
+  </div>
   <section id="auth" class="auth" hidden>
     <form id="auth-form" class="auth-card" autocomplete="on">
       <div class="auth-brand"><img src="src/brand/logo.svg" alt="" width="54" height="54"><span>Envelo</span></div>
@@ -243,6 +249,7 @@
   <section id="view-goals" class="layout single" hidden>
     <div class="toolbar">
       <h2 class="page-h">Goals</h2>
+      <p class="print-only report-range" id="goals-month"></p>
       <button type="button" class="btn primary" data-action="new-goal">+ New goal</button>
     </div>
     <p class="hint goals-help">Goals add up money across accounts, envelopes or your whole net worth, like "€10,000 emergency fund in savings and Trading 212". Progress uses the month shown above.</p>
@@ -419,6 +426,7 @@
   </section>
 
   <section id="view-settings" class="layout settings" hidden>
+    <h2 class="page-h print-only">Settings</h2>
     <div class="settings-col">
       <section class="card">
         <h2>Look and feel</h2>

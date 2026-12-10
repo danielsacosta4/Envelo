@@ -53,7 +53,7 @@
     return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p;
   }
   function scale(min, max) {
-    if (max === min) max = min + 1;
+    if (max === min) max = min + 10000; // no data yet: a €100 axis, not fractions of a cent that all read €0
     const step = niceStep(max - min, 4);
     const lo = Math.floor(min / step) * step;
     const hi = Math.ceil(max / step) * step;

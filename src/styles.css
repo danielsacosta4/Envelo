@@ -87,6 +87,10 @@
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--paper); color: var(--ink); font: 500 15px/1.4 var(--font-ui); }
 .num-font, .big { font-family: var(--font-num); font-style: var(--display-style); font-weight: var(--display-weight); letter-spacing: var(--display-track); }
+/* Shown from the first paint until the sign-in screen or the app takes over (index.html). */
+.boot { position: fixed; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: var(--paper); color: var(--muted); }
+.boot p, .boot noscript { margin: 0; font: 600 15px/1.4 var(--font-ui); }
+body:has(#auth:not([hidden])) #boot, body:has(#app:not([hidden])) #boot { display: none; }
 h2 { font: 900 12px/1 var(--font-ui); letter-spacing: .14em; text-transform: uppercase; margin: 0 0 12px; }
 .page-h { font: var(--display-style) var(--display-weight) 40px/1 var(--font-num); letter-spacing: var(--display-track); text-transform: none; margin: 0; }
 .sub-h { font: 900 11px/1 var(--font-ui); letter-spacing: .14em; text-transform: uppercase; margin: 10px 0 0; color: var(--muted); }
@@ -150,6 +154,8 @@ button:focus-visible, .btn:focus-visible { outline: var(--bw) solid var(--yellow
 .stack label, .calc-grid label, .shared-grid label {
   display: flex; flex-direction: column; gap: 5px; font: 900 11px/1.2 var(--font-ui); letter-spacing: .1em; text-transform: uppercase; color: var(--muted);
 }
+/* The caption font stays on the label's words: the field itself reads at body size. */
+:root[data-style="classic"] :is(.stack, .calc-grid, .shared-grid) label :is(input, select, textarea) { font: 400 15px/1.3 var(--font-ui); letter-spacing: 0; text-transform: none; }
 label.check { flex-direction: row !important; align-items: flex-start; gap: 10px !important; text-transform: none !important; letter-spacing: 0 !important; font: 600 14px/1.35 var(--font-ui) !important; color: var(--ink) !important; }
 label.check input { margin-top: 1px; flex: none; }
 .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
@@ -701,6 +707,20 @@ input.amt.pulse { animation: pulse-in .5s cubic-bezier(.3,1.5,.5,1); }
   input.amt.pulse, .env.got-money, .zero-stamp.fresh, #kpis .rta.cheer, .drawer[open] { animation: none; }
 }
 
+/* Classic from 900px: a long envelope name wraps to two lines (the Overspent stamp drops under it) instead of
+   shrinking to a few letters; the Assigned box never outgrows its column. */
+#envelope-rows input.amt { max-width: 100%; }
+@media (min-width: 900px) {
+  :root[data-style="classic"] #envelope-rows .env-name { flex-wrap: wrap; row-gap: 4px; }
+  :root[data-style="classic"] #envelope-rows .env-name .env-link { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; overflow-wrap: break-word; }
+}
+
+/* iOS zooms into a field under 16px: on phones, tablets and any touch screen the fields are 16px. */
+@media (max-width: 899px), (pointer: coarse) {
+  input, select, textarea { font-size: 16px; }
+  :root[data-style="classic"] :is(.stack, .calc-grid, .shared-grid) label :is(input, select, textarea) { font-size: 16px; }
+}
+
 /* Print: the view on screen (the other views are hidden), without the app chrome */
 .print-title, .print-only { display: none; }
 @media print {
@@ -743,7 +763,23 @@ input.amt.pulse { animation: pulse-in .5s cubic-bezier(.3,1.5,.5,1); }
   .toolbar :is(button, label, select, input) { display: none !important; }
   .print-only { display: block; }
   .layout { display: block; padding: 0; }
-  .group { box-shadow: none; break-inside: avoid; margin-bottom: 12px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  /* The Budget prints as a table at A4 width in both styles: the phone card rules (which apply at that width)
+     are undone, the Fund column's room goes to the numbers, and names wrap in full. */
+  #envelope-rows .gh, #envelope-rows .env-row { grid-template-columns: minmax(0, 1fr) 90px 90px 100px !important; gap: 8px !important; align-items: center !important; padding-left: 12px !important; padding-right: 12px !important; }
+  #envelope-rows .gh .tot:not(.tot-avail) { display: block !important; }
+  #envelope-rows .env-row > .env-cell { grid-column: auto !important; }
+  #envelope-rows .env-row > .c { text-align: right !important; }
+  #envelope-rows .env-row > .c[data-label]::before { content: none !important; }
+  #envelope-rows input.amt { width: 100% !important; text-align: right !important; }
+  #envelope-rows .env-name .env-link { display: inline !important; white-space: normal !important; overflow: visible !important; text-overflow: clip !important; }
+  #envelope-rows .env-name { flex-wrap: wrap !important; }
+  /* A4 margins come from @page alone: no screen padding on top of them. */
+  :root:root .layout, :root:root #page-head[hidden] ~ .layout { padding: 0 !important; }
+  /* A group may continue on the next page (page 1 no longer ends after one short group); a row never splits. */
+  .group { break-inside: auto; }
+  .env { break-inside: avoid; }
+  .gh { break-after: avoid; }
+  .group { box-shadow: none; margin-bottom: 12px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .group.is-collapsed .env { display: grid; }
   input.amt { border: none !important; padding: 0; }
   .tile { box-shadow: none; }
