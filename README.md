@@ -123,8 +123,8 @@ Environment variables:
 | `HOST`           | `0.0.0.0`      | Interface to bind to                                 |
 | `DATA_DIR`       | `./data`       | Where accounts and budgets are stored                |
 | `SECURE_COOKIES` | unset          | Set to `1` to always add `Secure` to the session cookie |
-| `TRUST_PROXY`    | unset (`1` in the installers) | Behind a reverse proxy: take client addresses and HTTPS from `X-Forwarded-For` / `X-Forwarded-Proto` (secure cookies and HSTS then follow automatically). `1` trusts these headers from any connection; a comma-separated list of the proxy's addresses (`TRUST_PROXY=10.0.0.5`: the address the proxy's connections come from, which for Nginx Proxy Manager in Docker is the Docker host's; see Security notes) trusts them only from those, which is safer, and also frees those addresses from the per-address connection limit (with `1`, only a proxy on the same machine is freed; see Security notes). Anything else (`yes`, a range like `10.0.0.0/8`) stops the server with an error. Leave unset when browsers reach Envelo directly. The Proxmox installer accepts it as an environment variable (`TRUST_PROXY=10.0.0.5 bash -c ...`); `update` keeps it, and you can change it later in `/etc/envelo/envelo.env` |
-| `PUBLIC_ORIGIN`  | unset          | The address people open Envelo at, like `https://budget.example.com` (no path), for when a proxy rewrites `Host` and older browsers (Safari) get "This request did not come from Envelo". The Proxmox installer accepts it as an environment variable (`PUBLIC_ORIGIN=https://budget.example.com bash -c ...`; a trailing `/` is dropped). In a container install you can also set it in `/etc/envelo/envelo.env`; `update` keeps it |
+| `TRUST_PROXY`    | unset (`1` in the installers) | Behind a reverse proxy: take client addresses and HTTPS from `X-Forwarded-For` / `X-Forwarded-Proto` (secure cookies and HSTS then follow automatically). `1` trusts these headers from any connection; a comma-separated list of the proxy's addresses (`TRUST_PROXY=10.0.0.5`: the address the proxy's connections come from, which for Nginx Proxy Manager in Docker is the Docker host's; see Security notes) trusts them only from those, which is safer, and also frees those addresses from the per-address connection limit (with `1`, only a proxy on the same machine is freed; see Security notes). Anything else (`yes`, a range like `10.0.0.0/8`) stops the server with an error. Leave unset when browsers reach Envelo directly. The Proxmox installer accepts it as an environment variable (`TRUST_PROXY=10.0.0.5 bash -c ...`); `update` keeps it, and you can change it later in `/etc/envelo/envelo.env` (then run `systemctl restart envelo`) |
+| `PUBLIC_ORIGIN`  | unset          | The address people open Envelo at, like `https://budget.example.com` (no path), for when a proxy rewrites `Host` and older browsers (Safari) get "This request did not come from Envelo". The Proxmox installer accepts it as an environment variable (`PUBLIC_ORIGIN=https://budget.example.com bash -c ...`; a trailing `/` is dropped). In a container install you can also set it in `/etc/envelo/envelo.env` (then run `systemctl restart envelo`); `update` keeps it |
 | `REGISTRATION`   | `invite`       | Who may create an account after the first one: `open`, `invite` or `closed` |
 | `RECEIPT_QUOTA_MB` | `200`        | Space for photos and PDFs per person                 |
 | `KEY_FILE`       | `DATA_DIR/secret.key` | Encryption key for the data (the installers use `/etc/envelo/secret.key`) |
@@ -146,9 +146,11 @@ Both install Node.js, SQLite and the Envelo service, and add two commands:
 
 `update` gets the latest version of the branch in `REF`. It copies the
 database to `/var/lib/envelo/backups/` first and keeps the running version in
-`/opt/envelo.prev`; if the new version does not answer `/api/health` within
-30 seconds, it puts the previous version back and says the update was rolled
-back. Settings in `/etc/envelo/envelo.env` are kept: `update` only changes the
+`/opt/envelo.prev`; if the new version does not answer `/api/health`, it puts
+the previous version back and says the update was rolled back. That takes up
+to about two minutes, because the service is restarted and waited for
+(30 seconds each) several times along the way. Running `update` again when
+nothing has changed leaves `/opt/envelo.prev` and the saved data copies alone. Settings in `/etc/envelo/envelo.env` are kept: `update` only changes the
 keys it manages and leaves every other line alone. The data folder is always
 `/var/lib/envelo`. The service runs with extra systemd sandboxing; on a
 container where Envelo only starts without it, it is left off.
@@ -475,4 +477,5 @@ from `scripts/fake-crm.js` returns `{ url, close, setDocs, failNext(status) }`.
 - Overspending works like YNAB and Actual: an envelope overspent at the end
   of a month starts the next month at zero, and the overspent amount comes out
   of the next month's Ready to Assign. Tick "Carry overspending" on an
-  envelope to keep its negative balance instead.
+  envelope to keep its negative balance instead; the tick applies from the
+  month on screen onwards, and earlier months stay as they were.
