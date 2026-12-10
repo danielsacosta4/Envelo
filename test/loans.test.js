@@ -113,3 +113,28 @@ test('interest paid ignores money drawn later on the loan', () => {
   const two = [start, interest(50000, '2026-02-01'), interest(50000, '2026-03-01'), paid(70000, '2026-02-02')];
   assert.equal(L.loanStatus(loan, two, { today: '2026-03-02' }).interestPaid, 70000);
 });
+
+test('interest paid: without a Starting balance the money drawn before the first repayment is the loan itself (FINAL I1)', () => {
+  // An off-budget account opened at 0.00 (no Starting balance row); the 10,000.00 reaches Checking
+  // as a transfer. 6% with 860.67 a month: six repayments and six "Interest" rows, 238.79 in all.
+  const loan = { rate: 6, payment: 86067, original: 1000000, startDate: '2026-01-05' };
+  const txs = [{ amount: -1000000, date: '2026-01-05', transferId: 'T0', payee: 'Transfer to Checking' }];
+  let owed = 1000000;
+  let interest = 0;
+  for (let i = 0; i < 6; i++) {
+    const m = `2026-${String(i + 2).padStart(2, '0')}`;
+    const due = Math.round((owed * 6) / 1200);
+    interest += due;
+    owed += due - 86067;
+    txs.push({ amount: -due, date: `${m}-04`, payee: 'Interest', adjustment: true });
+    txs.push({ amount: 86067, date: `${m}-05`, transferId: `P${i}`, payee: 'Transfer from Checking' });
+  }
+  assert.equal(interest, 23879);
+  assert.equal(L.loanStatus(loan, txs, { today: '2026-07-10' }).interestPaid, 23879);
+  // A top-up drawn after the repayments began is still not interest.
+  const topUp = { amount: -300000, date: '2026-07-06', transferId: 'X', payee: 'Transfer to Checking' };
+  assert.equal(L.loanStatus(loan, [...txs, topUp], { today: '2026-07-10' }).interestPaid, 23879);
+  // The loan money recorded as a plain payment on the loan account, then a top-up as a transfer.
+  const plain = [{ amount: -1000000, date: '2026-01-05', payee: 'Car dealer' }, ...txs.slice(1), topUp];
+  assert.equal(L.loanStatus(loan, plain, { today: '2026-07-10' }).interestPaid, 23879);
+});

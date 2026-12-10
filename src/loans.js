@@ -135,8 +135,17 @@
     const starts = transactions.filter((t) => t.payee === 'Starting balance' && !t.transferId);
     // Money drawn on the loan later (a top-up, a refinance) raises what is owed
     // but is not interest, so it is added to what was owed at the start.
-    const drawn = -transactions.filter((t) => t.amount < 0 && t.transferId).reduce((s, t) => s + t.amount, 0);
-    const openingOwed = (starts.length ? -starts.reduce((s, t) => s + t.amount, 0) : original) + (original || starts.length ? drawn : 0);
+    // Without a Starting balance the account opened at 0, so money drawn before
+    // the first repayment is the loan itself (at least the original amount).
+    const drawdowns = transactions.filter((t) => t.amount < 0 && t.transferId);
+    const sum = (list) => -list.reduce((s, t) => s + t.amount, 0);
+    let openingOwed;
+    if (starts.length) openingOwed = sum(starts) + sum(drawdowns);
+    else if (original) {
+      const firstPaid = transactions.filter((t) => t.amount > 0).reduce((d, t) => (!d || t.date < d ? t.date : d), null);
+      const later = (t) => firstPaid !== null && t.date > firstPaid;
+      openingOwed = Math.max(original, sum(drawdowns.filter((t) => !later(t)))) + sum(drawdowns.filter(later));
+    } else openingOwed = original;
     const interestPaid = original ? Math.max(0, Math.min(paidIn, paidIn - (openingOwed - owed))) : null;
     if (owed <= 0) {
       return { owed: 0, paidOff: true, paidIn, principalRepaid: original, interestPaid, progress: 1 };
