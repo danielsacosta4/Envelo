@@ -3069,8 +3069,9 @@ check('plans-dark-contrast', async (page, ctx) => {
   if (bad.length) throw new Error(`low contrast: ${bad.join(' | ')}`);
 });
 
+// Both styles (final review C-F1: Classic's calculator tiles clipped their amounts too).
 check('plans-no-overflow', async (page, ctx) => {
-  if (ctx.style !== 'studio' || !plansView(ctx)) return;
+  if (!plansView(ctx)) return;
   const bad = await page.evaluate((view) => {
     const out = [];
     const doc = document.documentElement;
@@ -3215,6 +3216,60 @@ check('money-no-midword-wrap', async (page, ctx) => {
       if (big.length) throw new Error(`${w}px: larger amounts wrap: ${big.slice(0, 3).join('; ')}`);
     }
   } finally { await setSize(page, ctx.width); }
+});
+
+// Final review C-F1: the Reports and Loans calculator tiles keep every digit of a large amount on
+// one line inside the tile on phones, in both styles. The app draws the figures itself (Reports
+// with fictional 7-digit totals, the calculator with a €2,000,000 loan), so --len is its own.
+check('kpi-tiles-fit-phones', async (page, ctx) => {
+  if ((ctx.view !== 'reports' && ctx.view !== 'loans') || ctx.width !== 390 || ctx.theme !== 'light') return;
+  const id = ctx.view === 'reports' ? 'report-kpis' : 'calc-kpis';
+  const draw = async (large) => {
+    if (ctx.view === 'loans') {
+      await page.fill('#calc-form input[name="amount"]', large ? '2000000' : '200000');
+      await page.waitForTimeout(400);
+      return;
+    }
+    await page.evaluate((on) => {
+      if (on) {
+        window.__realReport = Budget.report;
+        window.__realWorth = Budget.netWorthSeries;
+        Budget.report = function (...a) { const r = window.__realReport.apply(this, a); return { ...r, income: r.income.map(() => 98765432), spending: r.spending.map(() => 123456789) }; };
+        Budget.netWorthSeries = function (...a) { return window.__realWorth.apply(this, a).map((p) => ({ ...p, total: 123456789, onBudget: 23456789, offBudget: 100000000 })); };
+      } else if (window.__realReport) {
+        Budget.report = window.__realReport;
+        Budget.netWorthSeries = window.__realWorth;
+      }
+      document.getElementById('report-months').dispatchEvent(new Event('change', { bubbles: true }));
+    }, large);
+  };
+  const bad = [];
+  try {
+    await draw(true);
+    for (const w of [320, 360, 390]) {
+      await setSize(page, w);
+      const tiles = await page.evaluate((i) => [...document.querySelectorAll(`#${i} .kpi`)].map((k) => {
+        const v = k.querySelector('.kpi-value');
+        const cs = getComputedStyle(k);
+        const b = k.getBoundingClientRect();
+        const inner = { l: b.left + parseFloat(cs.paddingLeft) + parseFloat(cs.borderLeftWidth), r: b.right - parseFloat(cs.paddingRight) - parseFloat(cs.borderRightWidth) };
+        const rg = document.createRange();
+        rg.selectNodeContents(v);
+        const rs = [...rg.getClientRects()];
+        return { text: v.textContent, lines: new Set(rs.map((x) => Math.round(x.top))).size, spill: Math.max(...rs.map((x) => x.right)) - inner.r,
+          under: inner.l - Math.min(...rs.map((x) => x.left)), sw: v.scrollWidth, cw: v.clientWidth, fs: getComputedStyle(v).fontSize, len: v.style.getPropertyValue('--len') };
+      }), id);
+      if (!tiles.some((t) => /\d,\d{3},\d{3}/.test(t.text))) bad.push(`${w}px: fixture: no 7-digit amount in #${id} (${tiles.map((t) => t.text).join(', ')})`);
+      for (const t of tiles) {
+        if (t.lines > 1 || t.spill > 0.5 || t.under > 0.5 || t.sw > t.cw + 1) bad.push(`${w}px "${t.text}" at ${t.fs}: ${t.lines} line(s), ${t.spill.toFixed(1)}px past the tile`);
+        if (String(t.len).trim() !== String(t.text.length)) bad.push(`${w}px "${t.text}": --len is "${t.len}"`);
+      }
+    }
+  } finally {
+    await setSize(page, ctx.width);
+    await draw(false);
+  }
+  if (bad.length) throw new Error(bad.slice(0, 5).join('; '));
 });
 
 // I28: the toast and the update bar clear the bottom tabs, and are full width on phones.

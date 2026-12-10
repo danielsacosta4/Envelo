@@ -1636,6 +1636,11 @@
     }
   };
 
+  // Reports and calculator tiles: each amount is sized by its length (--len, styles.css) to stay
+  // whole on one line in its tile, as the budget's KPI cards are.
+  function sizeKpiValues(box) {
+    box.querySelectorAll('.kpi-value').forEach((v) => v.style.setProperty('--len', v.textContent.length));
+  }
   function renderReport() {
     renderReportTable();
     const count = Number($('#report-months').value) || 6;
@@ -1657,6 +1662,7 @@
       ['Saved', money(net), income > 0 ? `${Math.round((net / income) * 100)}% of income` : ''],
       ['Net worth', money(now.total), `on budget ${money(now.onBudget)} · off ${money(now.offBudget)}`],
     ].map(([k, v, sub]) => `<div class="kpi"><div class="kpi-label">${esc(k)}</div><div class="kpi-value">${esc(v)}</div><div class="kpi-sub">${esc(sub)}</div></div>`).join('');
+    sizeKpiValues($('#report-kpis'));
 
     Charts.columns($('#chart-income'), {
       labels,
@@ -5648,6 +5654,7 @@
       tiles.push(['Interest saved', money(base.totalInterest - fast.totalInterest), `paying ${money(base.payment + c.extra)} a month`]);
     }
     $('#calc-kpis').innerHTML = tiles.map(([k, v, sub]) => `<div class="kpi"><div class="kpi-label">${esc(k)}</div><div class="kpi-value">${esc(v)}</div><div class="kpi-sub">${esc(sub)}</div></div>`).join('');
+    sizeKpiValues($('#calc-kpis'));
 
     const { labels, series } = yearlyBalances(fast ? [base, fast] : [base], c.amount);
     Charts.lines($('#calc-chart'), {

@@ -528,6 +528,10 @@ table.register td.neg { color: var(--bad); }
 .kpi:nth-child(4n+1) .kpi-label, .kpi:nth-child(4n+1) .kpi-sub { color: #3a3527; }
 .kpi-label { font: 900 11px/1 var(--font-ui); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
 .kpi-value { font: var(--display-style) var(--display-weight) 32px/1.15 var(--font-num); letter-spacing: var(--display-track); margin: 8px 0 4px; font-variant-numeric: lining-nums; overflow-wrap: normal; white-space: nowrap; }
+/* Reports and the loan calculator: an amount stays on one line, sized by its length (--len, set in
+   app.js) to fit its tile, so no digit is cut off on a phone. */
+.kpis .kpi { container-type: inline-size; }
+.kpi-value { font-size: clamp(14px, calc(165cqi / var(--len, 9)), 32px); }
 .kpi-sub { font-size: 12px; color: var(--muted); }
 .report-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 26px; margin-bottom: 26px; }
 .chart { min-height: 120px; }
@@ -619,6 +623,8 @@ table.register td.neg { color: var(--bad); }
 .milestones li b { display: block; font: var(--display-style) 700 20px/1.1 var(--font-num); color: var(--ink); }
 .milestones li.hit { border-color: var(--edge); background: var(--fund-full); color: #fff; transform: rotate(-1.5deg); box-shadow: calc(var(--shadow-x) * 0.75) calc(var(--shadow-y) * 0.75) 0 var(--shadow); }
 .milestones li.hit b { color: #fff; }
+/* Phones: two milestones a row, so an amount such as €10,000.00 fits its tile (as in Studio). */
+@media (max-width: 480px) { .milestones { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .goal-forecast p { margin: 0; font-size: 14px; line-height: 1.5; }
 
 /* Sharing */
@@ -789,7 +795,7 @@ input.amt.pulse { animation: pulse-in .5s cubic-bezier(.3,1.5,.5,1); }
   .bottom-nav:not([hidden]) { display: grid; }
   .side { grid-template-columns: 1fr; }
   .kpis { gap: 12px; }
-  .kpi-value { font-size: 24px; }
+  .kpi-value { font-size: clamp(12px, calc(165cqi / var(--len, 9)), 24px); }
   .calc-grid, .shared-grid { grid-template-columns: 1fr 1fr; }
   .calc-actions .inline-label { margin-left: 0; }
   .loan-owed { font-size: 38px; }
