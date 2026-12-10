@@ -2177,6 +2177,30 @@
 
   const envName = (id) => (budget.envelopes.find((e) => e.id === id) || {}).name || 'envelope';
 
+  // Settings' "Print this month's budget": the Budget view of this month is what prints (the
+  // print styles show only that view), and the page goes back to where it was afterwards.
+  function printBudget(btn) {
+    const back = { view: currentView, month, scroll: window.scrollY };
+    if (back.view === 'budget' && back.month === thisMonth()) { window.print(); return; }
+    let done = false;
+    const restore = () => {
+      if (done) return;
+      done = true;
+      window.removeEventListener('afterprint', restore);
+      if (currentView !== 'budget' || month !== thisMonth()) return; // moved on meanwhile
+      currentView = back.view;
+      month = back.month;
+      render();
+      window.scrollTo(0, back.scroll);
+      if (btn && btn.isConnected && btn.getClientRects().length) btn.focus({ preventScroll: true });
+    };
+    window.addEventListener('afterprint', restore);
+    currentView = 'budget';
+    month = thisMonth();
+    render();
+    window.print();
+  }
+
   document.addEventListener('click', (ev) => {
     const viewBtn = ev.target.closest('[data-view]');
     if (viewBtn && !viewBtn.closest('[data-action]')) {
@@ -2356,7 +2380,7 @@
         }
         break;
       }
-      case 'print': window.print(); break;
+      case 'print': printBudget(btn); break;
       case 'delete-envelope': {
         const f = $('#target-form');
         const env = budget.envelopes.find((e) => e.id === editingTarget);

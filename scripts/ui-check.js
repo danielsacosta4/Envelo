@@ -3967,6 +3967,43 @@ check('reconcile-later-dated', async (page, ctx) => {
   }
 });
 
+// I25: Settings' "Print this month's budget" prints this month's Budget view (Settings itself has
+// nothing to print), then goes back to Settings. window.print is stubbed.
+check('print-from-settings', async (page, ctx) => {
+  if (ctx.view !== 'settings') return;
+  await page.evaluate(() => {
+    window.__realPrint = window.print;
+    window.__printed = null;
+    window.print = () => {
+      window.__printed = {
+        budget: !document.getElementById('view-budget').hidden,
+        settings: !document.getElementById('view-settings').hidden,
+        title: document.getElementById('print-month').textContent,
+        month: document.getElementById('month-label').textContent,
+        thisMonth: new Date().toLocaleString(undefined, { month: 'long' }),
+        rows: [...document.querySelectorAll('#envelope-rows .env-row')].filter((r) => r.getClientRects().length).length,
+      };
+    };
+  });
+  try {
+    await page.locator('#view-settings [data-action="print"]').click();
+    const p = await page.evaluate(() => window.__printed);
+    if (!p) throw new Error('window.print was not called');
+    if (!p.budget || p.settings) throw new Error(`printed with Budget ${p.budget ? 'shown' : 'hidden'} and Settings ${p.settings ? 'shown' : 'hidden'}`);
+    if (!p.month.includes(p.thisMonth) || !p.title.includes(p.thisMonth)) throw new Error(`printed "${p.title}" / "${p.month}", expected ${p.thisMonth}`);
+    if (!p.rows) throw new Error('no envelope rows to print');
+    await page.emulateMedia({ media: 'print' });
+    const shown = await page.evaluate(() => { const v = document.getElementById('view-budget'); return getComputedStyle(v).display !== 'none' && v.getBoundingClientRect().height > 0; });
+    await page.emulateMedia({ media: 'screen' });
+    if (!shown) throw new Error('the Budget view is not shown in print media');
+    await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+    await page.waitForFunction(() => !document.getElementById('view-settings').hidden && document.getElementById('view-budget').hidden, null, { timeout: 3000 })
+      .catch(() => { throw new Error('did not go back to Settings after printing'); });
+  } finally {
+    await page.evaluate(() => { window.print = window.__realPrint; });
+  }
+});
+
 // ---- runner ----
 
 // 0.4.1 CSS-STUDIO: every text input shows a focus indicator (outline, ring or border change) that stands
