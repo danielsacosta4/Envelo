@@ -1634,6 +1634,8 @@
   // (an unseen focus there would let the next Space or Enter delete a second row), and does not
   // scroll. `btn` may also be another per-row button (the same button on the next row, else the
   // list); `ev` is the click. Call before the change; run what it returns after the redraw.
+  // Focus still on the page's heading, where a page change put it (A11Y-21), counts as lost: a
+  // click or tap that did not focus the × (Safari, touch) left it there.
   function focusAfterRowDelete(btn, ev) {
     const list = btn.closest('tbody[id], ul[id]');
     if (!list) return () => {};
@@ -1646,7 +1648,7 @@
     return () => {
       const now = document.getElementById(listId);
       if (!now || now.closest('[hidden]') || document.querySelector('dialog[open]')) return;
-      if (document.activeElement && document.activeElement !== document.body) return;
+      if (document.activeElement && document.activeElement !== document.body && document.activeElement.id !== 'view-title') return;
       for (const id of order) {
         const next = now.querySelector(`[data-action="${CSS.escape(action)}"][data-id="${CSS.escape(id)}"]`);
         if (next) { next.focus(); return; }
