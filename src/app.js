@@ -2449,6 +2449,8 @@
           conflictPending = true;
           setTimeout(() => askConflict(latest), 0);
         }
+        // From now on this tab holds these changes (a closed tab's copy becomes this one's).
+        keepPending({ replaces: kept.key });
       }
     } catch { /* ignore a damaged copy */ }
     // Create any recurring transactions that came due since the last visit.
@@ -2479,8 +2481,6 @@
           const c = await caches.open(name);
           await Promise.all(['/api/me', '/api/budget', '/api/shares', '/api/version'].map((p2) => c.delete(p2)));
         }
-        // From now on this tab holds these changes (a closed tab's copy becomes this one's).
-        keepPending({ replaces: kept.key });
       }
     } catch { /* storage blocked */ }
   }
