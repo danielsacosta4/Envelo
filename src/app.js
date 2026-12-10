@@ -368,6 +368,7 @@
   }
 
   function undo() {
+    if (!account) return; // signed out: the next session starts with nothing to undo
     const last = undoStack.pop();
     if (!last) {
       toast('Nothing to undo');
@@ -2053,7 +2054,13 @@
     renderInspector();
     conflictPending = false;
     conflictLatest = null;
-    if ($('#conflict-dialog').open) $('#conflict-dialog').close();
+    // Nothing from the session that ended stays over the sign-in screen or acts after it: every
+    // dialog, drawer and sheet closes (the version choice too: it is asked again after signing in),
+    // the toast and its Undo go, Undo forgets the old changes, and the old error and status clear.
+    closeDialogs();
+    hideToast();
+    undoStack.length = 0;
+    showError('');
     $('#app').hidden = true;
     $('.bottom-nav').hidden = true;
     $('#auth').hidden = false;

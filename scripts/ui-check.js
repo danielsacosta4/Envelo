@@ -5116,6 +5116,61 @@ const setAssigned = async (page, nth, value) => {
   await input.press('Tab');
 };
 
+// FLOW-5 + VS-2 + FLOW-12: when the session ends, the sign-in screen is all that shows: no drawer,
+// no toast with an Undo that would later save the undone value, no error from the old session.
+check('session-end-closes-dialogs', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.style !== 'studio' || ctx.theme !== 'light') return;
+  const me = await page.evaluate(async () => (await (await fetch('/api/me')).json()).user);
+  let status = 400;
+  const login = (route) => coJson(route, { user: me });
+  await page.route('**/api/login', login);
+  try {
+    await withFakeSaves(page, (route) => (status === 401
+      ? coJson(route, { error: 'Sign in first.' }, 401)
+      : status === 400 ? coJson(route, { error: 'This budget has data Envelo cannot accept: a fictional refusal for the check.' }, 400)
+        : coJson(route, { revision: 1, savedAt: new Date().toISOString() })), async () => {
+      await setAssigned(page, 0, '3.21');
+      await page.waitForSelector('#error:not([hidden])', { timeout: 4000 });
+      await clickVisible(page, '[data-action="new-tx"]');
+      await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+      await page.fill('#tx-form input[name="amount"]', '12.34');
+      status = 401;
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await page.waitForSelector('#auth:not([hidden])', { timeout: 4000 });
+      await page.waitForTimeout(150);
+      const r = await page.evaluate(() => {
+        const t = document.getElementById('toast');
+        const btn = t && t.querySelector('button');
+        let focusable = false;
+        if (btn) { btn.focus(); focusable = document.activeElement === btn; btn.blur(); }
+        return {
+          open: [...document.querySelectorAll('dialog[open]')].map((d) => d.id),
+          toast: !!t && t.classList.contains('show'),
+          undo: focusable,
+          error: !document.getElementById('error').hidden,
+          sheet: document.getElementById('inspector').classList.contains('open'),
+        };
+      });
+      if (r.open.length) throw new Error(`still open over the sign-in screen: ${r.open.join(', ')}`);
+      if (r.toast || r.undo) throw new Error(`the toast${r.undo ? ' and its Undo' : ''} stayed on the sign-in screen`);
+      if (r.error) throw new Error('the error from the ended session is still shown');
+      if (r.sheet) throw new Error('the details sheet stayed open');
+      // Signing in again sends the change kept on this device, and there is nothing left to undo.
+      status = 200;
+      await page.fill('#auth-form input[name="email"]', me.email);
+      await page.fill('#auth-password', 'fictional-password-1');
+      await page.click('#auth-submit');
+      await page.waitForSelector('#app:not([hidden])', { timeout: 5000 });
+      await page.waitForFunction(() => /^Saved/.test(document.getElementById('sync').textContent), null, { timeout: 4000 });
+      const after = await page.evaluate(() => ({ value: document.querySelector('#envelope-rows input[data-env]').value, error: !document.getElementById('error').hidden }));
+      if (after.value !== '3.21') throw new Error(`after signing in again the change kept on this device shows ${after.value}`);
+      if (after.error) throw new Error('an error banner shows after signing in again');
+    });
+  } finally {
+    await page.unroute('**/api/login', login);
+  }
+});
+
 // A11Y-3: the toast is a live region from the start; its timer waits while it is hovered or
 // focused; once it fades nothing in it can be reached with Tab.
 check('toast-hidden-not-focusable', async (page, ctx) => {
