@@ -6412,6 +6412,7 @@
   let coAlertText = '';
   let coMessageHtml = '';
   let ivaOptionsHtml = '';
+  let coDrawnWith = null; // what the Company page was last drawn from (see renderCompany)
 
   const readKey = (k, fallback) => { try { return localStorage.getItem(k) || fallback; } catch { return fallback; } };
   const writeKey = (k, v) => { try { localStorage.setItem(k, v); } catch { /* applies until reload */ } };
@@ -6430,13 +6431,19 @@
   const safeUrl = (u) => (typeof u === 'string' && /^https?:\/\/\S+$/i.test(u) ? u : null);
   const plural = (n, one, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
   const fmtNum = (n) => Number(n).toLocaleString(undefined, { maximumFractionDigits: 1 });
-  // "20 Nov", with the year when it is not this year.
+  // "20 Nov", with the year when it is not this year. The two formatters are made once: the
+  // Company page dates every open document (PERF-12).
+  const dateFormats = new Map();
   function fmtDate(d) {
     const [y, mo, day] = String(d || '').split('-').map(Number);
     if (!y || !mo || !day) return '—';
-    const opts = { day: 'numeric', month: 'short' };
-    if (y !== new Date().getFullYear()) opts.year = 'numeric';
-    return new Date(y, mo - 1, day).toLocaleDateString(undefined, opts);
+    const withYear = y !== new Date().getFullYear();
+    let f = dateFormats.get(withYear);
+    if (!f) {
+      f = new Intl.DateTimeFormat(undefined, withYear ? { day: 'numeric', month: 'short', year: 'numeric' } : { day: 'numeric', month: 'short' });
+      dateFormats.set(withYear, f);
+    }
+    return f.format(new Date(y, mo - 1, day));
   }
   const monthShort = (m) => { const [y, mo] = m.split('-').map(Number); return new Date(y, mo - 1, 1).toLocaleString(undefined, { month: 'short' }); };
   const dayNumber = (d) => Date.parse(`${d}T00:00:00Z`) / 86400000;
@@ -6863,11 +6870,21 @@
     if (state === 'ready') {
       // Charts measure their container, so the body is shown before drawing.
       $('#company-body').hidden = false;
-      try {
-        drawCompany();
-      } catch (err) {
-        state = 'error';
-        problems.push(`Envelo could not read these documents: ${err.message}`);
+      // Drawn again only when what it shows can have changed: the documents, the budget, the day,
+      // a choice on this page, the look or the window's width (PERF-12: opening the page drew it
+      // twice, once more when the documents came back the same).
+      const root = document.documentElement;
+      const drawKey = [co.docs, budget, changeCount, todayISO(), readKey(IVA_PERIOD_KEY, ''), readKey(IVA_ENV_KEY, ''), readKey(PROFIT_BY_KEY, ''),
+        root.dataset.style, root.dataset.theme, window.innerWidth];
+      if (!coDrawnWith || drawKey.some((v, i) => v !== coDrawnWith[i])) {
+        coDrawnWith = null;
+        try {
+          drawCompany();
+          coDrawnWith = drawKey;
+        } catch (err) {
+          state = 'error';
+          problems.push(`Envelo could not read these documents: ${err.message}`);
+        }
       }
     }
     const alertBox = $('#co-alert');
@@ -6970,6 +6987,15 @@
     drawCash(run, fc);
   }
 
+  // What each list last drew: the page is drawn again on every change (a sync, a toggle, an
+  // edit) and the same thousands of rows are not put in again (PERF-12).
+  const coDrawn = new Map();
+  function drawHtml(id, html) {
+    const el = $(`#${id}`);
+    if (coDrawn.get(id) === html && el.innerHTML) return;
+    coDrawn.set(id, html);
+    el.innerHTML = html;
+  }
   function drawDocs(key, res, side, byId) {
     const rows = res.rows || [];
     const lateRows = rows.filter((r) => r.overdue).length;
@@ -6985,7 +7011,7 @@
       ? `<p class="co-period co-leftover">${left.length === 1 ? 'An open credit note is' : `${left.length} open credit notes are`} not taken off anything: no open ${side === 'sale' ? 'invoice of the same client' : 'bill of the same supplier'} is left. ${left.slice(0, 5).map((c) => esc(`${noteName(c)}, ${eur(c.amount)}${Number(c.total) > c.amount ? ` left of ${eur(c.total)}` : ''}`)).join('; ')}${left.length > 5 ? `; and ${left.length - 5} more` : ''}. ${left.length === 1 ? 'It is' : 'They are'} left out of the total.</p>`
       : '';
     if (!rows.length) {
-      $(`#co-${key}-table`).innerHTML = `<p class="co-none">${side === 'sale' ? 'Nothing is owed to you right now.' : 'No bills to pay right now.'}</p>${leftHtml}`;
+      drawHtml(`co-${key}-table`, `<p class="co-none">${side === 'sale' ? 'Nothing is owed to you right now.' : 'No bills to pay right now.'}</p>${leftHtml}`);
       return;
     }
     const vatTotal = rows.reduce((t, r) => t + (Number(r.vat) || 0), 0);
@@ -7014,13 +7040,13 @@
         <td class="num co-vat" data-label="IVA">${esc(eur(Number(r.vat) || 0))}</td>
       </tr>`;
     }).join('');
-    $(`#co-${key}-table`).innerHTML = `<table class="co-table co-docs">
+    drawHtml(`co-${key}-table`, `<table class="co-table co-docs">
       <colgroup><col class="c-party"><col class="c-num"><col class="c-due"><col class="c-amt"><col class="c-vat"></colgroup>
       <thead><tr><th scope="col">${who}</th><th scope="col">Number</th><th scope="col">Due</th><th scope="col" class="num">Outstanding</th><th scope="col" class="num">IVA</th></tr></thead>
       <tbody>${body}</tbody>
       <tfoot><tr><th scope="row" colspan="3">Total${res.overdueTotal ? ` <span class="co-foot-late">· ${esc(eur(res.overdueTotal))} overdue</span>` : ''}</th>
         <td class="num co-out" id="co-${key}-total">${esc(eur(res.total))}</td><td class="num co-vat" data-label="IVA">${esc(eur(vatTotal))}</td></tr></tfoot>
-    </table>${Number(res.credited) > 0 ? `<p class="co-period co-credit-note">Open credit notes (${esc(eur(res.credited))}) are taken off the same ${side === 'sale' ? "client's" : "supplier's"} open ${side === 'sale' ? 'invoices' : 'bills'}, earliest due first: the CRM does not say which one each belongs to.</p>` : ''}${leftHtml}`;
+    </table>${Number(res.credited) > 0 ? `<p class="co-period co-credit-note">Open credit notes (${esc(eur(res.credited))}) are taken off the same ${side === 'sale' ? "client's" : "supplier's"} open ${side === 'sale' ? 'invoices' : 'bills'}, earliest due first: the CRM does not say which one each belongs to.</p>` : ''}${leftHtml}`);
   }
 
   // The envelope IVA is kept in: the one picked on this device, else "IVA a entregar" by name.
