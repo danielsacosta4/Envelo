@@ -32,10 +32,19 @@ const SESSION_MS = 30 * DAY_MS;
 // settings): anything bigger, even from someone not signed in, is refused
 // before it is held in memory.
 const MAX_BODY_BYTES = 64 * 1024;
-// Connections: plenty for every live-update stream (STREAMS_TOTAL) and the
-// requests beside them. Request headers must arrive within 20 seconds; a whole
-// request (a large budget or import on a slow line) within 5 minutes.
+// Connections: one client address (an IPv6 client by its /64) may hold
+// MAX_CONNECTIONS_PER_ADDRESS at once, far more than a household's browsers
+// use, and all addresses together MAX_CONNECTIONS, so no one address can keep
+// the others out. A trusted reverse proxy carries everyone and is held to
+// neither: TRUST_PROXY's addresses, or with TRUST_PROXY=1 (any address) only
+// one on this machine. A connection that sends nothing for FIRST_REQUEST_MS
+// before its first request is closed. Request headers must arrive within 20
+// seconds; a whole request (a large budget or import on a slow line) within
+// 5 minutes.
 const MAX_CONNECTIONS = 2000;
+const MAX_CONNECTIONS_PER_ADDRESS = 200;
+const FIRST_REQUEST_MS = 10 * 1000;
+const WAITING_FIRST = Symbol('connection waiting for its first request');
 const HEADERS_TIMEOUT_MS = 20 * 1000;
 const REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
 // A whole budget: about 150,000 transactions. A reverse proxy in front needs
@@ -510,10 +519,11 @@ function parseCookies(header) {
 //   registration: 'open' | 'invite' | 'closed' (the first account can always register)
 //   crm*, financeMax*: CRM sync timings and per-user document limits (the
 //     defaults above; tests use smaller ones)
+//   firstRequestMs: how long a new connection may stay silent (FIRST_REQUEST_MS)
 function createApp({
   dataDir, publicDir, secureCookies = false, keyFile, trustProxy = false, publicOrigin = null, registration = 'invite', receiptQuotaMb = 200, maxTracked = 20000,
   crmTimeoutMs = CRM_TIMEOUT_MS, crmFirstSyncMs = CRM_FIRST_SYNC_MS, crmSyncEveryMs = CRM_SYNC_EVERY_MS, crmSyncWaitMs = CRM_SYNC_WAIT_MS,
-  financeMaxDocs = FINANCE_MAX_DOCS, financeMaxBytes = FINANCE_MAX_BYTES,
+  financeMaxDocs = FINANCE_MAX_DOCS, financeMaxBytes = FINANCE_MAX_BYTES, firstRequestMs = FIRST_REQUEST_MS,
 }) {
   // Checked first: a bad setting is reported before anything is touched.
   const trustedProxies = Array.isArray(trustProxy) ? new Set(trustedList(trustProxy)) : null;
@@ -747,6 +757,10 @@ function createApp({
           throw new HttpError(429, `Too many wrong attempts for this account. Wait ${wait < 60000 ? `${Math.ceil(wait / 1000)} seconds` : `${Math.ceil(wait / 60000)} minutes`} and try again.`);
         }
       } else if (countOf(k, now) >= LIMIT[kind]) {
+        // Over only because of attempts still being checked: nothing has
+        // failed yet, and a place is free again in a moment.
+        const failed = liveEntry(k, now);
+        if (!failed || failed.count < LIMIT[kind]) throw new HttpError(429, 'Too many attempts at once. Try again in a moment.');
         throw new HttpError(429, 'Too many attempts. Wait 15 minutes and try again.');
       }
     }
@@ -2408,6 +2422,12 @@ function createApp({
   // The last line of defence: nothing one request does may stop the server
   // for everyone else (an unhandled rejection would end the process).
   const server = http.createServer((req, res) => {
+    // Its first request came: from now on only Node's own timeouts apply (a
+    // live-update stream stays quiet for long stretches).
+    if (req.socket[WAITING_FIRST]) {
+      req.socket[WAITING_FIRST] = false;
+      req.socket.setTimeout(0);
+    }
     handle(req, res).catch((err) => {
       console.error('Unexpected error while answering a request:', err);
       try {
@@ -2418,9 +2438,37 @@ function createApp({
       }
     });
   });
-  server.maxConnections = MAX_CONNECTIONS;
   server.headersTimeout = HEADERS_TIMEOUT_MS;
   server.requestTimeout = REQUEST_TIMEOUT_MS;
+  // Connection limits (MAX_CONNECTIONS above). A trusted proxy is counted
+  // nowhere: it carries every visitor, and is itself bounded by its own
+  // settings and STREAMS_TOTAL.
+  const openPerAddress = new Map(); // address (IPv6: its /64) -> open connections
+  let openCounted = 0;
+  const notCapped = (ip) => (trustedProxies ? trustedProxies.has(ip) : trustProxy === true && LOOPBACK.has(ip));
+  server.on('connection', (socket) => {
+    // Closed (by Node's own timeout handling) if it stays silent this long
+    // before its first request.
+    socket[WAITING_FIRST] = true;
+    socket.setTimeout(firstRequestMs);
+    const raw = String(socket.remoteAddress || '');
+    const ip = canonicalIp(raw) || raw.toLowerCase();
+    if (notCapped(ip)) return;
+    const address = rateAddress(ip);
+    const open = openPerAddress.get(address) || 0;
+    if (open >= MAX_CONNECTIONS_PER_ADDRESS || openCounted >= MAX_CONNECTIONS) {
+      socket.destroy();
+      return;
+    }
+    openPerAddress.set(address, open + 1);
+    openCounted += 1;
+    socket.once('close', () => {
+      openCounted -= 1;
+      const left = openPerAddress.get(address) - 1;
+      if (left > 0) openPerAddress.set(address, left);
+      else openPerAddress.delete(address);
+    });
+  });
 
   server.on('close', () => {
     clearInterval(heartbeat);

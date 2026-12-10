@@ -2651,8 +2651,8 @@ test('a sign-in body over 64 KB is refused before it is read; the server sets co
   } finally {
     await s.close();
   }
+  // Connection limits are per address (tests further down).
   const app = createApp({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-test-')), publicDir: ROOT });
-  assert.ok(app.maxConnections >= 1000 && app.maxConnections <= 10000, String(app.maxConnections));
   assert.ok(app.headersTimeout > 0 && app.headersTimeout <= 30000, String(app.headersTimeout));
   assert.ok(app.requestTimeout > 0 && app.requestTimeout <= 300000, String(app.requestTimeout));
   app.close();
@@ -2807,5 +2807,134 @@ test('a skipped count saved by 0.4.0 (no ids) is kept until the connection chang
     assert.equal((await t.call('DELETE', '/api/crm')).body.skipped, 0);
   } finally {
     await t.close();
+  }
+});
+
+// ---- 0.4.1 review: connections per address, "at once", past 200 skipped ----
+
+// Idle connections from a local address (on Linux all of 127/8 is this
+// machine, so 127.0.0.2 is another client). Each notes when it is closed.
+async function holdConnections(base, from, n) {
+  const net = require('node:net');
+  const port = Number(new URL(base).port);
+  const socks = [];
+  await Promise.all(Array.from({ length: n }, () => new Promise((resolve) => {
+    const x = net.connect({ port, host: '127.0.0.1', localAddress: from }, resolve);
+    x.on('close', () => { x.gone = true; resolve(); });
+    x.on('error', () => {});
+    socks.push(x);
+  })));
+  return socks;
+}
+const stillOpen = (socks) => socks.filter((x) => !x.gone).length;
+const dropAll = (socks) => { for (const x of socks) x.destroy(); };
+// A GET on a new connection from a local address: the status, or 'refused'.
+function getFrom(base, from, urlPath) {
+  const http = require('node:http');
+  return new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port: Number(new URL(base).port), path: urlPath, localAddress: from, agent: false }, (res) => {
+      res.resume();
+      resolve(res.statusCode);
+    });
+    req.on('error', () => resolve('refused'));
+    req.setTimeout(5000, () => req.destroy());
+  });
+}
+const linuxOnly = { skip: process.platform !== 'linux' && 'needs a second loopback address (127.0.0.2)' };
+
+test('one address holding idle connections cannot keep another address out', linuxOnly, async () => {
+  const s = await start();
+  let held = [];
+  try {
+    held = await holdConnections(s.base, '127.0.0.2', 260);
+    // Another address is answered at once...
+    assert.equal(await getFrom(s.base, '127.0.0.1', '/api/health'), 200);
+    await sleep(200);
+    // ...because one address may hold only 200 connections.
+    assert.equal(stillOpen(held), 200);
+    assert.equal(await getFrom(s.base, '127.0.0.2', '/api/health'), 'refused');
+    // A connection it closes gives its place back.
+    dropAll(held.filter((x) => !x.gone).slice(0, 10));
+    await sleep(200);
+    assert.equal(await getFrom(s.base, '127.0.0.2', '/api/health'), 200);
+  } finally {
+    dropAll(held);
+    await s.close();
+  }
+});
+
+test('a trusted proxy is not held to the per-address limit; with TRUST_PROXY=1 only a proxy on this machine is not', linuxOnly, async () => {
+  const listed = await start({ trustProxy: ['127.0.0.2'] });
+  let held = [];
+  try {
+    held = await holdConnections(listed.base, '127.0.0.2', 260);
+    assert.equal(await getFrom(listed.base, '127.0.0.2', '/api/health'), 200);
+    await sleep(200);
+    assert.equal(stillOpen(held), 260);
+  } finally {
+    dropAll(held);
+    await listed.close();
+  }
+  const any = await start({ trustProxy: true });
+  let local = [];
+  let other = [];
+  try {
+    local = await holdConnections(any.base, '127.0.0.1', 260);
+    other = await holdConnections(any.base, '127.0.0.2', 260);
+    assert.equal(await getFrom(any.base, '127.0.0.1', '/api/health'), 200);
+    await sleep(200);
+    assert.equal(stillOpen(local), 260);
+    assert.equal(stillOpen(other), 200);
+  } finally {
+    dropAll(local);
+    dropAll(other);
+    await any.close();
+  }
+});
+
+test('a connection that sends nothing is closed; a live-update stream stays open', async () => {
+  const s = await start({ firstRequestMs: 300 });
+  const ctrl = new AbortController();
+  try {
+    const call = client(s.base);
+    await call('POST', '/api/register', { email: 'quiet@example.com', password: 'longenough1' });
+    const [idle] = await holdConnections(s.base, '127.0.0.1', 1);
+    const res = await fetch(`${s.base}/api/events`, { headers: { Cookie: call.cookie() }, signal: ctrl.signal });
+    const reader = res.body.getReader();
+    await reader.read();
+    await sleep(1000);
+    assert.equal(idle.gone, true);
+    // The stream, quiet for longer than that, still gets the next change.
+    const got = (async () => {
+      let text = '';
+      while (!text.includes('event: budget')) text += new TextDecoder().decode((await reader.read()).value);
+      return text;
+    })();
+    assert.equal((await call('PUT', '/api/budget', sampleBudget())).status, 200);
+    assert.match(await got, /"revision":1/);
+  } finally {
+    ctrl.abort();
+    await s.close();
+  }
+});
+
+test('a refusal caused only by attempts still being checked says to try again in a moment', async () => {
+  const s = await start({ trustProxy: ['127.0.0.1'] });
+  try {
+    const email = 'many@example.com';
+    await client(s.base)('POST', '/api/register', { email, password: 'longenough1' });
+    // The right password, 20 times at once: nothing has failed.
+    const answers = await Promise.all(Array.from({ length: 20 }, () => loginFrom(s.base, '203.0.113.60', { email, password: 'longenough1' })
+      .then(async (r) => ({ status: r.status, error: (await r.json()).error }))));
+    const refused = answers.filter((a) => a.status === 429);
+    assert.ok(refused.length && answers.some((a) => a.status === 200), answers.map((a) => a.status).join(' '));
+    for (const a of refused) assert.equal(a.error, 'Too many attempts at once. Try again in a moment.');
+    // Six wrong passwords: then it is the 15 minutes.
+    for (let i = 0; i < 6; i++) assert.equal((await loginFrom(s.base, '203.0.113.61', { email, password: `wrong-${i}` })).status, 401);
+    const late = await loginFrom(s.base, '203.0.113.61', { email, password: 'longenough1' });
+    assert.equal(late.status, 429);
+    assert.match((await late.json()).error, /Wait 15 minutes/);
+  } finally {
+    await s.close();
   }
 });

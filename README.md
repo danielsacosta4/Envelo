@@ -123,7 +123,7 @@ Environment variables:
 | `HOST`           | `0.0.0.0`      | Interface to bind to                                 |
 | `DATA_DIR`       | `./data`       | Where accounts and budgets are stored                |
 | `SECURE_COOKIES` | unset          | Set to `1` to always add `Secure` to the session cookie |
-| `TRUST_PROXY`    | unset (`1` in the installers) | Behind a reverse proxy: take client addresses and HTTPS from `X-Forwarded-For` / `X-Forwarded-Proto` (secure cookies and HSTS then follow automatically). `1` trusts these headers from any connection; a comma-separated list of the proxy's addresses (`TRUST_PROXY=10.0.0.5`, e.g. the Nginx Proxy Manager container) trusts them only from those, which is safer. Anything else (`yes`, a range like `10.0.0.0/8`) stops the server with an error. Leave unset when browsers reach Envelo directly. The Proxmox installer accepts it as an environment variable (`TRUST_PROXY=10.0.0.5 bash -c ...`); `update` keeps it, and you can change it later in `/etc/envelo/envelo.env` |
+| `TRUST_PROXY`    | unset (`1` in the installers) | Behind a reverse proxy: take client addresses and HTTPS from `X-Forwarded-For` / `X-Forwarded-Proto` (secure cookies and HSTS then follow automatically). `1` trusts these headers from any connection; a comma-separated list of the proxy's addresses (`TRUST_PROXY=10.0.0.5`, e.g. the Nginx Proxy Manager container) trusts them only from those, which is safer, and also frees those addresses from the per-address connection limit (with `1`, only a proxy on the same machine is freed; see Security notes). Anything else (`yes`, a range like `10.0.0.0/8`) stops the server with an error. Leave unset when browsers reach Envelo directly. The Proxmox installer accepts it as an environment variable (`TRUST_PROXY=10.0.0.5 bash -c ...`); `update` keeps it, and you can change it later in `/etc/envelo/envelo.env` |
 | `PUBLIC_ORIGIN`  | unset          | The address people open Envelo at, like `https://budget.example.com` (no path), for when a proxy rewrites `Host` and older browsers (Safari) get "This request did not come from Envelo". The Proxmox installer accepts it as an environment variable (`PUBLIC_ORIGIN=https://budget.example.com bash -c ...`; a trailing `/` is dropped). In a container install you can also set it in `/etc/envelo/envelo.env`; `update` keeps it |
 | `REGISTRATION`   | `invite`       | Who may create an account after the first one: `open`, `invite` or `closed` |
 | `RECEIPT_QUOTA_MB` | `200`        | Space for photos and PDFs per person                 |
@@ -352,9 +352,19 @@ data, and it never appears in answers or logs.
   stall the owner: the right password (and code) from elsewhere still gets
   in. IPv6 clients count by their /64. `envelo unlock <email>` clears an account's counts.
   An attempt counts from the moment it starts, so requests sent all at once
-  are limited exactly like ones sent one by one. At most two password checks
+  are limited exactly like ones sent one by one ("Too many attempts at once"
+  while earlier ones are still being checked). At most two password checks
   run at a time (the rest wait their turn), so a burst of sign-ins slows
   only sign-ins, never the rest of the app.
+- **Connections**: one client address (IPv6: one /64) may hold 200
+  connections at once, far more than a household's browsers use, and all
+  addresses together 2,000, so no single device can keep the others out. A
+  connection that sends nothing for 10 seconds is closed. A reverse proxy
+  listed in `TRUST_PROXY` is held to neither limit, since every visitor
+  comes through it. With `TRUST_PROXY=1` (trust any address) only a proxy on
+  the same machine (127.0.0.1 or ::1) is exempt: a proxy on another machine,
+  such as an Nginx Proxy Manager container, counts as one address, so list
+  its address (`TRUST_PROXY=10.0.0.5`) to lift the limit for it.
 - **Request sizes**: a whole budget may be up to 50 MB, receipts 3 MB (PDFs
   10 MB) and an Actual import 50 MB; every other request (sign-in, sign-up,
   settings) at most 64 KB, refused before it is read when it says it is
