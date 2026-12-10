@@ -8925,6 +8925,50 @@ check('company-busy-button-keeps-pointer', async (page, ctx) => {
   });
 });
 
+// CO-10: six- and seven-figure amounts in the Profit table fit their cells on 360 and 375 px phones.
+check('company-profit-narrow', async (page, ctx) => {
+  if (ctx.view !== 'settings' || ctx.theme !== 'light' || ctx.width !== 390) return;
+  const Bm = require('../src/budget.js');
+  const docs = coDocs();
+  const ft = docs.find((d) => d.id === 'moloni:FT 26/303');
+  const fc = docs.find((d) => d.id === 'moloni:FC 2026/131');
+  const T = coDay(0);
+  const prev = `${Bm.shiftMonth(T.slice(0, 7), -1)}-10`;
+  const big = (base, id, date, kind) => ({ ...base, id: `moloni:${id}`, number: id, kind, date, due_date: date, net: 187669321,
+    vat: [{ rate: 23, base: 187669321, amount: 43163944 }], total: 230833265, status: 'paid', paid_amount: 230833265 });
+  docs.push(big(ft, 'FT 26/900', prev, 'sale_invoice'), big(fc, 'FC 2026/900', T, 'purchase_invoice'));
+  await withCompany(page, ctx, { docs }, async () => {
+    await coOpen(page, 'company');
+    await coState(page, 'ready');
+    try {
+      for (const by of ['month', 'quarter']) {
+        await page.click(`#co-profit [data-action="co-profit-by"][data-by="${by}"]`);
+        for (const w of [360, 375]) {
+          await page.setViewportSize({ width: w, height: 900 });
+          await page.waitForTimeout(250);
+          const r = await page.evaluate(() => {
+            const table = document.querySelector('#co-profit-table table');
+            const card = document.getElementById('co-profit');
+            const cut = [...table.querySelectorAll('th, td')].filter((c) => c.getClientRects().length && c.scrollWidth > c.clientWidth)
+              .map((c) => `"${c.textContent.trim()}" ${c.scrollWidth}>${c.clientWidth}`);
+            const text = table.textContent;
+            return { cut, wide: table.getBoundingClientRect().right > card.getBoundingClientRect().right - 1, text, page: document.documentElement.scrollWidth > window.innerWidth };
+          });
+          if (!/\d,\d{3},\d{3}\.\d{2}/.test(r.text)) throw new Error(`fixture: the table has no seven-figure amount: ${r.text}`);
+          if (r.cut.length) throw new Error(`${ctx.style} ${w}px by ${by}: cut off ${r.cut.join(', ')}`);
+          if (r.wide || r.page) throw new Error(`${ctx.style} ${w}px by ${by}: the table is wider than its card`);
+        }
+        await page.setViewportSize({ width: ctx.width, height: 900 });
+      }
+      await page.setViewportSize({ width: 360, height: 900 });
+      await page.waitForTimeout(200);
+      await page.locator('#co-profit').screenshot({ path: path.join(SHOTS, `company-profit-360-${ctx.style}.png`) });
+    } finally {
+      await page.setViewportSize({ width: ctx.width, height: 900 });
+    }
+  });
+});
+
 // M-2: a bank row for what is left of an invoice after the client's open credit note is suggested,
 // and taking the invoice moves the credit note on to the client's next invoice: rows are matched again.
 check('csv-invoice-net-of-credit-note', async (page, ctx) => {

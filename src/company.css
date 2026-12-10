@@ -185,6 +185,16 @@
   #view-company .co-dl-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #view-company .co-big { font-size: 34px; }
 }
+/* Narrow phones: each month (or quarter) gets a line of its own over its three amounts, so six- and
+   seven-figure amounts keep their whole width (CO-10). */
+@media (max-width: 419px) {
+  #view-company .co-profit-table, #view-company .co-profit-table thead, #view-company .co-profit-table tbody { display: block; }
+  #view-company .co-profit-table tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-bottom: var(--bw-thin) solid var(--rule); }
+  #view-company .co-profit-table th, #view-company .co-profit-table td { display: block; border: none; padding: 2px 0 8px 4px; }
+  #view-company .co-profit-table thead th:first-child { display: none; }
+  #view-company .co-profit-table thead th { padding: 0 0 8px 4px; }
+  #view-company .co-profit-table tbody th:first-child { grid-column: 1 / -1; width: auto; padding: 8px 0 0; }
+}
 
 /* ---- Studio: white panels, 1px rules, no offset shadows ---- */
 :root[data-style="studio"] #view-company .card,
