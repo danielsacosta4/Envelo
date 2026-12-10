@@ -133,6 +133,18 @@
   }
   applyFont(readFont());
 
+  // Single-key shortcuts (N, E, M, T, /, ?, 1-5, the arrow keys): on unless turned off. Per device.
+  // (WCAG 2.1.4: speech input and stray key presses must be able to avoid them.)
+  const KEYS_KEY = 'envelo.keys';
+  function readKeysOn() {
+    try { return localStorage.getItem(KEYS_KEY) !== 'off'; } catch { return true; }
+  }
+  let keysOn = readKeysOn();
+  function applyKeysOn(on) {
+    keysOn = on;
+    try { if (on) localStorage.removeItem(KEYS_KEY); else localStorage.setItem(KEYS_KEY, 'off'); } catch { /* applies until reload */ }
+  }
+
   let budget = B.create();
   let month = thisMonth();
   let account = null;
@@ -2073,6 +2085,7 @@
     $('#font').value = readFont();
     $('#font-preview').textContent = money(123456);
     $('#sound-on').checked = Sounds.on;
+    $('#keys-on').checked = keysOn;
     $('#sound-volume').value = Math.round(Sounds.volume * 100);
     $('#volume-field').hidden = !Sounds.on;
     const on = !!(account && account.twofa);
@@ -3598,6 +3611,8 @@
     } else if (t.id === 'font') {
       applyFont(t.value);
       render();
+    } else if (t.id === 'keys-on') {
+      applyKeysOn(t.checked);
     } else if (t.id === 'sound-on') {
       Sounds.set({ on: t.checked });
       if (t.checked) Sounds.play('coin');
@@ -3652,8 +3667,13 @@
     }
     if (typing || ev.ctrlKey || ev.metaKey || ev.altKey || document.querySelector('dialog[open]')) return;
     if (selectedEnv && sheetMQ.matches) return; // the inspector sheet is modal: no single-key shortcuts behind it
+    if (!keysOn || ev.defaultPrevented) return; // turned off in Settings, or a chart took the key
     const views = { 1: 'budget', 2: 'accounts', 3: 'reports', 4: 'goals', 5: 'loans' };
     const k = ev.key;
+    // The arrow keys change the month only when no other control has focus (a focused button keeps them).
+    if ((k === 'ArrowLeft' || k === 'ArrowRight') && ev.target.closest
+      && ev.target.closest('button, a[href], summary, [role="button"], [tabindex]:not([tabindex="-1"])')
+      && !ev.target.closest('.month-nav')) return;
     if (k === 'n' || k === 'N') { ev.preventDefault(); openTx(); }
     else if (k === 'e' || k === 'E') { ev.preventDefault(); openNewEnvelope(); }
     else if (k === 'm' || k === 'M') { ev.preventDefault(); openMove({}); }

@@ -464,6 +464,7 @@
           <label class="check"><input type="checkbox" id="sound-on"><span>Sounds <span class="optional">(coins, stamps and fanfares when things happen)</span></span></label>
           <label id="volume-field">Volume <input type="range" id="sound-volume" min="0" max="100" value="60"></label>
           <button type="button" class="btn sm" data-action="test-sound">Play a sound</button>
+          <label class="check"><input type="checkbox" id="keys-on" checked><span>Single-key shortcuts <span class="optional">(N, E, M, T, /, ?, 1–5 and the arrow keys; Ctrl+Z always works)</span></span></label>
           <p class="hint">These are saved on this device only.</p>
         </div>
       </section>
@@ -937,8 +938,8 @@
     <div class="stack" id="welcome-body"></div>
   </dialog>
 
-  <dialog id="keys-dialog" class="modal">
-    <h2>Keyboard shortcuts</h2>
+  <dialog id="keys-dialog" class="modal" aria-labelledby="keys-title">
+    <h2 id="keys-title">Keyboard shortcuts</h2>
     <dl class="keys">
       <div><dt><kbd>N</kbd></dt><dd>New transaction</dd></div>
       <div><dt><kbd>E</kbd></dt><dd>New envelope</dd></div>
@@ -951,6 +952,7 @@
       <div><dt><kbd>?</kbd></dt><dd>Show this list</dd></div>
       <div><dt><kbd>Esc</kbd></dt><dd>Close a dialog</dd></div>
     </dl>
+    <p class="hint">Single-key shortcuts can be turned off in Settings, under Look and feel.</p>
     <div class="row"><button type="button" class="btn" data-action="close-dialog">Close</button></div>
   </dialog>
 

@@ -7573,6 +7573,44 @@ check('a11y-changes-announced', async (page, ctx) => {
   if (bad.length) throw new Error(bad.join('; '));
 });
 
+// A11Y-9: single-key shortcuts can be turned off in Settings (on by default, kept on this device);
+// the arrow keys never change the month while a button has focus.
+check('a11y-shortcuts-setting', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const month = () => page.evaluate(() => document.getElementById('month-label').textContent);
+  const dialogOpen = () => page.evaluate(() => !!document.querySelector('#tx-dialog[open]'));
+  try {
+    await a11yClickView(page, 'settings');
+    if (!await page.locator('#keys-on').count()) throw new Error('no #keys-on switch in Settings');
+    if (!await page.isChecked('#keys-on')) throw new Error('shortcuts are off by default');
+    await page.uncheck('#keys-on');
+    await a11yClickView(page, 'budget');
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    const m0 = await month();
+    for (const k of ['n', 'e', 'm', '?', '3', 'ArrowRight']) await page.keyboard.press(k);
+    await page.waitForTimeout(150);
+    if (await page.evaluate(() => !!document.querySelector('dialog[open]'))) throw new Error('a shortcut opened a dialog while shortcuts are off');
+    if (await page.evaluate(() => document.getElementById('view-budget').hidden)) throw new Error('"3" changed the page while shortcuts are off');
+    if (await month() !== m0) throw new Error('ArrowRight changed the month while shortcuts are off');
+    if (await page.evaluate(() => localStorage.getItem('envelo.keys')) !== 'off') throw new Error('the choice is not kept on this device');
+    await a11yClickView(page, 'settings');
+    await page.check('#keys-on');
+    await a11yClickView(page, 'budget');
+    // On again: N works; ArrowRight on a focused button leaves the month alone.
+    await page.focus('#page-actions [data-action="move-money"]');
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(100);
+    if (await month() !== m0) throw new Error('ArrowRight on a focused button changed the month');
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    await page.keyboard.press('n');
+    await page.waitForTimeout(150);
+    if (!await dialogOpen()) throw new Error('N does not open the drawer once shortcuts are back on');
+  } finally {
+    await page.evaluate(() => { document.querySelectorAll('dialog[open]').forEach((d) => d.close()); try { localStorage.removeItem('envelo.keys'); } catch { /* ignore */ } });
+    await a11yClickView(page, 'budget');
+  }
+});
+
 async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'envelo-ui-'));
   const server = createApp({ dataDir, publicDir: ROOT, registration: 'open' });
