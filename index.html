@@ -93,7 +93,7 @@
       <div class="page-actions" data-for="budget">
         <button type="button" class="btn sm" data-action="move-money">Move money</button>
         <button type="button" class="btn sm" data-action="new-envelope">+ Envelope</button>
-        <button type="button" class="btn sm" id="reorder-btn" data-action="reorder" aria-pressed="false">Reorder</button>
+        <button type="button" class="btn sm" id="reorder-btn" data-action="reorder">Reorder</button>
         <button type="button" class="btn sm primary" data-action="new-tx">+ Transaction</button>
       </div>
       <div class="page-actions" data-for="accounts account search">
@@ -114,7 +114,7 @@
       <div class="toolbar">
         <h2 class="page-h">Envelopes</h2>
       </div>
-      <div id="envelope-rows" class="groups"></div>
+      <div id="envelope-rows" class="groups" aria-label="Envelopes"></div>
       <div id="empty" class="empty-card" hidden>
         <p>No envelopes yet.</p>
         <button type="button" class="btn primary" data-action="new-envelope">Add your first envelope</button>
@@ -202,7 +202,7 @@
       </div>
       <div class="table-wrap">
         <table class="register">
-          <thead><tr><th>Date</th><th>Payee</th><th>Envelope</th><th class="num">Amount</th><th class="num">Balance</th><th></th></tr></thead>
+          <thead><tr><th>Date</th><th>Payee</th><th>Envelope</th><th class="num">Amount</th><th class="num">Balance</th><th><span class="sr-only">Delete</span></th></tr></thead>
           <tbody id="register-rows"></tbody>
         </table>
       </div>
@@ -285,7 +285,7 @@
         <button type="button" class="link" data-action="clear-payee-selection">Clear</button>
       </div>
       <div class="table-wrap"><table class="payee-table">
-        <thead><tr><th class="sel"></th><th>Payee</th><th class="num">Used</th><th class="num">Total</th><th>Usual envelope</th><th>Last</th><th></th></tr></thead>
+        <thead><tr><th class="sel"><span class="sr-only">Select</span></th><th>Payee</th><th class="num">Used</th><th class="num">Total</th><th>Usual envelope</th><th>Last</th><th><span class="sr-only">Actions</span></th></tr></thead>
         <tbody id="payee-rows"></tbody>
       </table></div>
     </section>
@@ -306,7 +306,7 @@
       </div>
       <div class="table-wrap">
         <table class="register search-results">
-          <thead><tr><th>Date</th><th>Payee</th><th>Envelope</th><th>Account</th><th class="num">Amount</th><th></th></tr></thead>
+          <thead><tr><th>Date</th><th>Payee</th><th>Envelope</th><th>Account</th><th class="num">Amount</th><th><span class="sr-only">Delete</span></th></tr></thead>
           <tbody id="search-rows"></tbody>
         </table>
       </div>

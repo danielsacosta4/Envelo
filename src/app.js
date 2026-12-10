@@ -379,6 +379,24 @@
     const el = $('#error');
     el.textContent = msg;
     el.hidden = !msg;
+    if (!msg && assignedError) {
+      assignedError = null;
+      document.querySelectorAll('#envelope-rows input[aria-invalid]').forEach((i) => { i.removeAttribute('aria-invalid'); i.removeAttribute('aria-describedby'); });
+    }
+  }
+  // A11Y-18: a form error is tied to its field: marked invalid and described by the message.
+  function markInvalid(field, msgEl) {
+    if (!field) return;
+    field.setAttribute('aria-invalid', 'true');
+    const by = (field.getAttribute('aria-describedby') || '').split(/\s+/).filter((i) => i && i !== msgEl.id);
+    field.setAttribute('aria-describedby', [...by, msgEl.id].join(' '));
+  }
+  function clearInvalid(form) {
+    form.querySelectorAll('[aria-invalid]').forEach((field) => {
+      field.removeAttribute('aria-invalid');
+      const by = (field.getAttribute('aria-describedby') || '').split(/\s+/).filter((i) => i && !/-error$/.test(i));
+      if (by.length) field.setAttribute('aria-describedby', by.join(' ')); else field.removeAttribute('aria-describedby');
+    });
   }
 
   // Two devices changed the budget: this one has unsent changes and the
@@ -799,6 +817,7 @@
   }
   let showHidden = false;
   let reordering = false; // Reorder mode: arrows on groups and envelopes
+  let assignedError = null; // A11Y-18: the envelope whose Assigned amount was refused (its field points at #error)
 
   // A month's figures, worked out once per change of the budget (like the streaks): the redraw,
   // the money animation and the checks around a change share them. Read-only.
@@ -833,7 +852,8 @@
   // money, red (and clickable, to cover it) when overspent, grey at zero.
   function chip(e) {
     if (e.available < 0) {
-      return `<button type="button" class="chip avail neg" data-action="cover" data-id="${esc(e.id)}" title="Cover this overspending">${esc(money(e.available))}</button>`;
+      const name = splitEmoji(e.name).text;
+      return `<button type="button" class="chip avail neg" data-action="cover" data-id="${esc(e.id)}" title="Cover this overspending" aria-label="${esc(money(e.available))} overspent in ${esc(name)}: cover it">${esc(money(e.available))}</button>`;
     }
     const cls = e.available === 0 ? 'zero' : `pos ${e.underfunded ? 'low' : 'ok'}`;
     return `<span class="chip avail ${cls}">${esc(money(e.available))}</span>`;
@@ -867,7 +887,7 @@
     const fund = isHiddenRow
       ? `<button type="button" class="btn sm" data-action="unhide-envelope" data-id="${esc(e.id)}">Unhide</button>`
       : e.underfunded
-        ? `<button type="button" class="btn sm fund" data-action="fund" data-id="${esc(e.id)}" data-amount="${e.needed}" title="Assign ${esc(money(e.needed))}">Assign ${esc(money(e.needed))}</button>`
+        ? `<button type="button" class="btn sm fund" data-action="fund" data-id="${esc(e.id)}" data-amount="${e.needed}" title="Assign ${esc(money(e.needed))}" aria-label="Assign ${esc(money(e.needed))} to ${esc(splitEmoji(e.name).text)}">Assign ${esc(money(e.needed))}</button>`
         : e.target ? '<span class="stamp pill funded done">Funded ✓</span>' : '';
     const { text } = splitEmoji(e.name);
     const kids = e.kids || [];
@@ -878,14 +898,14 @@
     const inboxNote = e.inbox && e.activity < 0
       ? `<div class="goal short">${esc(money(-e.activity))} spent without an envelope, already taken from Ready to Assign. <button type="button" class="link" data-action="categorise" data-id="${esc(e.id)}">Give them envelopes →</button></div>`
       : '';
-    return `<div class="env env-row${e.isSub ? ' sub' : ''}${kids.length ? ' parent' : ''}${e.id === selectedEnv ? ' selected' : ''}" data-env-row="${esc(e.id)}" data-id="${esc(e.id)}">
-      <div class="env-cell">${tile(e.name)}<div class="env-text">
+    return `<div class="env env-row${e.isSub ? ' sub' : ''}${kids.length ? ' parent' : ''}${e.id === selectedEnv ? ' selected' : ''}" data-env-row="${esc(e.id)}" data-id="${esc(e.id)}" role="row">
+      <div class="env-cell" role="cell">${tile(e.name)}<div class="env-text">
         <div class="env-name"><button type="button" class="env-link" data-action="select-envelope" data-id="${esc(e.id)}" title="${esc(text)}">${esc(text)}</button>${e.overspent ? '<span class="stamp pill over">Overspent</span>' : ''}${shared ? '<span class="stamp pill shared" title="Shared with someone">Shared</span>' : ''}</div>
         ${goal}${family}${inboxNote}</div></div>
-      <div class="c" data-label="Assigned"><input type="text" inputmode="decimal" class="amt ${state}" aria-label="Assigned to ${esc(e.name)}" value="${B.toInput(e.assigned)}" data-env="${esc(e.id)}"></div>
-      <div class="c spent" data-label="Spent" style="--len:${money(e.activity).length}">${esc(money(e.activity))}</div>
-      <div class="c" data-label="Available">${chip(e)}</div>
-      <div class="c fund-cell">${cell}</div>
+      <div class="c" data-label="Assigned" role="cell"><input type="text" inputmode="decimal" class="amt ${state}" aria-label="Assigned to ${esc(e.name)}" value="${B.toInput(e.assigned)}" data-env="${esc(e.id)}"${e.id === assignedError ? ' aria-invalid="true" aria-describedby="error"' : ''}></div>
+      <div class="c spent" data-label="Spent" role="cell" style="--len:${money(e.activity).length}">${esc(money(e.activity))}</div>
+      <div class="c" data-label="Available" role="cell">${chip(e)}</div>
+      <div class="c fund-cell" role="cell">${cell}</div>
     </div>`;
   }
 
@@ -893,18 +913,18 @@
     const color = B.groupColor(budget, g.name);
     const sum = (key) => visible.reduce((t, e) => t + e[key], 0);
     const availSum = sum('available');
-    return `<section class="group gc-${color}${isCollapsed ? ' is-collapsed' : ''}">
-      <div class="gh">
-        <div class="gh-name">
+    return `<section class="group gc-${color}${isCollapsed ? ' is-collapsed' : ''}" role="rowgroup">
+      <div class="gh" role="row">
+        <div class="gh-name" role="cell">
           <button type="button" class="color-dot" data-action="group-color" data-group="${esc(g.name)}" title="Change colour" aria-label="Change the colour of ${esc(g.name)}"></button>
           <button type="button" class="group-toggle" data-action="toggle-group" data-group="${esc(g.name)}" aria-expanded="${!isCollapsed}">
-            <span class="chev">${isCollapsed ? '▸' : '▾'}</span>${esc(g.name)}</button>
+            <span class="chev" aria-hidden="true">${isCollapsed ? '▸' : '▾'}</span>${esc(g.name)}</button>
         </div>
-        <div class="tot" style="--len:${money(sum('assigned')).length}" title="${esc(money(sum('assigned')))}">${esc(money(sum('assigned')))}</div>
-        <div class="tot" style="--len:${money(sum('activity')).length}" title="${esc(money(sum('activity')))}">${esc(money(sum('activity')))}</div>
-        <div class="tot tot-avail ${availSum < 0 ? 'neg' : ''}" style="--len:${money(availSum).length}" title="${esc(money(availSum))}">${esc(money(availSum))}</div>
-        <div class="g-act">${reordering ? moveButtons('move-group', `data-group="${esc(g.name)}"`, g.name)
-          : `<button type="button" class="icon-text" data-action="new-envelope" data-group="${esc(g.name)}" title="Add an envelope to this group" aria-label="Add an envelope to ${esc(g.name)}">+</button><button type="button" class="icon-text" data-action="hide-group" data-group="${esc(g.name)}" title="Hide this group">Hide</button>`}</div>
+        <div class="tot" role="cell" style="--len:${money(sum('assigned')).length}" title="${esc(money(sum('assigned')))}">${esc(money(sum('assigned')))}</div>
+        <div class="tot" role="cell" style="--len:${money(sum('activity')).length}" title="${esc(money(sum('activity')))}">${esc(money(sum('activity')))}</div>
+        <div class="tot tot-avail ${availSum < 0 ? 'neg' : ''}" role="cell" style="--len:${money(availSum).length}" title="${esc(money(availSum))}">${esc(money(availSum))}</div>
+        <div class="g-act" role="cell">${reordering ? moveButtons('move-group', `data-group="${esc(g.name)}"`, g.name)
+          : `<button type="button" class="icon-text" data-action="new-envelope" data-group="${esc(g.name)}" title="Add an envelope to this group" aria-label="Add an envelope to ${esc(g.name)}">+</button><button type="button" class="icon-text" data-action="hide-group" data-group="${esc(g.name)}" title="Hide this group" aria-label="Hide the group ${esc(g.name)}">Hide</button>`}</div>
       </div>
       ${familyOrder(visible).map((e) => envelopeRow(e)).join('')}
     </section>`;
@@ -1025,11 +1045,11 @@
     }
     const hiddenGroups = (budget.hiddenGroups || []).filter((name) => budget.envelopes.some((e) => e.group === name));
     if (hiddenRows.length) {
-      parts.push(`<section class="group hidden-group">
-        <div class="gh"><div class="gh-name"><button type="button" class="group-toggle" data-action="toggle-hidden" aria-expanded="${showHidden}">
-          <span class="chev">${showHidden ? '▾' : '▸'}</span>Hidden (${hiddenRows.length})</button></div>
-          <div></div><div></div><div></div><div></div></div>
-        ${showHidden ? `${hiddenGroups.length ? `<div class="env"><div class="row">${hiddenGroups.map((name) => `<button type="button" class="btn sm" data-action="show-group" data-group="${esc(name)}">Show group "${esc(name)}"</button>`).join(' ')}</div></div>` : ''}
+      parts.push(`<section class="group hidden-group" role="rowgroup">
+        <div class="gh" role="row"><div class="gh-name" role="cell"><button type="button" class="group-toggle" data-action="toggle-hidden" aria-expanded="${showHidden}">
+          <span class="chev" aria-hidden="true">${showHidden ? '▾' : '▸'}</span>Hidden (${hiddenRows.length})</button></div>
+          <div role="cell"></div><div role="cell"></div><div role="cell"></div><div role="cell"></div></div>
+        ${showHidden ? `${hiddenGroups.length ? `<div class="env" role="row"><div class="row" role="cell">${hiddenGroups.map((name) => `<button type="button" class="btn sm" data-action="show-group" data-group="${esc(name)}">Show group "${esc(name)}"</button>`).join(' ')}</div></div>` : ''}
           ${hiddenRows.map((e) => envelopeRow(e, true)).join('')}` : ''}
       </section>`);
     }
@@ -1038,14 +1058,20 @@
     const act = document.activeElement;
     const focusEnv = tabTarget || (act && act.matches && act.matches('#envelope-rows input[data-env]') ? act.dataset.env : null);
     tabTarget = null; // used once: a later redraw (an undo right after Tab) must not pull focus back
+    // A11Y-7: the rows are a table with column headers (shown where the rows are columns; on
+    // phones each value carries its own label instead).
+    if (parts.length) {
+      parts.unshift(`<div class="env env-head" role="row"><span role="columnheader">Envelope</span><span role="columnheader">Assigned</span>
+        <span role="columnheader">Spent</span><span role="columnheader">Available</span><span role="columnheader"><span class="sr-only">Target</span></span></div>`);
+    }
+    if (parts.length) $('#envelope-rows').setAttribute('role', 'table'); else $('#envelope-rows').removeAttribute('role');
     $('#envelope-rows').innerHTML = parts.join('');
     if (focusEnv) {
       const again = $('#envelope-rows').querySelector(`input[data-env="${CSS.escape(focusEnv)}"]`);
       if (again) { again.focus(); again.select(); }
     }
     $('#envelope-rows').classList.toggle('reordering', reordering);
-    $('#reorder-btn').setAttribute('aria-pressed', String(reordering));
-    $('#reorder-btn').textContent = reordering ? 'Done' : 'Reorder';
+    $('#reorder-btn').textContent = reordering ? 'Done' : 'Reorder'; // the name says the state (no aria-pressed as well)
     $('#reorder-btn').classList.toggle('primary', reordering);
     $('#empty').hidden = budget.envelopes.length > 0;
     renderSideCards();
@@ -1460,6 +1486,12 @@
       : '<tr><td colspan="6" class="empty">No transactions match.</td></tr>';
   }
 
+  // A11Y-17: each row's × says which transaction it deletes.
+  function deleteTxLabel(t) {
+    const [y, mo, d] = String(t.date).split('-').map(Number);
+    const day = y ? intlFormat('date', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(y, mo - 1, d)) : t.date;
+    return `Delete ${t.payee || (t.amount > 0 ? 'income' : 'spending')}, ${money(t.amount)}, ${day}`;
+  }
   function registerRow({ t, balance }, names) {
     const where = t.envelopeId ? names[t.envelopeId] || 'Deleted envelope'
       : t.transferId ? `Transfer · ${accountName(t.toAccountId)}`
@@ -1472,7 +1504,7 @@
         <td class="num ${t.amount > 0 ? 'in' : ''}">${t.amount > 0 ? '+' : ''}${esc(money(t.amount))}</td>
         <td class="num ${balance < 0 ? 'neg' : ''}">${esc(money(balance))}</td>
         <td class="num">${t.reconciled ? '<span title="Reconciled">✓</span>' : ''}
-          <button type="button" class="icon" data-action="delete-tx" data-id="${esc(t.id)}" aria-label="Delete transaction">&times;</button></td>
+          <button type="button" class="icon" data-action="delete-tx" data-id="${esc(t.id)}" aria-label="${esc(deleteTxLabel(t))}">&times;</button></td>
       </tr>`;
   }
   function registerMoreRow() {
@@ -1896,7 +1928,7 @@
       <td>${esc(t.envelopeId ? names[t.envelopeId] || 'Deleted envelope' : t.transferId ? 'Transfer' : '—')}</td>
       <td>${esc(accountName(t.accountId))}</td>
       <td class="num ${t.amount > 0 ? 'in' : ''}">${t.amount > 0 ? '+' : ''}${esc(money(t.amount))}</td>
-      <td class="num"><button type="button" class="icon" data-action="delete-tx" data-id="${esc(t.id)}" aria-label="Delete transaction">&times;</button></td>
+      <td class="num"><button type="button" class="icon" data-action="delete-tx" data-id="${esc(t.id)}" aria-label="${esc(deleteTxLabel(t))}">&times;</button></td>
     </tr>`).join('') + (found.length > shown.length ? `<tr><td colspan="6" class="empty">Showing the newest ${shown.length}. Narrow the search to see the rest.</td></tr>` : '')
       : `<tr><td colspan="6" class="empty">${budget.transactions.length ? 'Nothing matches.' : 'No transactions yet. They appear here as you add them.'}</td></tr>`;
   }
@@ -3529,6 +3561,7 @@
     const f = $('#reconcile-form');
     $('#reconcile-title').textContent = `Reconcile ${acct.name}`;
     $('#reconcile-error').hidden = true;
+    clearInvalid(f);
     f.date.value = todayISO();
     f.bank.value = '';
     reconcilePrefill = '';
@@ -3545,12 +3578,14 @@
     const bank = B.parseMoney(f.bank.value);
     let diff = 0;
     const snapshot = JSON.stringify(budget);
+    clearInvalid(f);
     try {
       if (Number.isNaN(bank)) throw new Error('Enter the balance your bank shows.');
       diff = B.reconcileAccount(budget, reconcilingAccount, bank, f.date.value);
     } catch (err) {
       $('#reconcile-error').textContent = err.message;
       $('#reconcile-error').hidden = false;
+      markInvalid(Number.isNaN(bank) ? f.bank : null, $('#reconcile-error'));
       return;
     }
     $('#reconcile-dialog').close();
@@ -3586,9 +3621,11 @@
       const cents = B.parseMoney(t.value);
       if (Number.isNaN(cents)) {
         showError('Assigned amount must be a number like 120.00.');
+        assignedError = t.dataset.env;
         render();
         return;
       }
+      if (assignedError === t.dataset.env) showError('');
       const before = B.assignedIn(budget, month, t.dataset.env);
       if (cents === before) return;
       // One month view per change: the one from before (already drawn) and the redraw's.
@@ -3731,6 +3768,7 @@
     $('#tx-delete').textContent = 'Delete this transaction';
     $('#tx-repeat-field').hidden = false;
     $('#tx-error').hidden = true;
+    clearInvalid(f);
     syncKind();
     syncFutureHint();
     if (!$('#tx-dialog').open) { $('#tx-dialog').showModal(); Sounds.play('whoosh'); }
@@ -4069,8 +4107,9 @@
     const cents = B.parseMoney(f.amount.value);
     const err = $('#tx-error');
     err.hidden = true;
-    const fail = (msg) => { err.textContent = msg; err.hidden = false; };
-    if (Number.isNaN(cents) || cents === 0) return fail('Enter an amount like 12.50.');
+    clearInvalid(f);
+    const fail = (msg, field = null) => { err.textContent = msg; err.hidden = false; markInvalid(field, err); };
+    if (Number.isNaN(cents) || cents === 0) return fail('Enter an amount like 12.50.', f.amount);
     let lines = null;
     if (splitOn) {
       lines = splitLines().filter((l) => l.envelopeId || l.amount);
@@ -4191,6 +4230,7 @@
     const f = $('#move-form');
     f.reset();
     $('#move-error').hidden = true;
+    clearInvalid(f);
     const view = B.monthView(budget, month);
     const envs = view.groups.flatMap((g) => g.envelopes).filter((e) => !e.hidden || e.id === to || e.id === from);
     const opt = (e) => `<option value="${esc(e.id)}">${esc(e.name)} (${esc(money(e.available))})</option>`;
@@ -4222,6 +4262,7 @@
     const from = f.from.value || null;
     const to = f.to.value || null;
     const prev = B.monthView(budget, month);
+    clearInvalid(f);
     try {
       if (Number.isNaN(cents)) throw new Error('Enter an amount like 25.00.');
       const test = B.fromJSON(JSON.parse(JSON.stringify(budget)), { trusted: true });
@@ -4229,6 +4270,7 @@
     } catch (err) {
       $('#move-error').textContent = err.message;
       $('#move-error').hidden = false;
+      if (Number.isNaN(cents) || cents <= 0) markInvalid(f.amount, $('#move-error'));
       return;
     }
     $('#move-dialog').close();
@@ -4237,12 +4279,15 @@
   });
 
   let colorGroup = null;
+  // A11Y-17: the swatches by name, in the palette's order (styles.css .sw-0 ... .sw-15).
+  const COLOUR_NAMES = ['Coral', 'Blue', 'Mint', 'Yellow', 'Pink', 'Lavender', 'Orange', 'Teal',
+    'Lime', 'Red', 'Peach', 'Indigo', 'Sage', 'Sand', 'Sky blue', 'Orchid'];
   function openColor(group) {
     colorGroup = group;
     const current = B.groupColor(budget, group);
     $('#color-title').textContent = `Colour of ${group}`;
     $('#color-swatches').innerHTML = Array.from({ length: B.GROUP_COLORS }, (_, i) =>
-      `<button type="button" class="sw-${i}${i === current ? ' on' : ''}" data-action="set-color" data-color="${i}" aria-label="Colour ${i + 1}"></button>`).join('');
+      `<button type="button" class="sw-${i}${i === current ? ' on' : ''}" data-action="set-color" data-color="${i}" aria-label="${esc(COLOUR_NAMES[i] || `Colour ${i + 1}`)}" aria-pressed="${i === current}"></button>`).join('');
     $('#color-dialog').showModal();
   }
 
@@ -5046,8 +5091,8 @@
       <td class="num ${p.total > 0 ? 'in' : ''}">${esc(money(p.total))}</td>
       <td>${esc(envName(p.envelopeId))}</td>
       <td class="tx-meta tx-date">${ledgerDate(p.last)}</td>
-      <td class="num actions"><button type="button" class="btn sm" data-action="rename-payee" data-payee="${esc(p.name)}">Rename</button>
-        <button type="button" class="btn sm" ${p.rule ? `data-action="edit-payee-rule" data-id="${p.rule}"` : `data-action="new-payee-rule" data-payee="${esc(p.name)}"`}>${p.rule ? 'Rule' : '+ Rule'}</button></td>
+      <td class="num actions"><button type="button" class="btn sm" data-action="rename-payee" data-payee="${esc(p.name)}" aria-label="Rename ${esc(p.name)}">Rename</button>
+        <button type="button" class="btn sm" ${p.rule ? `data-action="edit-payee-rule" data-id="${p.rule}"` : `data-action="new-payee-rule" data-payee="${esc(p.name)}"`} aria-label="${p.rule ? `Rule for ${esc(p.name)}` : `+ Rule for ${esc(p.name)}`}">${p.rule ? 'Rule' : '+ Rule'}</button></td>
     </tr>`).join('') : `<tr><td colspan="7" class="empty">${all.length ? 'No payees match.' : 'No payees yet. They appear when you add transactions.'}</td></tr>`;
     syncPayeeMerge();
   }
@@ -5551,6 +5596,7 @@
     const f = $('#goal-form');
     f.reset();
     $('#goal-error').hidden = true;
+    clearInvalid(f);
     $('#goal-title').textContent = g ? g.name : 'New goal';
     $('#goal-delete').hidden = !g;
     f.name.value = g ? g.name : '';
@@ -5576,9 +5622,11 @@
       if (editingGoal) B.updateGoal(budget, editingGoal, fields);
       else B.addGoal(budget, fields);
     }, `${editingGoal ? 'Changed' : 'Added'} the goal ${fields.name}`);
+    clearInvalid(f);
     if (problem) {
       $('#goal-error').textContent = problem;
       $('#goal-error').hidden = false;
+      markInvalid(Number.isNaN(fields.amount) ? f.amount : !fields.name.trim() ? f.name : null, $('#goal-error'));
       return;
     }
     $('#goal-dialog').close();

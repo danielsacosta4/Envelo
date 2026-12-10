@@ -342,3 +342,9 @@
 /* A11Y-8: the skip link stays off-screen (and out of the shell grid) until it has focus. */
 .skip-link { position: absolute; left: 8px; top: 8px; z-index: 1000; padding: 10px 14px; background: var(--ink); color: var(--paper); font: 700 14px/1 var(--font-ui); text-decoration: none; border-radius: var(--radius); transform: translateY(-200%); }
 .skip-link:focus { transform: none; outline: 2px solid var(--focus-c, var(--coral)); outline-offset: 2px; }
+/* A11Y-7: column headers over the envelope table, lined up with the row cells (the phone layout labels each value instead). */
+#envelope-rows .env-head { margin: 0 var(--bw) -18px; padding-top: 0; padding-bottom: 0; border: 0; background: none; color: var(--muted); font: 900 10px/1.4 var(--font-ui); letter-spacing: .1em; text-transform: uppercase; }
+#envelope-rows .env-head > :nth-child(-n+4):not(:first-child) { text-align: right; }
+:root[data-style="studio"] #envelope-rows .env-head { margin-bottom: -8px; padding-left: 16px; padding-right: 16px; font: 600 11px/1.4 var(--font-ui); letter-spacing: 0; text-transform: none; }
+@media (max-width: 899px) { :root[data-style="studio"] #envelope-rows .env-head { display: none; } }
+@media (max-width: 700px) { #envelope-rows .env-head { display: none; } }

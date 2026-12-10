@@ -7611,6 +7611,132 @@ check('a11y-shortcuts-setting', async (page, ctx) => {
   }
 });
 
+// A11Y-7: the envelope table has column headers people can see (desktop) and screen readers use.
+check('a11y-envelope-columns', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.theme !== 'light' || ctx.width === 1000) return;
+  const r = await page.evaluate(() => {
+    const t = document.getElementById('envelope-rows');
+    const heads = [...t.querySelectorAll('[role="columnheader"]')];
+    const head = heads.length ? heads[0].closest('[role="row"]') : null;
+    const row = t.querySelector('.env-row');
+    const cells = row ? [...row.children].map((c) => c.getAttribute('role')) : [];
+    const box = (e) => e.getBoundingClientRect();
+    const col = (name) => heads.find((h) => h.textContent.trim() === name);
+    const edge = (name, sel) => { const h = col(name); const c = row && row.querySelector(sel); return h && c ? Math.round(box(h).right - box(c).right) : null; };
+    return {
+      role: t.getAttribute('role'), label: t.getAttribute('aria-label') || '',
+      heads: heads.map((h) => h.textContent.trim()),
+      headShown: !!head && head.getClientRects().length > 0,
+      rowRole: row && row.getAttribute('role'), cells,
+      ghRole: (t.querySelector('.gh') || {}).getAttribute?.('role'),
+      off: { Assigned: edge('Assigned', '.c:has(input.amt)'), Spent: edge('Spent', '.c.spent'), Available: edge('Available', '.c:has(.avail)') },
+    };
+  });
+  const bad = [];
+  if (r.role !== 'table' || !r.label) bad.push(`#envelope-rows role "${r.role}" label "${r.label}"`);
+  for (const n of ['Assigned', 'Spent', 'Available']) if (!r.heads.includes(n)) bad.push(`no "${n}" column header (${JSON.stringify(r.heads)})`);
+  if (r.rowRole !== 'row' || r.cells.length !== 5 || r.cells.some((c) => c !== 'cell')) bad.push(`envelope row ${r.rowRole} cells ${JSON.stringify(r.cells)}`);
+  if (r.ghRole !== 'row') bad.push(`group header role ${r.ghRole}`);
+  if (ctx.width >= 1200) {
+    if (!r.headShown) bad.push('the column headers are not shown on desktop');
+    for (const [n, d] of Object.entries(r.off)) if (d === null || Math.abs(d) > 8) bad.push(`"${n}" header is ${d}px off its column`);
+  } else if (r.headShown) bad.push('the column header row shows on a phone (the cells carry their own labels)');
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
+// A11Y-17: controls say what they act on; decorative chevrons are hidden; no empty table headers.
+check('a11y-control-names', async (page, ctx) => {
+  if (ctx.style !== 'studio' || ctx.theme !== 'light' || ctx.width !== 1440 || !['budget', 'search', 'payees'].includes(ctx.view)) return;
+  const bad = await page.evaluate((v) => {
+    const out = [];
+    const label = (b) => b.getAttribute('aria-label') || '';
+    const emptyTh = (sel) => [...document.querySelectorAll(sel)].filter((th) => !th.textContent.trim()).length;
+    if (v === 'budget') {
+      if ([...document.querySelectorAll('#envelope-rows .chev')].some((c) => c.getAttribute('aria-hidden') !== 'true')) out.push('a group chevron is read out');
+      for (const b of document.querySelectorAll('[data-action="hide-group"]')) if (!label(b).includes(b.dataset.group) || !/Hide/.test(label(b))) out.push(`Hide button "${label(b)}"`);
+      for (const b of document.querySelectorAll('[data-action="fund"]')) {
+        const name = b.closest('.env-row').querySelector('.env-link').textContent.trim();
+        if (!label(b).startsWith(b.textContent.trim()) || !label(b).includes(name)) out.push(`Assign button "${label(b) || b.textContent.trim()}"`);
+      }
+      for (const b of document.querySelectorAll('[data-action="cover"]')) {
+        const name = b.closest('.env-row').querySelector('.env-link').textContent.trim();
+        if (!label(b).includes(b.textContent.trim()) || !label(b).includes(name)) out.push(`overspent chip "${label(b) || b.textContent.trim()}"`);
+      }
+      if (document.getElementById('reorder-btn').hasAttribute('aria-pressed')) out.push('Reorder both renames itself and has aria-pressed');
+      if (emptyTh('#view-account thead th')) out.push('empty register header cells');
+    }
+    if (v === 'search') {
+      const dels = [...document.querySelectorAll('#search-rows [data-action="delete-tx"]')].map(label);
+      if (!dels.length || dels.some((l) => l === 'Delete transaction' || !/^Delete /.test(l))) out.push(`delete buttons "${dels[0]}"`);
+      if (new Set(dels).size < dels.length * 0.8) out.push(`delete buttons repeat names (${new Set(dels).size} of ${dels.length})`);
+      if (emptyTh('#view-search thead th')) out.push('empty Transactions header cells');
+    }
+    if (v === 'payees') {
+      for (const b of document.querySelectorAll('#payee-rows [data-action="rename-payee"]')) if (!label(b).includes(b.dataset.payee) || !/Rename/.test(label(b))) { out.push(`Rename "${label(b)}"`); break; }
+      for (const b of document.querySelectorAll('#payee-rows [data-action="new-payee-rule"], #payee-rows [data-action="edit-payee-rule"]')) {
+        const payee = b.closest('tr').querySelector('[data-payee]').dataset.payee;
+        if (!label(b).includes(payee) || !/rule/i.test(label(b))) { out.push(`rule button "${label(b)}"`); break; }
+      }
+      if (emptyTh('#view-payees thead th')) out.push('empty Payees header cells');
+    }
+    return out;
+  }, ctx.view);
+  if (ctx.view === 'budget') {
+    await page.click('#envelope-rows .color-dot');
+    await page.waitForSelector('#color-dialog[open]', { timeout: 3000 });
+    const sw = await page.evaluate(() => [...document.querySelectorAll('#color-swatches button')].map((b) => ({ l: b.getAttribute('aria-label') || '', on: b.classList.contains('on'), p: b.getAttribute('aria-pressed') })));
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    if (sw.some((s) => /^Colour \d+$/.test(s.l) || !s.l) || new Set(sw.map((s) => s.l)).size !== sw.length) bad.push(`colour swatches named ${JSON.stringify(sw.map((s) => s.l).slice(0, 4))}`);
+    if (sw.some((s) => (s.on ? 'true' : 'false') !== s.p)) bad.push('the current colour is not marked pressed');
+  }
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
+// A11Y-18: a form error is tied to its field (aria-invalid, described by the message).
+check('a11y-errors-on-fields', async (page, ctx) => {
+  if (!MATCH_ONCE(ctx)) return;
+  const mock = await mockCompany(page);
+  const field = (sel) => page.evaluate((s) => { const e = document.querySelector(s); return e ? { inv: e.getAttribute('aria-invalid'), by: (e.getAttribute('aria-describedby') || '').split(/\s+/) } : null; }, sel);
+  const bad = [];
+  try {
+    // An Assigned amount that is not a number.
+    const id = await page.evaluate(() => document.querySelector('#envelope-rows input[data-env]').dataset.env);
+    const sel = `#envelope-rows input[data-env="${id}"]`;
+    await page.fill(sel, 'abc');
+    await page.keyboard.press('Tab');
+    await page.waitForTimeout(150);
+    let f = await field(sel);
+    if (f.inv !== 'true' || !f.by.includes('error')) bad.push(`Assigned field after "abc": ${JSON.stringify(f)}`);
+    await page.fill(sel, '1.23');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(150);
+    f = await field(sel);
+    if (f.inv === 'true') bad.push('Assigned field still invalid after a good amount');
+    // The transaction drawer and Move money.
+    await page.evaluate(() => [...document.querySelectorAll('[data-action="new-tx"]')].find((b) => b.offsetParent).click());
+    await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+    await page.fill('#tx-form input[name="amount"]', 'abc');
+    await page.click('#tx-submit');
+    f = await field('#tx-form input[name="amount"]');
+    if (f.inv !== 'true' || !f.by.includes('tx-error')) bad.push(`drawer amount: ${JSON.stringify(f)}`);
+    await page.click('#tx-cancel');
+    await page.evaluate(() => [...document.querySelectorAll('[data-action="new-tx"]')].find((b) => b.offsetParent).click());
+    await page.waitForSelector('#tx-dialog[open]', { timeout: 3000 });
+    f = await field('#tx-form input[name="amount"]');
+    if (f.inv === 'true') bad.push('drawer amount still invalid when the drawer opens again');
+    await page.click('#tx-cancel');
+    await page.click('#page-actions [data-action="move-money"]');
+    await page.waitForSelector('#move-dialog[open]', { timeout: 3000 });
+    await page.fill('#move-form input[name="amount"]', 'abc');
+    await page.click('#move-form button[type="submit"]');
+    f = await field('#move-form input[name="amount"]');
+    if (f.inv !== 'true' || !f.by.includes('move-error')) bad.push(`Move money amount: ${JSON.stringify(f)}`);
+  } finally {
+    await mock.done();
+  }
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
 // A11Y-16: the sign-in / create-account switch is two buttons that say which is chosen (not
 // half-made tabs).
 check('a11y-auth-switch', async (page, ctx) => {
