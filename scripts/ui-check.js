@@ -4117,6 +4117,52 @@ check('assign-one-month-view', async (page, ctx) => {
   }
 });
 
+// I30 review: a mouse click or tap on Assign or Hide never leaves (invisible) focus on another
+// envelope's Assign or another group's Hide, so a following Space (to scroll) or Enter changes
+// nothing else. Saves are intercepted.
+check('click-then-space-safe', async (page, ctx) => {
+  if (ctx.view !== 'budget' || ctx.theme !== 'light') return;
+  const mock = await mockCompany(page);
+  const keys = (action, attr) => page.evaluate(([act, k]) => [...document.querySelectorAll(`[data-action="${act}"]`)]
+    .filter((b) => b.getClientRects().length).map((b) => b.dataset[k]), [action, attr]);
+  const assigned = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('#envelope-rows input[data-env]')].map((i) => [i.dataset.env, i.value])));
+  // An action button other than the one clicked, if focus is on one.
+  const strayFocus = (same) => page.evaluate((s) => {
+    const a = document.activeElement;
+    if (!a || !a.dataset || !a.dataset.action || a.dataset.action === 'select-envelope') return '';
+    return (a.dataset.id || a.dataset.group) === s ? '' : `${a.dataset.action} ${a.dataset.id || a.dataset.group} "${a.textContent.trim()}"`;
+  }, same);
+  const bad = [];
+  try {
+    const funds = await keys('fund', 'id');
+    if (funds.length < 2) throw new Error(`fixture: ${funds.length} Assign buttons shown`);
+    const before = await assigned();
+    await page.locator(`#envelope-rows [data-action="fund"][data-id="${funds[0]}"]`).click();
+    await page.waitForTimeout(150);
+    let stray = await strayFocus(funds[0]);
+    if (stray) bad.push(`after a click on Assign focus is on ${stray}`);
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(300);
+    const after = await assigned();
+    const changed = Object.keys(after).filter((id) => id !== funds[0] && after[id] !== before[id]);
+    if (changed.length) bad.push(`click on Assign then Space changed ${changed.length} other envelope(s)`);
+    const groups = await keys('hide-group', 'group');
+    if (groups.length < 2) throw new Error(`fixture: ${groups.length} groups`);
+    await page.locator(`#envelope-rows [data-action="hide-group"][data-group="${groups[0]}"]`).click();
+    await page.waitForTimeout(150);
+    stray = await strayFocus(groups[0]);
+    if (stray) bad.push(`after a click on Hide focus is on ${stray}`);
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(300);
+    const left = await keys('hide-group', 'group');
+    if (left.join('|') !== groups.slice(1).join('|')) bad.push(`click on Hide ${groups[0]} then Space: groups ${groups.join(', ')} -> ${left.join(', ')}`);
+  } finally {
+    await savedToMock(page);
+    await mock.done();
+  }
+  if (bad.length) throw new Error(bad.join('; '));
+});
+
 // ---- runner ----
 
 // 0.4.1 CSS-STUDIO: every text input shows a focus indicator (outline, ring or border change) that stands

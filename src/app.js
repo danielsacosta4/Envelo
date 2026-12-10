@@ -2213,22 +2213,25 @@
   }
 
   // Buttons that redraw themselves give focus back after the change, so it never falls to the
-  // page: to the same control when it is still shown, else the same control on the next item
-  // (or the one before), else `fallbacks` (selectors), else the table. `attr` names the data
-  // attribute that tells the items apart. A mouse click does not scroll the page for it.
+  // page: to the same control when it is still shown; else, from the keyboard, the same control
+  // on the next item (or the one before), then `next` (selectors); else `safe` (selectors of
+  // things that do nothing on Space or Enter), else the table. A mouse click or tap never lands
+  // on another action (an unseen focus there would let Space change it) and does not scroll.
+  // `attr` names the data attribute that tells the items apart.
   const isShown = (el) => !!el && el.getClientRects().length > 0;
-  function focusAfter(btn, ev, { attr = null, fallbacks = [] } = {}) {
+  function focusAfter(btn, ev, { attr = null, next = [], safe = [] } = {}) {
     const action = btn.dataset.action;
     const dir = btn.dataset.dir ? `[data-dir="${CSS.escape(btn.dataset.dir)}"]` : '';
     const key = attr ? btn.dataset[attr] : null;
     const order = attr ? [...document.querySelectorAll(`[data-action="${action}"]${dir}`)].filter(isShown).map((b) => b.dataset[attr]) : [];
-    const pointer = ev.detail > 0;
+    const pointer = ev.detail > 0 || !!ev.pointerType;
     return () => {
       const a = document.activeElement;
       if (a && a !== document.body && a.isConnected) return; // focus is still somewhere
       const i = order.indexOf(key);
-      const near = !attr ? [null] : i < 0 ? [key] : [key, ...order.slice(i + 1), ...order.slice(0, i).reverse()];
-      const sels = [...near.map((k) => `[data-action="${action}"]${k == null ? '' : `[data-${attr}="${CSS.escape(k)}"]`}${dir}`), ...fallbacks, '#envelope-rows'];
+      const near = !attr ? [null] : pointer || i < 0 ? [key] : [key, ...order.slice(i + 1), ...order.slice(0, i).reverse()];
+      const sel = (k) => `[data-action="${action}"]${k == null ? '' : `[data-${attr}="${CSS.escape(k)}"]`}${dir}`;
+      const sels = [...near.map(sel), ...(pointer ? [] : next), ...safe, '#envelope-rows'];
       for (const sel of sels) {
         const el = [...document.querySelectorAll(sel)].find(isShown);
         if (!el) continue;
@@ -2273,7 +2276,7 @@
       case 'next-month': month = B.shiftMonth(month, 1); render(); break;
       case 'this-month': month = thisMonth(); render(); break;
       case 'fund': {
-        const back = focusAfter(btn, ev, { attr: 'id', fallbacks: [`#envelope-rows .env-link[data-id="${CSS.escape(btn.dataset.id)}"]`] });
+        const back = focusAfter(btn, ev, { attr: 'id', next: [`#envelope-rows .env-link[data-id="${CSS.escape(btn.dataset.id)}"]`] });
         const cur = B.assignedIn(budget, month, btn.dataset.id);
         const prev = viewFor(month);
         const amount = Number(btn.dataset.amount);
@@ -2292,7 +2295,7 @@
         break;
       }
       case 'fund-all': {
-        const back = focusAfter(btn, ev, { fallbacks: ['#kpis .kpi.rta'] });
+        const back = focusAfter(btn, ev, { safe: ['#kpis .kpi.rta'] });
         let total = 0;
         const prev = viewFor(month);
         const snapshot = JSON.stringify(budget);
@@ -2308,7 +2311,7 @@
       }
       case 'cover': openMove({ to: btn.dataset.id, cover: true }); break;
       case 'cover-all': {
-        const back = focusAfter(btn, ev, { fallbacks: ['#kpis .kpi.rta'] });
+        const back = focusAfter(btn, ev, { safe: ['#kpis .kpi.rta'] });
         const over = viewFor(month).groups.flatMap((g) => g.envelopes).filter((e) => e.available < 0 && !e.inbox);
         const total = over.reduce((t, e) => t - e.available, 0);
         if (over.length) {
@@ -2447,7 +2450,7 @@
         if (attempt(() => B.setGroupColor(budget, colorGroup, Number(btn.dataset.color)))) $('#color-dialog').close();
         break;
       case 'hide-group': {
-        const back = focusAfter(btn, ev, { attr: 'group', fallbacks: ['#envelope-rows [data-action="toggle-hidden"]'] });
+        const back = focusAfter(btn, ev, { attr: 'group', next: ['#envelope-rows [data-action="toggle-hidden"]'] });
         attempt(() => B.setGroupHidden(budget, btn.dataset.group, true), `Hid ${btn.dataset.group}`);
         back();
         break;
@@ -2633,7 +2636,7 @@
       }
       case 'recap-month': recapMonth = btn.dataset.month; renderRecap(); break;
       case 'dismiss-recap': {
-        const back = focusAfter(btn, ev, { fallbacks: ['#view-budget .budget-main .toolbar .page-h'] });
+        const back = focusAfter(btn, ev, { safe: ['#view-budget .budget-main .toolbar .page-h'] });
         markRecapSeen();
         renderRecapBanner();
         back();
