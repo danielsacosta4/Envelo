@@ -13,14 +13,17 @@
 // reads is a plain table (not a view, a virtual table or one with computed
 // columns) and not absurdly large.
 //
-// What the worker may read: with node:sqlite, SQLite runs inside the worker,
-// so Node's permission model (when this Node has it) lets the worker read only
-// the server's own code folder and its own temp folder, and write only that
-// temp folder: it cannot open secret.key or db.json. With the sqlite3 command
-// (what the installer's Node 18/20 uses) SQLite runs in the sqlite3 process
-// and the worker needs to start it, which the permission model would forbid
-// for everything else too, so there the worker is limited by time, memory
-// and a cleaned environment only; sqlite3 is started with fixed arguments.
+// What the sandbox does and does not do: with node:sqlite, and a Node that
+// has the permission model, the worker's own JavaScript may read only the
+// server's code folder and its own temp folder and write only that temp
+// folder, so a bug in this file's JavaScript cannot open secret.key or
+// db.json. It does NOT confine SQLite: that is native code, which Node's
+// checks do not cover (ATTACH can reach other files, and a memory-safety bug
+// in SQLite bypasses the model altogether). Real isolation of the SQLite
+// reader needs a separate user or an OS sandbox. With the sqlite3 command
+// (what the installer's Node 18/20 uses) the worker has to start a process,
+// which the model would forbid, so there the worker is limited by time,
+// memory, a cleaned environment and fixed sqlite3 arguments only.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -28,7 +31,7 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { execFileSync, spawn } = require('node:child_process');
+const { execFile, execFileSync, spawn } = require('node:child_process');
 
 const newId = () => crypto.randomUUID();
 const MB = 1024 * 1024;
@@ -54,6 +57,7 @@ const TOO_LARGE = 'This file is too large to import.';
 const TOO_LONG = 'The import took too long and was stopped. Check that the file is the export from Actual (Settings > Export data).';
 const TOO_MUCH_MEMORY = 'The import needed more memory than the server allows and was stopped.';
 const BUSY = 'Another Actual import is running on this server. Try again in a minute.';
+const BUSY_OWN = 'You already have an Actual import running. Wait for it to finish, or close it and try again in a minute.';
 const notPlain = (table) => `This file does not look like an Actual export (${table} is not a plain table), so Envelo did not read it.`;
 
 // Return the bytes of one file in a zip, or null if it is not there.
@@ -393,7 +397,8 @@ function actualToEnvelo(rows, { currency = 'EUR' } = {}) {
     if (!month || !MONTH_RE.test(month) || !Number.isInteger(amount) || amount === 0) continue;
     if (!held || month > held.month) held = { month, amount };
   }
-  if (held) summary.held = held;
+  // Only a hold in the file's last month is news: older ones were released.
+  if (held && (!lastMonth || held.month >= lastMonth)) summary.held = held;
   return { budget, summary };
 }
 
@@ -463,27 +468,42 @@ function runJob(job) {
 }
 
 // Node's permission model for the worker, when the worker reads with
-// node:sqlite (SQLite then runs inside it) and this Node has the model: it may
-// read the server's code folder and its own folder, write its own folder, and
-// start threads (its watchdog), nothing else. Not used with the sqlite3
-// command: the worker must start that, and a process-start permission would
-// leave nothing to restrict. Returns the flags (none when not available).
-function permissionFlags(engine, dir) {
+// node:sqlite (SQLite then runs inside it) and this Node can do both: have the
+// model with the flags below, and load node:sqlite without an extra flag
+// (22.13+, 23.4+). Older Nodes need --experimental-sqlite, so there the worker
+// would fall back to the sqlite3 command, which the model forbids: no flags.
+// A trial load in the worker's own environment (NODE_OPTIONS included) decides,
+// once per environment. Returns the flags, or [] when not used.
+const probed = new Map();
+function nodeSqliteLoads() {
+  const key = process.env.NODE_OPTIONS || '';
+  if (!probed.has(key)) {
+    probed.set(key, new Promise((resolve) => {
+      const env = { PATH: process.env.PATH || '/usr/bin:/bin' };
+      if (key) env.NODE_OPTIONS = key;
+      execFile(process.execPath, ['-e', "try { require('node:sqlite'); } catch { process.exit(1); }"], { env, timeout: 10000 }, (err) => resolve(!err));
+    }));
+  }
+  return probed.get(key);
+}
+
+async function permissionFlags(engine, dir) {
   if (engine === 'cli') return [];
   const [major, minor] = process.versions.node.split('.').map(Number);
-  if (major < 22 || (major === 22 && minor < 5)) return []; // no node:sqlite
+  if (major < 22 || (major === 22 && minor < 13) || (major === 23 && minor < 4)) return [];
   const flags = process.allowedNodeEnvironmentFlags;
   const switchOn = ['--permission', '--experimental-permission'].find((f) => flags.has(f));
   if (!switchOn || !flags.has('--allow-fs-read') || !flags.has('--allow-fs-write') || !flags.has('--allow-worker')) return [];
   // A comma ends a path in these flags, so a folder with one is not sandboxed.
   if ([__dirname, dir].some((d) => d.includes(','))) return [];
+  if (!await nodeSqliteLoads()) return [];
   return [switchOn, `--allow-fs-read=${__dirname}`, `--allow-fs-read=${dir}`, `--allow-fs-write=${dir}`,
     '--allow-fs-write=/proc/self/oom_score_adj', '--allow-worker'];
 }
 
 // Start the worker and collect its answer, killing it when it runs out of time
 // or memory or sends too much.
-function runWorker(job, { dir, timeoutMs, maxMemoryMb, signal }) {
+function runWorker(job, { dir, timeoutMs, maxMemoryMb, signal, flags = [] }) {
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) return reject(aborted());
     const started = Date.now();
@@ -493,7 +513,7 @@ function runWorker(job, { dir, timeoutMs, maxMemoryMb, signal }) {
     // Only what it needs from the environment: none of the server's secrets.
     const env = { PATH: process.env.PATH || '/usr/bin:/bin', SQLITE_TMPDIR: dir, TMPDIR: dir };
     if (process.env.NODE_OPTIONS) env.NODE_OPTIONS = process.env.NODE_OPTIONS;
-    const child = spawn(process.execPath, [`--max-old-space-size=${maxMemoryMb}`, ...permissionFlags(job.engine, dir), WORKER, JSON.stringify({ ...job, group })], {
+    const child = spawn(process.execPath, [`--max-old-space-size=${maxMemoryMb}`, ...flags, WORKER, JSON.stringify({ ...job, group, engine: flags.length ? 'node' : job.engine })], {
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: group,
       env,
@@ -547,7 +567,8 @@ function runWorker(job, { dir, timeoutMs, maxMemoryMb, signal }) {
       // Anything but the result JSON on stdout (something preloaded through
       // NODE_OPTIONS wrote there too) is a failed import, not a 200.
       if (code === 0) {
-        if (body.subarray(0, RESULT_START.length).toString('utf8') === RESULT_START) return resolve(body);
+        const text = body.toString('utf8');
+        if (text.startsWith(RESULT_START) && text.trimEnd().endsWith('}')) return resolve(body);
         return reject(failed(`Actual import worker gave an unexpected answer: ${body.subarray(0, 200).toString('utf8')}`));
       }
       if (code === WORKER_FAILED) {
@@ -570,11 +591,15 @@ let running = 0;
 // Take one of the import places, or throw the "busy" answer. The server takes
 // it before it reads the upload, so a third import is turned away without
 // being uploaded. release() is safe to call more than once.
-function reserveImportSlot() {
+// One import at a time per `account`, so one person cannot hold both places.
+const accountsRunning = new Set();
+function reserveImportSlot(account) {
+  if (account !== undefined && accountsRunning.has(account)) throw Object.assign(new Error(BUSY_OWN), { status: 503 });
   if (running >= MAX_RUNNING) throw Object.assign(new Error(BUSY), { status: 503 });
   running++;
+  if (account !== undefined) accountsRunning.add(account);
   let held = true;
-  return { release() { if (held) { held = false; running--; } } };
+  return { release() { if (held) { held = false; running--; if (account !== undefined) accountsRunning.delete(account); } } };
 }
 
 const aborted = () => Object.assign(new Error('The import was cancelled.'), { code: 'ACTUAL_IMPORT_ABORTED' });
@@ -598,7 +623,8 @@ async function importActualZipJson(zipBuffer, {
     dir = await fsp.mkdtemp(path.join(base, TEMP_PREFIX));
     const zipFile = path.join(dir, 'export.zip');
     await fsp.writeFile(zipFile, zipBuffer, { mode: 0o600 });
-    return await runWorker({ zipFile, currency, engine, maxRows, timeoutMs }, { dir, timeoutMs, maxMemoryMb, signal });
+    const flags = await permissionFlags(engine, dir);
+    return await runWorker({ zipFile, currency, engine, maxRows, timeoutMs }, { dir, timeoutMs, maxMemoryMb, signal, flags });
   } finally {
     place.release();
     if (dir) {

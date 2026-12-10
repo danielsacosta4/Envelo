@@ -482,8 +482,9 @@ test('the node:sqlite worker cannot read the server\'s own files (permission mod
   const secret = path.join(dir, 'secret.key');
   fs.writeFileSync(secret, 'fictional secret');
   const preload = path.join(dir, 'peek.js');
-  // If the worker can read the secret the import is made to fail.
-  fs.writeFileSync(preload, `try { require('node:fs').readFileSync(${JSON.stringify(secret)}); process.stderr.write('LEAKED'); process.exit(9); } catch (err) { if (err.code !== 'ERR_ACCESS_DENIED') { process.stderr.write('odd ' + err.code); process.exit(9); } }\n`);
+  // If the worker can read the secret the import is made to fail (a plain
+  // Node, such as the trial load of node:sqlite, is left alone).
+  fs.writeFileSync(preload, `if (/actual-import-worker/.test(String(process.argv[1]))) { if (!process.permission) { process.stderr.write('NO SANDBOX'); process.exit(8); } try { require('node:fs').readFileSync(${JSON.stringify(secret)}); process.stderr.write('LEAKED'); process.exit(9); } catch (err) { if (err.code !== 'ERR_ACCESS_DENIED') { process.stderr.write('odd ' + err.code); process.exit(9); } } }\n`);
   const saved = process.env.NODE_OPTIONS;
   process.env.NODE_OPTIONS = `${saved ? `${saved} ` : ''}--require ${preload}`;
   try {
@@ -617,4 +618,77 @@ DatabaseSync.prototype.prepare = function () { return prepare.call(this, ${JSON.
     if (saved === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = saved;
     await s.close();
   }
+});
+
+// ---- 0.4.2 fix round 1 ----
+
+test('a Node without a usable node:sqlite still imports with the sqlite3 command, with no sandbox flags in the way', { skip: !hasNodeSqlite || !hasSqliteCli || !hasPython || process.platform === 'win32' }, async () => {
+  const dir = mkTmp('nosqlite-');
+  const preload = path.join(dir, 'no-sqlite.js');
+  fs.writeFileSync(preload, `const M = require('node:module'); const load = M._load;
+M._load = function (request, ...rest) { if (request === 'node:sqlite' || request === 'sqlite') throw new Error('no node:sqlite here'); return load.call(this, request, ...rest); };\n`);
+  const saved = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = `${saved ? `${saved} ` : ''}--require ${preload}`;
+  try {
+    // No engine set, as the server calls it.
+    const { summary } = await importActualZip(fixture(), { currency: 'EUR' });
+    assert.equal(summary.transactions, 13);
+  } finally {
+    if (saved === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = saved;
+  }
+});
+
+test('the worker\'s answer must also end with the closing brace', { skip: !hasPython || !hasSqliteCli || process.platform === 'win32' }, async () => {
+  const dir = mkTmp('tail-');
+  const preload = path.join(dir, 'tail.js');
+  fs.writeFileSync(preload, "process.on('exit', () => process.stdout.write(' trailing'));\n");
+  const saved = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = `${saved ? `${saved} ` : ''}--require ${preload}`;
+  try {
+    await assert.rejects(importActualZip(fixture(), { engine: 'cli' }), (err) => err.code === 'ACTUAL_IMPORT_FAILED' && /unexpected answer/.test(err.message));
+  } finally {
+    if (saved === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = saved;
+  }
+});
+
+test('one import at a time per account', () => {
+  const { reserveImportSlot } = require('../server/actual-import.js');
+  const a = reserveImportSlot('a@example.com');
+  assert.throws(() => reserveImportSlot('a@example.com'), (err) => err.status === 503 && /already have an Actual import/.test(err.message));
+  const b2 = reserveImportSlot('b@example.com');
+  a.release();
+  const again = reserveImportSlot('a@example.com');
+  again.release(); b2.release();
+  assert.equal(freePlaces(), 2);
+});
+
+test('the early busy answer closes the connection', async () => {
+  const { reserveImportSlot } = require('../server/actual-import.js');
+  const s = await importServer();
+  const slots = [reserveImportSlot(), reserveImportSlot()];
+  try {
+    const res = await fetch(`${s.base}/api/import/actual`, { method: 'POST', headers: { Cookie: s.cookie, 'Content-Type': 'application/zip' }, body: Buffer.alloc(10) });
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get('connection'), 'close');
+  } finally {
+    for (const slot of slots) slot.release();
+    await s.close();
+  }
+});
+
+test('Actual import: a hold from an earlier month than the file\'s last is not reported', () => {
+  const rows = carryRows({
+    transactions: [{ id: 't1', acct: 'a1', category: 'ci', amount: 100000, date: 20260305, tombstone: 0 }],
+    budgets: [{ month: 202603, category: 'c1', amount: 10000, carryover: 0 }],
+    budgetMonths: [{ id: '2024-03', buffered: 5000 }],
+  });
+  assert.equal(actualToEnvelo(rows).summary.held, undefined);
+  rows.budgetMonths.push({ id: '2026-03', buffered: 700 });
+  assert.deepEqual(actualToEnvelo(rows).summary.held, { month: '2026-03', amount: 700 });
+});
+
+test('the fixture script leaves no folder behind', { skip: !hasPython }, () => {
+  const root = mkTmp('fxscript-');
+  execFileSync('python3', [path.join(__dirname, 'fixtures', 'make-actual-zip.py'), path.join(root, 'a.zip')], { env: { ...process.env, TMPDIR: root } });
+  assert.deepEqual(fs.readdirSync(root), ['a.zip']);
 });

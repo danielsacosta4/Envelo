@@ -2379,7 +2379,7 @@ function createApp({
       // A place is taken before the upload is read: a busy server says so at
       // once instead of receiving up to 50 MB first.
       let slot;
-      try { slot = reserveImportSlot(); } catch (err) { throw new HttpError(err.status || 503, err.message); }
+      try { slot = reserveImportSlot(user.email); } catch (err) { throw new HttpError(err.status || 503, err.message, { Connection: 'close' }); }
       // A client that goes away (closed tab, lost line) stops its import.
       const gone = new AbortController();
       let handedOver = false;
